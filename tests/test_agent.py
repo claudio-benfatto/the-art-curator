@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from typer.testing import CliRunner
 
 from art_curator import cli
+from art_curator.agent import loop
 from art_curator.agent.loop import (
     CAPPED,
     MAX_TOOL_ROUNDS,
@@ -787,7 +788,7 @@ def chat(conversations_db, monkeypatch) -> Iterator[Callable[..., Any]]:
     monkeypatch.setenv("DATABASE_URL", conversations_db.render_as_string(hide_password=False))
     stub = StubLlm()
     monkeypatch.setattr(cli, "get_llm_client", lambda: stub.client)
-    monkeypatch.setattr(cli, "CuratorTools", lambda *_: FakeTools())
+    monkeypatch.setattr(loop, "CuratorTools", lambda *_: FakeTools())  # built by `curator_for`
 
     async def summary(turn: Turn) -> str:  # its rows went to the stub, not the database
         return f"[{turn.iteration_count} tool rounds]"
