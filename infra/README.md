@@ -6,7 +6,7 @@ the thing Terraform itself depends on, and one-time account settings with no
 Terraform resource.
 
 Do these once, in order, with your own AWS credentials (`aws configure` or
-`aws sso login`). After step 5, everything else runs through CI.
+`aws sso login`). After step 5, everything else runs through CI; step 6 is a support case that only AWS can act on.
 
 ## 1. Create the state bucket
 
@@ -123,6 +123,24 @@ branches:** `main` only. No required reviewer: the workflow is manual
 (`workflow_dispatch`), which is the deliberate step, and a run costs a
 fraction of a cent. Run it from Actions → Smoke → Run workflow, or
 `gh workflow run smoke.yml`.
+
+## 6. Opus 4.6 requests a minute — a support case
+
+AWS allows this account 5 requests a minute on the chat model's global quota,
+**Global cross-region model inference requests per minute for Anthropic
+Claude Opus 4.6 V1** (`bedrock` / `L-3DD46812`, eu-west-1), against a default
+of 10,000. One conversation's turn can make 5 calls. Terraform cannot raise
+it: the Service Quotas API (and the console's "Request increase", which calls
+it) only takes a value above the default, and refused 50 on 2026-11-28.
+
+Open a case in **Support Center → Create case → Service limit increase**
+(available on the Basic plan): service Bedrock, region eu-west-1, the quota
+above, new value 50. Say what it is for: a proof of concept serving a handful
+of users, up to 5 calls a turn.
+
+When AWS answers, `terraform output chat_requests_per_minute` shows the
+applied value (`quotas.tf` reads it). Set `REQUESTS_PER_MINUTE` to match.
+If chat moves to another model, its quota is a separate case.
 
 ## After that
 

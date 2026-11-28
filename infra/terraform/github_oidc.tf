@@ -33,7 +33,7 @@ locals {
   ]
   # What reading quotas.tf takes: the data source lists quotas to find one by
   # name (the applied ones, then the defaults: a quota never raised is only in
-  # the second list), and the resource reads the default and any pending request.
+  # the second list).
   service_quota_read = [
     "servicequotas:GetServiceQuota",
     "servicequotas:GetAWSDefaultServiceQuota",
@@ -216,35 +216,11 @@ data "aws_iam_policy_document" "github_apply" {
     resources = ["*"]
   }
 
-  # quotas.tf: read, and file increase requests for Bedrock's quotas only.
+  # quotas.tf: read only. Increases are a support case (infra/README.md step 6).
   statement {
     sid       = "ReadServiceQuotas"
     actions   = local.service_quota_read
     resources = ["*"]
-  }
-
-  statement {
-    sid       = "RequestBedrockQuotaIncreases"
-    actions   = ["servicequotas:RequestServiceQuotaIncrease"]
-    resources = ["*"]
-    condition {
-      test     = "StringEquals"
-      variable = "servicequotas:service"
-      values   = ["bedrock"]
-    }
-  }
-
-  # Service Quotas creates its service-linked role on an account's first
-  # increase request, as the caller. Only that role, only for that service.
-  statement {
-    sid       = "CreateServiceQuotasLinkedRole"
-    actions   = ["iam:CreateServiceLinkedRole"]
-    resources = ["arn:${local.partition}:iam::${local.account_id}:role/aws-service-role/servicequotas.amazonaws.com/AWSServiceRoleForServiceQuotas"]
-    condition {
-      test     = "StringEquals"
-      variable = "iam:AWSServiceName"
-      values   = ["servicequotas.amazonaws.com"]
-    }
   }
 }
 

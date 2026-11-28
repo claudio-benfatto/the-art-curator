@@ -284,7 +284,7 @@ DB tests create and drop their own throwaway databases on the `DATABASE_URL` ser
 
 **Mantle is blocked account-wide, not per model.** Haiku 4.5 is the control: it has a Marketplace agreement and works on the runtime endpoint, yet Mantle still refuses it. Sonnet 5 was refused after its agreement was applied too.
 
-**Opus 4.6 is allowed 5 requests a minute** (and 3M tokens a minute) on this account, checked 2026-11-23. One turn can make 5 calls, so a single user can be refused mid-turn. `infra/terraform/quotas.tf` asks for `chat_requests_per_minute` (50); until AWS grants it, `eval-curation` paces itself to `REQUESTS_PER_MINUTE`. Raise that setting, and lower the Terraform value if AWS grants less than asked, or every apply asks again.
+**Opus 4.6 is allowed 5 requests a minute** (and 3M tokens a minute) on this account, checked 2026-11-23. One turn can make 5 calls, so a single user can be refused mid-turn. The 5 is a limit AWS set on this account, below the 10,000 default (2026-11-29), and **Terraform cannot raise it**: `RequestServiceQuotaIncrease` only takes a value above the default, so the 2026-11-28 apply asking for 50 was refused. An increase is a support case (`infra/README.md` step 6). `quotas.tf` only reads the quota, and `terraform output chat_requests_per_minute` shows the applied value; until it rises, `eval-curation` paces itself to `REQUESTS_PER_MINUTE`, which should match it.
 
 AWS support (2026-09-23): access to the newest models "depends on additional eligibility factors… account usage history and continued engagement", is not permanent, and is reassessed as usage grows. Nothing we can configure — so **don't spend more time on Bedrock access**; the P1/P2 extraction work generates the usage that may lift it.
 

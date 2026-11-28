@@ -357,7 +357,7 @@ PR 32 depends on nothing and can go first; 33–34 do not block the eval, which 
 - **A truncated search is never narrowed**: all 8 went straight to `get_events`, and no turn used round 3. So the rounds say "workflow", but only because the prompt's narrowing rule went unused.
 - **One empty reply** (wheelchair follow-up): `Turn.reply` held only the last response's text, so an answer given alongside a `remember` call was lost to `cli chat` and the eval, though `/chat` streamed it. Fixed: the reply is every response's text.
 - Right: Canyelles asked which one, then searched the barri; Girona said how little it knew; ADN's openings and the closing dates were read off the records.
-- **Quota:** Opus 4.6 is allowed 5 requests a minute (3M tokens). The first attempt was refused on its second scenario; the run is now paced (`REQUESTS_PER_MINUTE`), 375 s of waits, and `infra/terraform/quotas.tf` asks for 50.
+- **Quota:** Opus 4.6 is allowed 5 requests a minute (3M tokens). The first attempt was refused on its second scenario; the run is now paced (`REQUESTS_PER_MINUTE`), 375 s of waits. The 5 is AWS's limit for this account, below the 10,000 default, so the Service Quotas API refuses an increase (the 2026-11-28 apply asked for 50): it is a support case (`infra/README.md` step 6).
 
 Changed after the baseline (prompt and eval; the next run measures them): the prompt forbids reputations and history from elsewhere, geography of its own, remembering one-off places and companions' needs; it asks for a narrower search when truncated, for language when not English, for an answer in text every message, and says records hold nothing on access. The eval matches a title by its pieces and gives `closing-this-weekend` `ends: [saturday, monday]`.
 
