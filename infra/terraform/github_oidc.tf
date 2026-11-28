@@ -32,11 +32,13 @@ locals {
     "bedrock:GetUseCaseForModelAccess",
   ]
   # What reading quotas.tf takes: the data source lists quotas to find one by
-  # name, and the resource reads the default and any pending request.
+  # name (the applied ones, then the defaults: a quota never raised is only in
+  # the second list), and the resource reads the default and any pending request.
   service_quota_read = [
     "servicequotas:GetServiceQuota",
     "servicequotas:GetAWSDefaultServiceQuota",
     "servicequotas:ListServiceQuotas",
+    "servicequotas:ListAWSDefaultServiceQuotas",
     "servicequotas:GetRequestedServiceQuotaChange",
     "servicequotas:ListRequestedServiceQuotaChangeHistoryByQuota",
   ]
