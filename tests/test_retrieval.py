@@ -8,6 +8,7 @@ import yaml
 from typer.testing import CliRunner
 
 from art_curator import cli
+from art_curator.config import get_settings
 from art_curator.db.session import get_sessionmaker
 from art_curator.eval import retrieval
 from art_curator.eval.retrieval import Label, ModelRun, Query, RetrievalGold, key
@@ -145,10 +146,13 @@ def retrieval_cli(writable_corpus_db, monkeypatch):
 
 
 def test_cli_eval_retrieval_embeds_in_memory_and_drafts(
-    retrieval_cli, writable_corpus_db, tmp_path
+    retrieval_cli, writable_corpus_db, tmp_path, monkeypatch
 ):
     """The corpus's one summarised item, then every committed query, by one model. Nothing is
     confirmed yet, so the report scores nothing and the draft offers that item for each query."""
+    # Paced by default; a quota this high never waits on the stubbed calls.
+    monkeypatch.setenv("REQUESTS_PER_MINUTE", "100")
+    get_settings.cache_clear()  # the fixture's sessionmaker read them already
     queries = retrieval.load_gold().queries
     for _ in range(1 + len(queries)):
         retrieval_cli.embed_reply({"embeddings": [vector(1.0)]}, input_tokens=5)
@@ -167,3 +171,4 @@ def test_cli_eval_retrieval_embeds_in_memory_and_drafts(
     assert [r["input_type"] for r in retrieval_cli.embed_requests] == ["search_document"] + [
         "search_query"
     ] * len(queries)
+    assert retrieval_cli.client.pacer.per_minute == 100

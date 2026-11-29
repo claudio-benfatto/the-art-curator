@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from art_curator import cli
+from art_curator.config import get_settings
 from art_curator.db.session import get_sessionmaker
 from art_curator.ingest import embedding
 from art_curator.llm.client import db_recorder
@@ -95,6 +96,8 @@ def test_cli_embed_embeds_a_changed_summary_once(embed_cli, writable_corpus_db):
         writable_corpus_db, "SELECT count(*) FROM llm_calls WHERE purpose = 'embed'"
     )
     assert calls == 1
+    # Paced to REQUESTS_PER_MINUTE by default: Bedrock's embedding quotas refuse an unpaced run.
+    assert embed_cli.client.pacer.per_minute == get_settings().requests_per_minute
 
 
 def test_cli_embed_needs_a_model(monkeypatch):
