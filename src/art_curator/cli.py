@@ -575,10 +575,33 @@ async def _extract(venue: str | None, limit: int | None, *, dry_run: bool) -> _E
         await get_engine().dispose()
 
 
+# Bedrock refuses calls past a per-model requests-a-minute quota, and botocore's retries are off
+# (`RUNTIME_CONFIG`), so a command that makes many calls in a row paces itself instead: Opus 4.6
+# is allowed 5 a minute on this account, and on 2026-11-29 Titan V2 was refused after ~70 calls
+# in 13 s and Cohere v4 after ~10.
+PerMinute = Annotated[
+    int | None,
+    typer.Option(
+        min=0,
+        help="Calls a minute to any one model: one that would be one too many waits for the "
+        "minute to pass, instead of being refused. Default: REQUESTS_PER_MINUTE, Bedrock's "
+        "quota. 0: no waiting.",
+    ),
+]
+
+
+def _pacer(per_minute: int | None) -> RequestPacer | None:
+    """The pacer for a command's `--per-minute`: unset, REQUESTS_PER_MINUTE; 0, none."""
+    if per_minute is None:
+        per_minute = get_settings().requests_per_minute
+    return RequestPacer(per_minute) if per_minute else None
+
+
 @app.command()
-def embed() -> None:
+def embed(per_minute: PerMinute = None) -> None:
     """Embed the summaries extraction wrote, for semantic ranking (`search_events`'s `query`), with
     EMBED_MODEL. Calls the embedding model: one call an item, a fraction of a cent for the pilots.
+    Paced to REQUESTS_PER_MINUTE (`--per-minute`): at 5, the pilots' ~66 items take ~13 minutes.
 
     Only an item whose summary, themes or media changed since it was embedded, or that was
     embedded by another model, is sent. A call the endpoint refuses exits 1 *after* committing
@@ -593,7 +616,7 @@ def embed() -> None:
     except UnknownModelError as exc:
         typer.echo(f"FAIL: {model} has no price in pricing.yaml, so its cost is unknown.")
         raise typer.Exit(1) from exc
-    planned, run, calls, cost = asyncio.run(_embed(model))
+    planned, run, calls, cost = asyncio.run(_embed(model, _pacer(per_minute)))
     typer.echo("Embed")
     for line in embedding.report(model, planned, run):
         typer.echo(f"  {line}")
@@ -602,8 +625,11 @@ def embed() -> None:
         raise typer.Exit(1)
 
 
-async def _embed(model: str) -> tuple[embedding.Plan, embedding.EmbedRun, int, Decimal]:
+async def _embed(
+    model: str, pacer: RequestPacer | None
+) -> tuple[embedding.Plan, embedding.EmbedRun, int, Decimal]:
     llm = get_llm_client()
+    llm.pacer = pacer
     try:
         async with get_sessionmaker()() as session:
             planned = embedding.plan(await embedding.load_items(session), model)
@@ -643,10 +669,12 @@ def eval_retrieval(
             "as candidate labels, for a person to check.",
         ),
     ] = None,
+    per_minute: PerMinute = None,
 ) -> None:
     """Score the embedding candidates on the queries in eval/gold/retrieval.yaml: each ranks every
     item that has a summary against each query, and the report gives recall@5, recall@10 and MRR
     against the labels. Calls each model once an item and once a query: well under a cent a model.
+    Paced to REQUESTS_PER_MINUTE a model (`--per-minute`): at 5, ~17 minutes a model.
 
     Writes nothing but the cost of the calls: the vectors `embed` keeps are left alone. Exits 1 if
     the gold set is invalid, there is nothing to embed, or the endpoint refused a call.
@@ -664,7 +692,7 @@ def eval_retrieval(
             typer.echo(f"FAIL: {candidate} has no price in pricing.yaml, so its cost is unknown.")
             raise typer.Exit(1) from exc
 
-    pool, runs = asyncio.run(_eval_retrieval(gold, models))
+    pool, runs = asyncio.run(_eval_retrieval(gold, models, _pacer(per_minute)))
     if not pool:
         typer.echo("FAIL: no exhibition or event has a summary. Run extract first.")
         raise typer.Exit(1)
@@ -679,9 +707,10 @@ def eval_retrieval(
 
 
 async def _eval_retrieval(
-    gold: retrieval.RetrievalGold, models: list[str]
+    gold: retrieval.RetrievalGold, models: list[str], pacer: RequestPacer | None
 ) -> tuple[list[embedding.Item], list[retrieval.ModelRun]]:
     llm = get_llm_client()
+    llm.pacer = pacer
     sessions = get_sessionmaker()
     try:
         async with sessions() as session:
@@ -961,15 +990,7 @@ def eval_curation(
             "in the system's temporary directory, outside the repo.",
         ),
     ] = None,
-    per_minute: Annotated[
-        int | None,
-        typer.Option(
-            min=0,
-            help="Calls a minute to any one model: one that would be one too many waits for the "
-            "minute to pass, instead of being refused. Default: REQUESTS_PER_MINUTE, Bedrock's "
-            "quota. 0: no waiting.",
-        ),
-    ] = None,
+    per_minute: PerMinute = None,
 ) -> None:
     """Run the scripted conversations in eval/gold/curation.yaml through the curator and score
     them. Calls the chat model: about two dollars a run with the judge, under one and a half
