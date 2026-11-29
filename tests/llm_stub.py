@@ -109,7 +109,12 @@ class StubLlm:
         self.requests.append(json.loads(request.content))
         self.paths.append(request.url.path)
         response = self._responses.popleft()
-        return response if isinstance(response, httpx2.Response) else response(request)
+        response = response if isinstance(response, httpx2.Response) else response(request)
+        if request.url.path.startswith("/model/"):
+            # InvokeModel names its request id as AWS does, not in Anthropic's `request-id`
+            # header, which the SDK reads: the client has to look for it (Smoke, 2026-11-29).
+            response.headers["x-amzn-requestid"] = response.headers.pop("request-id")
+        return response
 
     def reply(
         self,
