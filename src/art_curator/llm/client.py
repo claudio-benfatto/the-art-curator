@@ -32,6 +32,7 @@ from functools import lru_cache
 from typing import Any, Literal, get_args
 
 import boto3
+import httpx2
 from anthropic import AsyncAnthropicBedrock, AsyncAnthropicBedrockMantle
 from anthropic.lib.streaming import AsyncMessageStream
 from anthropic.types import Message, TextBlockParam
@@ -228,8 +229,11 @@ class LlmClient:
         client, provider = self._messages_transport(model, params)
 
         async def call() -> tuple[Message, _Outcome]:
-            msg = await client.messages.create(model=model, **params)
-            return msg, _outcome_from_message(msg)
+            # The raw response, for its headers: the SDK's own `_request_id` reads only
+            # Anthropic's header, which InvokeModel does not send.
+            raw = await client.messages.with_raw_response.create(model=model, **params)
+            msg = await raw.parse()
+            return msg, _outcome_from_message(msg, request_id=_request_id(raw.headers))
 
         return await self._recorded(provider, purpose, model, params, call)
 
@@ -266,7 +270,9 @@ class LlmClient:
             except BaseException:
                 recording.outcome = _outcome_so_far(stream)
                 raise
-            recording.outcome = _outcome_from_message(message, request_id=stream.request_id)
+            recording.outcome = _outcome_from_message(
+                message, request_id=_request_id(stream.response.headers)
+            )
 
     def _messages_transport(
         self, model: str, params: dict[str, Any]
@@ -423,8 +429,15 @@ def _elapsed_ms(start: float) -> int:
     return round((time.perf_counter() - start) * 1000)
 
 
-def _outcome_from_message(msg: Message, *, request_id: str | None = None) -> _Outcome:
-    """`request_id` for a streamed message, whose id is on the stream rather than the message."""
+def _request_id(headers: httpx2.Headers) -> str | None:
+    """The request id a Messages endpoint sent: Mantle in Anthropic's `request-id` header, the
+    runtime InvokeModel endpoint in AWS's `x-amzn-requestid` (the one to quote to AWS)."""
+    return headers.get("request-id") or headers.get("x-amzn-requestid")
+
+
+def _outcome_from_message(msg: Message, *, request_id: str | None) -> _Outcome:
+    """`request_id` comes from the response headers: a message carries none of its own when it
+    came from InvokeModel, and none at all when it was assembled from a stream."""
     u = msg.usage
     written = u.cache_creation_input_tokens or 0
     if u.cache_creation is not None:
@@ -440,7 +453,7 @@ def _outcome_from_message(msg: Message, *, request_id: str | None = None) -> _Ou
             cache_write_1h_tokens=write_1h,
             cache_read_tokens=u.cache_read_input_tokens or 0,
         ),
-        request_id=request_id or msg._request_id,
+        request_id=request_id,
         stop_reason=msg.stop_reason,
         output=msg.content,
     )
@@ -453,7 +466,7 @@ def _outcome_so_far(stream: AsyncMessageStream) -> _Outcome | None:
         snapshot = stream.current_message_snapshot
     except AssertionError:  # the SDK asserts a snapshot exists; before message_start none does
         return None
-    return _outcome_from_message(snapshot, request_id=stream.request_id)
+    return _outcome_from_message(snapshot, request_id=_request_id(stream.response.headers))
 
 
 def _outcome_from_converse(resp: dict[str, Any]) -> _Outcome:
@@ -520,10 +533,11 @@ def _outcome_from_embedding(
 
 
 def _request_id_from_error(exc: Exception) -> str | None:
-    # anthropic.APIStatusError carries request_id; botocore ClientError carries ResponseMetadata.
-    if request_id := getattr(exc, "request_id", None):
-        return request_id
+    # anthropic.APIStatusError carries the HTTP response; botocore ClientError a dict with
+    # ResponseMetadata.
     response = getattr(exc, "response", None)
+    if isinstance(response, httpx2.Response):
+        return _request_id(response.headers)
     if isinstance(response, dict):
         return response.get("ResponseMetadata", {}).get("RequestId")
     return None

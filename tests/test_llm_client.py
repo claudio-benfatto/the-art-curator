@@ -155,13 +155,15 @@ def test_profile_ids_route_to_invoke_and_bare_ids_to_mantle():
 
 def test_chat_model_goes_through_invoke():
     stub = StubLlm()
-    stub.reply(input_tokens=10, output_tokens=5, model=CHAT)
+    stub.reply(input_tokens=10, output_tokens=5, model=CHAT, request_id="aws-req-invoke")
     asyncio.run(
         stub.client.create_message(purpose="chat", model=CHAT, max_tokens=64, messages=MESSAGES)
     )
 
     [row] = stub.calls
     assert row.provider == PROVIDER_INVOKE
+    # Sent as x-amzn-requestid (the stub does as InvokeModel does), which the SDK does not read.
+    assert row.request_id == "aws-req-invoke"
     assert row.cost_usd == Decimal("0.000175")  # Opus pricing: 10 × 5 + 5 × 25
 
 
