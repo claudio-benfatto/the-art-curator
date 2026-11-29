@@ -1,17 +1,16 @@
-# Bedrock quotas the app needs above the account's defaults.
+# The Bedrock quota chat runs into, read so every plan shows its current value.
 #
 # Opus 4.6 (chat, and the judge by default) is allowed 5 requests a minute on
-# this account (2026-11-23), against 3,000,000 tokens a minute: one
+# this account, against an AWS default of 10,000 (checked 2026-11-29): one
 # conversation's turn is up to 5 calls (4 tool rounds and a final reply), so a
-# single user can be refused mid-turn, and eval-curation is refused after its
-# first scenario. The eval paces itself to REQUESTS_PER_MINUTE meanwhile
-# (llm/client.RequestPacer); raise that setting to what AWS grants.
+# single user can be refused mid-turn, and eval-curation paces itself to
+# REQUESTS_PER_MINUTE (llm/client.RequestPacer) to avoid being refused.
 #
-# A `value` above the current limit files an increase request with AWS, which
-# may take days or be granted in part. While it is pending, Terraform shows the
-# requested value. If AWS grants less than asked, lower `value` to what was
-# granted: otherwise every apply asks again. `terraform destroy` only drops the
-# resource from state; quotas are never lowered.
+# The 5 is a limit AWS set on this account, below the default, and Terraform
+# cannot raise it: RequestServiceQuotaIncrease only accepts a value above the
+# default (the 2026-11-28 apply was refused for asking 50). An increase is a
+# support case, infra/README.md step 6. When AWS grants one, this output shows
+# it: raise REQUESTS_PER_MINUTE to match.
 #
 # Chat runs on the global inference profile, so the global quota is the one
 # that counts, not the cross-region (geographic) one of the same name.
@@ -26,8 +25,7 @@ data "aws_servicequotas_service_quota" "chat_requests_per_minute" {
   quota_name   = local.chat_requests_quota_name
 }
 
-resource "aws_servicequotas_service_quota" "chat_requests_per_minute" {
-  service_code = "bedrock"
-  quota_code   = data.aws_servicequotas_service_quota.chat_requests_per_minute.quota_code
-  value        = var.chat_requests_per_minute
+output "chat_requests_per_minute" {
+  description = "Requests a minute AWS applies to chat_model_id on this account. Keep REQUESTS_PER_MINUTE at this value."
+  value       = data.aws_servicequotas_service_quota.chat_requests_per_minute.value
 }
