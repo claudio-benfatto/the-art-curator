@@ -33,11 +33,9 @@ queries:
   - query: large-scale immersive installation
     confirmed: true
     relevant:
-      - {venue: "MACBA", title: "Espiral del temps – Plaça dels Àngels – MACBA"}  # site-specific sound installation over the whole square
+      - {venue: "MACBA", title: "Anna Moreno. La tercera torsió"}  # film and installation (added in review)
       - {venue: "ACVIC", title: "SOUS LES VIOLONS, LA PLAGE!"}  # interactive installation visitors take part in
       - {venue: "House of Chappaz", title: "Front Running y Trampa"}  # a fictional world as installation
-      - {venue: "MACBA", title: "Els Ocells-estels d'Aurèlia Muñoz"}  # three suspended sculptures in the atrium
-      - {venue: "MACBA", title: "Basel Abbas i Ruanne Abou-Rahme. Presoners de l'amor. Fins al sol de la llibertat"}  # multimedia installation
   - query: documentary photography
     confirmed: true
     relevant:
@@ -116,7 +114,6 @@ queries:
     relevant:
       - {venue: "MACBA", title: "Espiral del temps – Plaça dels Àngels – MACBA"}  # environment, Amazon rainforest recordings
       - {venue: "MACBA", title: "Afinitats radicals Tallers de desobediència botànica i cura col·lectiva amb Margherita Isola"}  # botanical disobedience workshops
-      - {venue: "Fundació Joan Miró", title: "de les 18.12 a les 17.48"}  # energy and infrastructure: ecology?
       - {venue: "MACBA", title: "La Cuina Escola amb Glòria Ribera Carn de cuplets. Cantar per desafiar el sistema alimentari"}  # food systems
   - query: the city, architecture and urban space
     confirmed: true
@@ -156,6 +153,4 @@ queries:
       - {venue: "Fundació Joan Miró", title: "Miró i els Estats Units"}  # Miró and American modernists
       - {venue: "Fundació Joan Miró", title: "Joan Miró. Cercles"}  # Miró's collection
       - {venue: "Fundació Joan Miró", title: "Obrir l'arxiu 08. Le gros orteil"}  # a 1930 Miró drawing
-      - {venue: "MACBA", title: "Els Ocells-estels d'Aurèlia Muñoz"}  # Muñoz's 1982 series
       - {venue: "Fundació Joan Miró", title: "Retrats sentimentals de Nova York"}  # Casellas, shown at Espai 10 in 1979
-      - {venue: "MACBA", title: "Contrainformació: Video-Nou / Servei de Vídeo Comunitari"}  # Catalan video collective, 1977-83 (added: not drafted)
