@@ -145,16 +145,24 @@ def retrieval_cli(writable_corpus_db, monkeypatch):
     _clear_caches()
 
 
+def test_the_committed_gold_set_loads():
+    """The labels a person confirmed in eval/gold/retrieval.yaml parse, with no key but the
+    facts (CLAUDE.md § 1); the CLI test below runs on a gold set of its own."""
+    gold = retrieval.load_gold()
+    assert gold.queries and all(q.relevant for q in gold.queries if q.confirmed)
+
+
 def test_cli_eval_retrieval_embeds_in_memory_and_drafts(
     retrieval_cli, writable_corpus_db, tmp_path, monkeypatch
 ):
-    """The corpus's one summarised item, then every committed query, by one model. Nothing is
-    confirmed yet, so the report scores nothing and the draft offers that item for each query."""
+    """The corpus's one summarised item, then both queries, by one model: the confirmed one is
+    scored, and the draft offers that item for the unconfirmed one."""
     # Paced by default; a quota this high never waits on the stubbed calls.
     monkeypatch.setenv("REQUESTS_PER_MINUTE", "100")
     get_settings.cache_clear()  # the fixture's sessionmaker read them already
-    queries = retrieval.load_gold().queries
-    for _ in range(1 + len(queries)):
+    gold = _gold()  # "drawings" labelled with the corpus's item, "collections" unconfirmed
+    monkeypatch.setattr(retrieval, "load_gold", lambda: gold)
+    for _ in range(1 + len(gold.queries)):
         retrieval_cli.embed_reply({"embeddings": [vector(1.0)]}, input_tokens=5)
     draft = tmp_path / "draft.yaml"
 
@@ -164,11 +172,17 @@ def test_cli_eval_retrieval_embeds_in_memory_and_drafts(
 
     assert result.exit_code == 0, result.output
     assert "pool         1 items with a summary" in result.output
-    assert f"{EMBEDDED_BY:<12} no confirmed query to score" in result.output
+    assert "queries      2   1 confirmed   1 labels" in result.output
+    assert f"{EMBEDDED_BY:<12} 1.00         1.00         1.00" in result.output
     drafted = yaml.safe_load(draft.read_text())["queries"]
-    assert len(drafted) == len(queries)
-    assert drafted[0]["relevant"] == [{"venue": GALLERY, "title": "Prova U"}]
+    assert drafted == [
+        {
+            "query": "collections",
+            "confirmed": False,
+            "relevant": [{"venue": GALLERY, "title": "Prova U"}],
+        }
+    ]
     assert [r["input_type"] for r in retrieval_cli.embed_requests] == ["search_document"] + [
         "search_query"
-    ] * len(queries)
+    ] * len(gold.queries)
     assert retrieval_cli.client.pacer.per_minute == 100
