@@ -18,24 +18,139 @@
 #
 # Each run embeds the pool (~60 items) and these queries once per candidate: well under a cent.
 
+
 queries:
   - query: video art and moving image installations
+    confirmed: true
+    relevant:
+      - {venue: "MACBA", title: "Ecos. Vídeos de la donació de la Fundació Han Nefkens"}  # video works from the Han Nefkens donation
+      - {venue: "MACBA", title: "Contrainformació: Video-Nou / Servei de Vídeo Comunitari"}  # Video-Nou: video as political practice
+      - {venue: "House of Chappaz", title: "Front Running y Trampa"}  # installation with video and screens
+      - {venue: "ADN Galeria", title: "Soirée #4: Esther Ferrer + Tom Johnson + Carlos Pazos"}  # evening showing collaborative videos
+      - {venue: "MACBA", title: "Visites comentades a El gest de filmar. El vídeo a la Col·lecció MACBA"}  # public tours of a video-collection show (a tour, but its subject is the answer)
+      - {venue: "MACBA", title: "Anna Moreno. La tercera torsió"}  # film, installation and video (added: not drafted)
+      - {venue: "MACBA", title: "Basel Abbas i Ruanne Abou-Rahme. Presoners de l'amor. Fins al sol de la llibertat"}  # multimedia installation with video (added: not drafted)
   - query: large-scale immersive installation
+    confirmed: true
+    relevant:
+      - {venue: "MACBA", title: "Anna Moreno. La tercera torsió"}  # film and installation (added in review)
+      - {venue: "ACVIC", title: "SOUS LES VIOLONS, LA PLAGE!"}  # interactive installation visitors take part in
+      - {venue: "House of Chappaz", title: "Front Running y Trampa"}  # a fictional world as installation
   - query: documentary photography
+    confirmed: true
+    relevant:
+      - {venue: "Fundació Joan Miró", title: "Llars en moviment"}  # photo project with homeless people
+      - {venue: "Fundació Joan Miró", title: "Gomis transatlàntic"}  # photographs of the 1920s United States
   - query: sculpture and three-dimensional work
+    confirmed: true
+    relevant:
+      - {venue: "ethall", title: "Sergio Prego · Overflow"}  # ceramic vessels and figurative forms
+      - {venue: "MACBA", title: "Els Ocells-estels d'Aurèlia Muñoz"}  # suspended textile sculptures
+      - {venue: "RocioSantaCruz", title: "Mariaelena Roqué. UnaDonaUna · AutoRetratRetratat"}  # sculpture, costume and performance
+      - {venue: "FUGA Gallery", title: "The House Protects the Dreamer"}  # ceramic installations
+      - {venue: "Fundació Joan Miró", title: "Joan Miró. Cercles"}  # painting, drawing and sculpture from the collection
   - query: abstract painting
+    confirmed: true
+    relevant:
+      - {venue: "Fundació Joan Miró", title: "Joan Miró. Cercles"}  # Miró's paintings; the summary never says abstract
   - query: figurative painting and portraiture
+    confirmed: true
+    relevant:
+      - {venue: "FUGA Gallery", title: "The House Protects the Dreamer"}  # paintings addressing the human figure
+      - {venue: "RocioSantaCruz", title: "Mariaelena Roqué. UnaDonaUna · AutoRetratRetratat"}  # self-portrait in the title, the body as subject; not painting
   - query: drawing and works on paper
+    confirmed: true
+    relevant:
+      - {venue: "Fundació Joan Miró", title: "Obrir l'arxiu 08. Le gros orteil"}  # a Miró drawing with its preparatory sketches
+      - {venue: "Fundació Joan Miró", title: "Obrir l'Arxiu 07. L'Antitête"}  # an illustrated book by Ernst, Tanguy and Miró
+      - {venue: "RocioSantaCruz", title: "Antonio Saura y Fernando Arrabal. L' odeur de la sainteté"}  # artist's book with original etchings
+      - {venue: "Fundació Joan Miró", title: "Joan Miró. Cercles"}  # includes drawings
+      - {venue: "Fundació Joan Miró", title: "Aquí hi pinto molt. Origen i destí"}  # monotypes, beside paintings on silk and photographs
   - query: textile, fibre and craft-based art
+    confirmed: true
+    relevant:
+      - {venue: "MACBA", title: "Els Ocells-estels d'Aurèlia Muñoz"}  # Muñoz's textile sculptures
+      - {venue: "ethall", title: "Sergio Prego · Overflow"}  # ceramics
+      - {venue: "Fundació Joan Miró", title: "Aquí hi pinto molt. Origen i destí"}  # paintings on silk: the silk is a support, not the craft
+      - {venue: "FUGA Gallery", title: "The House Protects the Dreamer"}  # ceramic installations (added: not drafted)
   - query: ceramics and clay
+    confirmed: true
+    relevant:
+      - {venue: "ethall", title: "Sergio Prego · Overflow"}  # ceramic vessels, Haniwa terracotta
+      - {venue: "FUGA Gallery", title: "The House Protects the Dreamer"}  # ceramic installations
   - query: sound art and listening
+    confirmed: true
+    relevant:
+      - {venue: "MACBA", title: "MURMURIS VII: Spiral of Time, d'Edwin van der Heide"}  # sound performance about listening
+      - {venue: "MACBA", title: "Espiral del temps – Plaça dels Àngels – MACBA"}  # sound installation, listening
+      - {venue: "ACVIC", title: "SOUS LES VIOLONS, LA PLAGE!"}  # sonic-mechanical installation
+      - {venue: "MACBA", title: "Ecos. Vídeos de la donació de la Fundació Han Nefkens"}  # video where sound is central, 'a space for listening'
+      - {venue: "MACBA", title: "Basel Abbas i Ruanne Abou-Rahme. Presoners de l'amor. Fins al sol de la llibertat"}  # media includes sound; song and poetry (added: not drafted)
   - query: performance and live art
+    confirmed: true
+    relevant:
+      - {venue: "RocioSantaCruz", title: "Mariaelena Roqué. UnaDonaUna · AutoRetratRetratat"}  # performance practice
+      - {venue: "MACBA", title: "MURMURIS VII: Spiral of Time, d'Edwin van der Heide"}  # a sound performance
+      - {venue: "ADN Galeria", title: "Soirée #3: Kendell Geers"}  # a lecture performance
+      - {venue: "MACBA", title: "La Cuina Escola amb Glòria Ribera Carn de cuplets. Cantar per desafiar el sistema alimentari"}  # a sung performance on food systems
+      - {venue: "ACVIC", title: "SOUS LES VIOLONS, LA PLAGE!"}  # a participatory performative installation
   - query: feminist art and women artists
+    confirmed: true
+    relevant:
+      - {venue: "RocioSantaCruz", title: "Mariaelena Roqué. UnaDonaUna · AutoRetratRetratat"}  # feminist perspective on gender and the body
+      - {venue: "Fundació Joan Miró", title: "Charlotte Perriand. La llibertat de repensar el món"}  # a woman pioneer of modern design
+      - {venue: "Fundació Joan Miró", title: "Projecció del documental \"Charlotte Perriand, pionnière de l'art de vivre\""}  # documentary on Perriand; summary not read (see below)
   - query: migration, borders and displacement
+    confirmed: true
+    relevant:
+      - {venue: "MACBA", title: "Basel Abbas i Ruanne Abou-Rahme. Presoners de l'amor. Fins al sol de la llibertat"}  # histories of violence and dispossession (added: not drafted)
   - query: colonial history and its legacies
+    confirmed: true
+    relevant:
+      - {venue: "MACBA", title: "Anna Moreno. La tercera torsió"}  # a Bofill settlement in the Sahara and colonial legacies
+      - {venue: "MACBA", title: "Basel Abbas i Ruanne Abou-Rahme. Presoners de l'amor. Fins al sol de la llibertat"}  # dispossession, Palestine (added: not drafted)
   - query: ecology, landscape and climate
+    confirmed: true
+    relevant:
+      - {venue: "MACBA", title: "Espiral del temps – Plaça dels Àngels – MACBA"}  # environment, Amazon rainforest recordings
+      - {venue: "MACBA", title: "Afinitats radicals Tallers de desobediència botànica i cura col·lectiva amb Margherita Isola"}  # botanical disobedience workshops
+      - {venue: "MACBA", title: "La Cuina Escola amb Glòria Ribera Carn de cuplets. Cantar per desafiar el sistema alimentari"}  # food systems
   - query: the city, architecture and urban space
+    confirmed: true
+    relevant:
+      - {venue: "Fundació Joan Miró", title: "de les 18.12 a les 17.48"}  # architecture and contemporary art cycle
+      - {venue: "MACBA", title: "UNDERGROUND MATTERS. Arquitectures invisibles Una activitat de la UPC i Archikubik"}  # invisible architectures
+      - {venue: "MACBA", title: "L'arquitectura del MACBA. Visita comentada als edificis del museu"}  # a tour whose subject is the museum's architecture
+      - {venue: "MACBA", title: "Anna Moreno. La tercera torsió"}  # utopian architecture
+      - {venue: "Fundació Joan Miró", title: "Joan Miró. Cercles"}  # Miró's work and Sert's building
+      - {venue: "MACBA", title: "Espiral del temps – Plaça dels Àngels – MACBA"}  # a sonic portrait of the Plaça dels Àngels
+      - {venue: "Fundació Joan Miró", title: "Divided"}  # threshold between museum and city
+      - {venue: "Fundació Joan Miró", title: "Charlotte Perriand. La llibertat de repensar el món"}  # architecture and design (added: not drafted)
   - query: archives, memory and personal history
+    confirmed: true
+    relevant:
+      - {venue: "FUGA Gallery", title: "Frente por la Emancipación y el Delirio Col·lectivo (FEDC)"}  # a fictional group's archive
+      - {venue: "ACVIC", title: "MORTALS (Prelude)"}  # memory, remembrance through objects
+      - {venue: "Fundació Joan Miró", title: "Obrir l'Arxiu 07. L'Antitête"}  # archive exhibition
+      - {venue: "Fundació Joan Miró", title: "Obrir l'arxiu 08. Le gros orteil"}  # archive exhibition
+      - {venue: "FUGA Gallery", title: "The House Protects the Dreamer"}  # personal memory
+      - {venue: "MACBA", title: "Basel Abbas i Ruanne Abou-Rahme. Presoners de l'amor. Fins al sol de la llibertat"}  # memory, histories of dispossession
   - query: the body, gender and identity
+    confirmed: true
+    relevant:
+      - {venue: "RocioSantaCruz", title: "Mariaelena Roqué. UnaDonaUna · AutoRetratRetratat"}  # identity, gender, the body
+      - {venue: "FUGA Gallery", title: "The House Protects the Dreamer"}  # identity, the human figure
+      - {venue: "ACVIC", title: "MORTALS (Prelude)"}  # ageing and care: the body, loosely
   - query: technology, digital and internet culture
+    confirmed: true
+    relevant:
+      - {venue: "Fundació Joan Miró", title: "LLUM LED"}  # light and LED technology
+      - {venue: "House of Chappaz", title: "Front Running y Trampa"}  # screens, speculation, technology
+      - {venue: "FUGA Gallery", title: "Frente por la Emancipación y el Delirio Col·lectivo (FEDC)"}  # information sovereignty
   - query: twentieth-century Catalan modern art
+    confirmed: true
+    relevant:
+      - {venue: "Fundació Joan Miró", title: "Miró i els Estats Units"}  # Miró and American modernists
+      - {venue: "Fundació Joan Miró", title: "Joan Miró. Cercles"}  # Miró's collection
+      - {venue: "Fundació Joan Miró", title: "Obrir l'arxiu 08. Le gros orteil"}  # a 1930 Miró drawing
+      - {venue: "Fundació Joan Miró", title: "Retrats sentimentals de Nova York"}  # Casellas, shown at Espai 10 in 1979
