@@ -39,7 +39,7 @@ from art_curator.ingest.sync import (
     report,
     write_graf,
 )
-from art_curator.llm.client import EMBED_DIMENSIONS, RequestPacer, get_llm_client
+from art_curator.llm.client import EMBED_DIMENSIONS, RequestPacer, db_history, get_llm_client
 from art_curator.llm.pricing import UnknownModelError, Usage, cost_usd, price_for
 from art_curator.obs import telemetry
 
@@ -591,10 +591,14 @@ PerMinute = Annotated[
 
 
 def _pacer(per_minute: int | None) -> RequestPacer | None:
-    """The pacer for a command's `--per-minute`: unset, REQUESTS_PER_MINUTE; 0, none."""
+    """The pacer for a command's `--per-minute`: unset, REQUESTS_PER_MINUTE; 0, none. It counts
+    the calls of the last minute that `llm_calls` holds too, so a run started straight after
+    another waits for the quota instead of being refused."""
     if per_minute is None:
         per_minute = get_settings().requests_per_minute
-    return RequestPacer(per_minute) if per_minute else None
+    if not per_minute:
+        return None
+    return RequestPacer(per_minute, history=db_history(get_sessionmaker()))
 
 
 @app.command()
@@ -1067,9 +1071,9 @@ async def _eval_curation(
     """Every scenario's run, or none and why not: a place the scenarios name that cannot be
     checked, or a semantic arm with nothing embedded by its model to rank."""
     llm = get_llm_client()
-    if info.per_minute is not None:
-        llm.pacer = RequestPacer(info.per_minute)
     sessions = get_sessionmaker()
+    if info.per_minute is not None:
+        llm.pacer = RequestPacer(info.per_minute, history=db_history(sessions))
     try:
         async with sessions() as session:
             problems = await curation_runner.unresolved_places(

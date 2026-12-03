@@ -17,7 +17,8 @@ Converse does not serve embedding models.
 written when the stream ends or breaks, from what it reported by then.
 
 A client given a `RequestPacer` keeps every call under a requests-per-minute quota by waiting
-before it, on all four paths alike.
+before it, on all four paths alike. Given a `db_history` too, the pacer also counts the calls other
+processes made in the last minute, as their `llm_calls` rows show.
 """
 
 import asyncio
@@ -38,6 +39,7 @@ from anthropic.lib.streaming import AsyncMessageStream
 from anthropic.types import Message, TextBlockParam
 from botocore.config import Config as BotoConfig
 from opentelemetry import trace
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from art_curator.config import get_settings
@@ -68,6 +70,9 @@ EPHEMERAL = {"type": "ephemeral"}
 AUTO_CACHE = EPHEMERAL
 
 Recorder = Callable[[LlmCall], Awaitable[None]]
+# How many seconds ago each recorded call to a model started, for the calls that started within
+# the last `window` seconds: (model, window) -> ages.
+History = Callable[[str, float], Awaitable[list[float]]]
 
 # Every embedding is EMBED_DIMENSIONS long whichever candidate made it: `db.models` sizes the
 # pgvector column with it, so one column holds either model's vectors.
@@ -135,6 +140,32 @@ def db_recorder(sessionmaker: async_sessionmaker[AsyncSession]) -> Recorder:
     return record
 
 
+# A row is written when its call ends, so a call started `latency_ms` before `created_at`. Both
+# times are the database's, so the ages do not depend on this machine's clock.
+_RECENT_CALLS = text(
+    """
+    SELECT extract(epoch FROM now() - started) AS age
+    FROM (
+        SELECT created_at - latency_ms * interval '1 millisecond' AS started
+        FROM llm_calls
+        WHERE model = :model AND created_at > now() - make_interval(secs => :window)
+    ) AS calls
+    WHERE started > now() - make_interval(secs => :window)
+    """
+)
+
+
+def db_history(sessionmaker: async_sessionmaker[AsyncSession]) -> History:
+    """The calls `llm_calls` holds, failed ones included: Bedrock counts a refused call too."""
+
+    async def history(model: str, window: float) -> list[float]:
+        async with sessionmaker() as session:
+            result = await session.execute(_RECENT_CALLS, {"model": model, "window": window})
+            return [float(age) for age in result.scalars()]
+
+    return history
+
+
 class RequestPacer:
     """Keeps the calls to each model under a requests-per-minute quota by waiting instead of
     being refused. Bedrock counts requests per model per minute (Opus 4.6: 5 on this account,
@@ -142,8 +173,12 @@ class RequestPacer:
 
     A call that would be one too many in the last WINDOW_SECONDS waits until the oldest of those
     calls leaves the window. Calls to one model take their turns in order; other models are not
-    held up. Only this process's calls are counted: two processes on one model share the quota
-    but not the count."""
+    held up.
+
+    Without a `history`, only this process's calls are counted, and a run started straight after
+    another is refused: Bedrock still counts the first run's last calls. With one, the first call
+    to each model also counts the calls `history` reports from the last WINDOW_SECONDS. Those
+    are calls that have ended: one another process has in flight is not seen."""
 
     # A minute, and a second's margin: our clock and Bedrock's do not start the minute together.
     WINDOW_SECONDS = 61.0
@@ -154,6 +189,7 @@ class RequestPacer:
         *,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        history: History | None = None,
     ) -> None:
         if per_minute < 1:
             raise ValueError("a pacer allows at least one call a minute")
@@ -163,11 +199,20 @@ class RequestPacer:
         self._sleep = sleep
         self._sent: defaultdict[str, deque[float]] = defaultdict(deque)  # model -> call times
         self._turns: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._history = history
+        self._asked_history: set[str] = set()  # models whose earlier calls are counted
 
     async def wait_for_turn(self, model: str) -> None:
         """Return once a call to `model` fits under the quota, and count that call."""
         async with self._turns[model]:
             sent = self._sent[model]
+            if self._history is not None and model not in self._asked_history:
+                self._asked_history.add(model)
+                now = self._clock()
+                ages = await self._history(model, self.WINDOW_SECONDS)
+                # This is the model's first call here, so `sent` is empty: oldest first, as if
+                # this process had made them.
+                sent.extend(sorted(now - age for age in ages))
             while True:
                 now = self._clock()
                 while sent and now - sent[0] >= self.WINDOW_SECONDS:
