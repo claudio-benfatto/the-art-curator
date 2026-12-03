@@ -2,8 +2,8 @@
 
 Scope, decisions and build order. Operational rules (the things that are easy to get wrong) live in [CLAUDE.md](CLAUDE.md).
 
-**Status:** P0 done, signed off 2026-09-23. P1 built — PRs 11–16 (§ 8); done when the `GRAF` workflow runs green against live GRAF. P2 done: PRs 17–25 merged (24's baseline 2026-11-09; 25's judge not run live yet). P3 in progress: PRs 26–35 built (§ 8); 31's baseline, a pair of reruns and a third run 2026-11-23: checks 32 of 32 on the third; the sensible read is next.
-**Last updated:** 2026-11-20 (rev. 17)
+**Status:** P0 done, signed off 2026-09-23. P1 built — PRs 11–16 (§ 8); done when the `GRAF` workflow runs green against live GRAF. P2 done: PRs 17–25 merged (24's baseline 2026-11-09; 25's judge not run live yet). P3 done, signed off 2026-12-03: PRs 26–36 (§ 8, Sign-off); 9 of 10 scenarios sensible; chat stays on Opus 4.6 at effort `medium`, the loop stays, semantic ranking stays off.
+**Last updated:** 2026-12-03 (rev. 18)
 
 ---
 
@@ -24,10 +24,10 @@ Answer *"I have Saturday afternoon in Barcelona, I like video art and installati
 | Copyright | Facts from GRAF, prose from nobody — enforced in the schema | See CLAUDE.md § 1 | Display-layer filtering |
 | Crawl scope | ~20 pilot venues | Measure extraction accuracy before scaling | All 158 up front |
 | Retrieval | SQL hard filters (date, PostGIS radius) → compact rows → hydrate shortlist | Exact filtering; shortlisting legible in traces | Stuffing 30–60 full records |
-| Semantic ranking | pgvector over our own summaries, optional `query` on `search_events` — **P3, gated on search truncating** (§ 8) | Taste and "more like X" queries; one SQL query with PostGIS | Bedrock Knowledge Bases for events (no geo radius; would persist third-party prose) |
-| Agent | Manual loop, hard cap 4 tool iterations, `iteration_count` traced | Refinement is the core interaction; cap bounds cost | Fixed workflow; multi-agent |
+| Semantic ranking | pgvector over our own summaries, optional `query` on `search_events` — **built in P3, left off**: the A/B showed no gain (§ 8, Sign-off) | Taste and "more like X" queries; one SQL query with PostGIS | Bedrock Knowledge Bases for events (no geo radius; would persist third-party prose) |
+| Agent | Manual loop, hard cap 4 tool iterations, `iteration_count` traced; kept at P3 sign-off | Refinement is the core interaction; cap bounds cost. 100 of 105 measured turns used ≤ 2 rounds, but a workflow saves no call (§ 8, Sign-off) | Fixed workflow; multi-agent |
 | LLM provider | **Amazon Bedrock** | Multi-vendor models (incl. embeddings) under one IAM/bill; managed AWS services later | First-party API (Claude-only, no embeddings); Claude Max (cannot back an app) |
-| Chat model | Claude Opus 4.6 via `AnthropicBedrock` (InvokeModel) — **Claude-only** | Newest Claude this account can call (§ 9); keeps Claude's native API shape | Opus 5 / Mantle (refused); model-agnostic chat via Converse |
+| Chat model | Claude Opus 4.6 via `AnthropicBedrock` (InvokeModel), effort `medium` — **Claude-only** | Newest Claude this account can call (§ 9); keeps Claude's native API shape. Beat Sonnet 4.6 and effort `low` at P3 (§ 8, Sign-off) | Opus 5 / Mantle (refused); model-agnostic chat via Converse |
 | Other models | Extraction, judge, embeddings: any Bedrock model, env-selected | Bulk work; swap by measurement | — |
 | Extraction mode | On-demand, not batch | Bedrock batch drops tool use/structured output, min ~100 records/job | Bedrock batch inference |
 | Observability | OTel + `llm_calls` in Postgres + Langfuse, from P0 | Cost attribution can't be retrofitted | Adding later |
@@ -132,10 +132,10 @@ Assumptions: Bedrock global endpoint at Anthropic list price (verify in P0; regi
 | Extraction, pilot initial | v1 $0.72 (19 listings); v2 $0.76 (listings) + $0.27 (26 detail pages); **v3 $0.69 for all 45 pages** (46 calls, none cut off), so ~$0.41 for the 19 listings at the v2 detail-page rate |
 | Extraction, pilot nightly (~10% changed) | ~$0.07/night, ~$2/mo |
 | Extraction, all 158 venues | ~8× the pilots: ~$5.5 initial, ~$16/mo nightly |
-| Chat, Opus 4.6, compact + hydrate + caching | ~$0.05/exchange (same per-token price as Opus 5; caching starts only past 4096 tokens) — **likely low**: a first exchange of 3 calls is ~3k + 6k + 9k input tokens with nothing cached under 4096, ≈ $0.07–0.09 in + ~$0.04 out. **First live exchange (2026-11-11): $0.117**, 2 rounds, 55% of it cache writes (CLAUDE.md, Current state). PR 31 measures it |
-| **PoC total** (300 exchanges + pilot extraction) | **~$18/mo** |
+| Chat, Opus 4.6, compact + hydrate + caching | ~$0.05/exchange (same per-token price as Opus 5; caching starts only past 4096 tokens) — **likely low**: a first exchange of 3 calls is ~3k + 6k + 9k input tokens with nothing cached under 4096, ≈ $0.07–0.09 in + ~$0.04 out. **First live exchange (2026-11-11): $0.117**, 2 rounds, 55% of it cache writes (CLAUDE.md, Current state). **Measured at sign-off (2026-11-30): $0.078/exchange**, first turns $0.04–0.16, follow-ups $0.01–0.04; Sonnet 4.6 $0.045 (§ 8, Sign-off) |
+| **PoC total** (300 exchanges + pilot extraction) | **~$25/mo** at the measured $0.078 an exchange (was ~$18 at $0.05) |
 
-Embeddings are noise. Chat starts on Opus 4.6; measure a cheaper or newer model at P3, whichever the account can call by then.
+Embeddings are noise ($0.0004 to embed the pilots' 66 summaries with Cohere v4). Chat stays on Opus 4.6: Sonnet 4.6 is 43% cheaper but worse on the checks (§ 8, Sign-off).
 
 ---
 
@@ -324,10 +324,10 @@ PR 21 depends only on the client and can run in parallel with 17–20. `discover
 | 30 | Migration 0010: `profile_facts`. `agent/profile.py`: `remember`, snapshot, supersede, forget | A fact remembered in one conversation is in the next one's context; forget leaves no rows |
 | 31 | `eval/curation.py` + `eval/gold/curation.yaml` + `cli eval-curation` (`--effort`, `--model`, `--arm`) | Baseline in § 8; two runs agree within noise; truncation share and cost per exchange reported. Baseline, a pair of reruns and a third run 2026-11-23 (below): within noise on every metric but nearest-first order; third run 32 of 32 checks |
 | 32 | Terraform: `InvokeModelWithResponseStream` on the chat profile; IAM + `pricing.yaml` for two embedding candidates (Titan Text Embeddings V2, Cohere Embed v4, in-region) and one cheaper chat candidate (Sonnet 4.6); `LlmClient.embed`; the Smoke workflow calls each | Gated CI apply green (the first one since the 09-23 laptop apply: read the plan); Smoke green through OIDC. Built and applied through CI; Smoke green 2026-11-29 (Sonnet 4.6 callable, Cohere sends its token count) |
-| 33 | `LlmClient.stream_message` (recorded stream, row on a broken stream) + a recorded-stream stub; the loop yields events; the Smoke chat leg streams | Stubbed: one row per stream, a broken one included; cost equals the unstreamed path's. Smoke green on the streamed chat call (PR 32's grant). Built (a `chat streamed` Smoke leg beside the unstreamed one); Smoke red 2026-11-29 on InvokeModel's request-id header, fixed, to re-run |
+| 33 | `LlmClient.stream_message` (recorded stream, row on a broken stream) + a recorded-stream stub; the loop yields events; the Smoke chat leg streams | Stubbed: one row per stream, a broken one included; cost equals the unstreamed path's. Smoke green on the streamed chat call (PR 32's grant). Built (a `chat streamed` Smoke leg beside the unstreamed one); Smoke red 2026-11-29 on InvokeModel's request-id header, fixed; green the same day (run `46308703427`) |
 | 34 | `api/`: `POST /chat` (SSE), `POST /feedback`, `DELETE /users/{client}/{user}/profile`, plus `GET` profile and `DELETE …/conversation` for `cli chat`'s `/profile` and `/new`; bearer token; Compose `api`; `clients/api.py`; `cli chat --api URL` | The same conversation in-process and over HTTP; boundary test covers `api/`. Built; DB tests not run outside CI, image not built |
-| 35 | *(gated)* migration 0011: `embedding` + markers; `cli embed` (skip unchanged; one call an item, no batching needed); `eval-retrieval` (~20 queries); `query` on `search_events` with `EMBED_MODEL`; `eval-curation --semantic/--filters` | A/B reported by `eval-curation`; decision recorded. Built; labelled 2026-11-30 (20 queries, 74 labels); retrieval check and A/B not run |
-| 36 | Sign-off (docs): chat cost, cache share, latency, iteration distribution into § 6 and § 8; decide loop vs workflow, chat model and effort | P3 done-when met |
+| 35 | *(gated)* migration 0011: `embedding` + markers; `cli embed` (skip unchanged; one call an item, no batching needed); `eval-retrieval` (~20 queries); `query` on `search_events` with `EMBED_MODEL`; `eval-curation --semantic/--filters` | A/B reported by `eval-curation`; decision recorded. Built; labelled 2026-11-30 (20 queries, 74 labels); Cohere v4 chosen, A/B run 2026-11-30: left off (below) |
+| 36 | Sign-off (docs): chat cost, cache share, latency, iteration distribution into § 6 and § 8; decide loop vs workflow, chat model and effort | P3 done-when met. Met 2026-12-03 (below) |
 
 PR 32 depends on nothing and can go first; 33–34 do not block the eval, which runs in-process. PR 31 is the checkpoint: everything after it is plumbing or optional. Writing the scenarios is human work, like P2's labels.
 
@@ -408,18 +408,83 @@ Changed after the reruns: `named` counts an item once across its two GRAF titles
 
 Changed after the third run: the prompt takes an item's address only from its `get_events` record, and gives none to an item it did not hydrate (not measured).
 
+**Sign-off, 2026-11-30 to 12-03.** Same scenarios; Opus 4.6 at effort `medium` unless an arm says otherwise; judge Opus 4.6; paced to 5 requests a minute, waits left out of latency.
+
+Embedding model (`eval-retrieval`, 20 queries, 74 labels, pool of 66 items with a summary):
+
+| Model | recall@5 | recall@10 | MRR |
+|---|---|---|---|
+| Titan Text Embeddings V2 | 0.58 | 0.83 | 0.76 |
+| **Cohere Embed v4** | 0.61 | 0.86 | **0.86** |
+
+Cohere ranks a right answer higher on 6 queries, Titan on 2, and 12 tie; recall is within noise and both cost a fraction of a cent. `embed` with Cohere v4 (2026-11-30): 66 items, $0.0004.
+
+Arms:
+
+| Metric | Filters (11-30) | Semantic, Cohere v4 (11-30) | Sonnet 4.6 (12-01) | Effort `low` (12-01, no judge) |
+|---|---|---|---|---|
+| Checks | **32 of 32** | 32 of 32 | 30 of 32: a one-off area remembered, a budget not | 31 of 32: a budget not remembered |
+| Off constraint | 2 `ends` | 3 `ends` | 2 dates + 2 `ends`: an opening given as closing Thursday | 0 |
+| Named | 54 | 50 | 34 | 43 |
+| Nearest first | 7 of 8 | 9 of 10 | 6 of 7 | 4 of 8 |
+| Taste (judge): fits / partly | 9 / 1 | 8 / 2 | 9 / 1 | — |
+| Unsupported claims (judge) | 13 in 10 of 15 | 16 in 12 of 15 | 13 in 10 of 15 | — |
+| Rounds | 0: 1, 1: 5, 2: 8, 3: 1 | 0: 1, 1: 5, 2: 9 | 0: 1, 1: 5, 2: 6, 3: 2, 4: 1 | 0: 1, 1: 5, 2: 8, 3: 1 |
+| Truncated searches | 6 of 14 | 8 of 14 | 8 of 14 | 7 of 14 |
+| Searches with a `query` | — | 5 of 14 | — | — |
+| Tool errors | 1 | 1 | 4: three were "\<barri\>, Barcelona", which `resolve_place` refuses | 1 |
+| Cost an exchange | $0.0784 (judge $0.46) | $0.0813 | **$0.0448** | $0.0730 |
+| Cache (past 4096 tokens) | 85% | 83% | 83% | 85% |
+| Latency p50 / p95 | 14.6 / 22.3 s | 14.7 / 23.7 s | 14.5 / 31.9 s | 10.2 / 33.3 s |
+
+- The filters and semantic `ends` items are replies that say the show closes later (`closing-this-weekend`): the check is stricter than the reply.
+- Semantic missed the one show closing that weekend (Miralda at Palmadotze, 45 km out): it added `near: "Barcelona"` unasked and the row fell past `limit`. One run.
+- Rounds over the seven Opus runs, baseline included (105 turns): 0: 6, 1: 28, 2: 66, 3: 5, 4: 0.
+
+| Done-when | Result | |
+|---|---|---|
+| No recommended item the tools did not return | none seen in the read; the judge's claims are details, not shows | met |
+| No item outside the asked dates, area or price | 0 (the 2 `ends` above) | met |
+| A person judges ≥ 8 of 10 sensible | **9 of 10** (below) | met |
+| Cache reads > 80% past 4096 tokens | 85% | met |
+| Cost within 2× § 6 | $0.078 against $0.05 | met |
+| `iteration_count` with its distribution | above | met |
+| Semantic A/B, or the measurement that skipped it | run; left off | met |
+
+| Decision | Choice | Why |
+|---|---|---|
+| Loop or workflow | **Loop**, cap 4 | 100 of 105 turns at ≤ 2 rounds, none at 4. A workflow saves no call, since the loop stops when the model answers; it would lose the retry after a refused place and the third-round turns |
+| Chat model | **Opus 4.6** | Sonnet 4.6 is 43% cheaper with the same judged taste, but fails 2 checks, names 34 items to 54 and retries refused places (p95 32 s). At $0.078 an exchange, quality binds, not cost |
+| Effort | **`medium`** | `low` saves 7% and 4 s at p50, but p95 is 33 s, nearest first 4 of 8, and a check fails |
+| Semantic ranking | **Off** (`EMBED_MODEL` blank); Cohere v4 if turned on | The model passed a `query` in 5 of 14 searches, every metric is within noise of filters, and truncation stays |
+
+**Sensible read** (person, 2026-12-03, filters transcript): 9 of 10. Not sensible: `profile-opens-the-conversation`. Notes:
+
+- `profile-opens`: two painting shows (*Bajar el cielo a la tierra*, *Submón*) offered to someone "not keen on painting". Both are GRAF rows with no media, so the curator could not tell; it said so for one of them.
+- Stan Douglas at the MACBA, named in two replies as on now, opens 2027-07-22. Extraction gave it the dates of the listing's first entry (*Aurèlia Muñoz. Ens*, 2026-11-05 – 2027-05-02). The data was last crawled and extracted on 2026-10-30, and the listing now titles the show *Stan Douglas. Paral·laxi*: a new `title_key`, so re-extracting adds a row and leaves the wrong one served.
+- `moved-to-gracia`: every pick in the Raval, though the Born and Sant Pere galleries are nearer Poblenou (2.3–2.5 km against the MACBA's 3.5). See coverage, below.
+- Espiral del temps placed "out on the plaça itself": it is inside the MACBA. The model inferred it from the title.
+- Distances run from a place's centre: the MACBA is 3.5 km from el Poblenou's centre, ~2.5 km from its Glòries edge.
+- Palmadotze is rightly called outside Barcelona (44.9 km from Poblenou in SQL), but with no distance, since the question named no place.
+
+Carried forward:
+
+- **Taste matching reaches only the shows whose own page we crawled.** On Saturday 12-05, 18 of 73 searchable items carry media, and none of the ~35 GRAF gallery shows do. The video and installation items sit at the MACBA, House of Chappaz and ACVIC, so every video pick lands in the Raval. GRAF prose cannot fill the gap (CLAUDE.md § 1); only the galleries' own pages can.
+- The corpus is a month stale until P6 schedules the crawl, and a show whose listing title changes leaves its old row served.
+- Open, not measured: when the profile states a taste or a dislike, offer an item of unknown media as unknown, not as a fit (prompt); accept "\<barri\>, Barcelona" in `resolve_place`.
+
 ---
 
 ## 9. Open risks
 
-- **Extraction accuracy** across heterogeneous sites — measured in P2, not discovered in P5.
+- **Extraction accuracy** across heterogeneous sites — measured in P2, not discovered in P5. A listing can lend one show a neighbour's dates (Stan Douglas, found in the P3 read, not by the gold set).
 - **Unusable venue sites** — surveyed by hand 2026-10-03 (curl, our UA): **5 of 18** crawlable pilots stay facts-only. `blocked` (Cloudflare challenge): Fundació Joan Miró, CaixaForum. `thin` (JS-rendered): Dilalica, Sala Parés, Espronceda. Above the ~4 threshold; decided to accept the gaps rather than add a headless fetch. Robots allows our UA on all 18. P2 accuracy is measured over the other 13.
 - **The gold set decays** — page text cannot outlive the 7-day TTL, so labels are pinned to a `content_hash` and go stale when a venue updates its page. Expect to re-label a few pages per month while extraction is being tuned.
 - **Newest-model access on Bedrock** — AWS (2026-09-23): eligibility depends on account usage history, is reassessed as usage grows, and isn't configurable. Opus 5 refused everywhere; Mantle refused for every model, including Haiku 4.5 (which works on the runtime endpoint) and Sonnet 5 (agreement applied). **Worked around, not blocking:** chat on Opus 4.6, extraction on Haiku 4.5, both via runtime inference profiles. Revisit at P3; Claude Platform on AWS if quality demands a newer model.
 - **No structured outputs on Bedrock's Messages endpoint** — tool inputs validated with pydantic, `is_error` + retry on failure.
 - ~~**Langfuse SDK surface unverified**~~ — sidestepped 2026-09-22: no Langfuse SDK; plain OTel exports to its OTLP endpoint (`/api/public/otel/v1/traces`, verified against current docs). Not yet exercised against the running Compose instance.
-- **p95 latency** with three round trips — fallbacks: lower `effort`, then merge search + hydrate.
-- **Coverage bounds the checkpoint** — 5 of 18 sites are facts-only, and the current shows sit at 12 venues. A scenario asking for an area with no pilot venue measures GRAF, not the curator; scenarios are placed where the data is, and that limit is stated with the P3 result.
+- **p95 latency** with three round trips — measured 22–25 s at P3; effort `low` did not lower it (33 s). Next fallback: merge search + hydrate.
+- **Coverage bounds the checkpoint** — 5 of 18 sites are facts-only, and the current shows sit at 12 venues. A scenario asking for an area with no pilot venue measures GRAF, not the curator; scenarios are placed where the data is, and that limit is stated with the P3 result. Measured at sign-off: 18 of 73 searchable items carry media, none from GRAF, so taste matching concentrates on the MACBA (§ 8, Sign-off).
 - **Venue text reaches chat through our summaries** — `summary_en` is written by Haiku from venue pages, so a page could plant instructions in it. `remember` is the only tool that writes. The system prompt treats tool results as data, and profile facts are listed in the eval transcript for review.
 - **Anthropic SDK 2.x** — sends an API version Bedrock refuses for Opus 4.6 and Haiku 4.5 (Messages path). Pinned below 2 in PR 28; lifted only with a move to a 4.7+ model.
 - **GRAF's live event window** (56–104 events) — long-running shows depend on crawling.
