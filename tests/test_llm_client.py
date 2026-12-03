@@ -21,6 +21,7 @@ from art_curator.llm.client import (
     MissingUsageError,
     RequestPacer,
     cached_tail,
+    db_history,
     db_recorder,
     is_profile_model,
     static_prefix,
@@ -585,6 +586,55 @@ def test_each_model_has_its_own_count():
     asyncio.run(calls())
 
     assert time.slept == [] and pacer.waited_seconds == 0
+
+
+def test_a_pacer_counts_the_calls_another_process_made_in_the_last_minute():
+    time = FakeTime()
+    asked: list[str] = []
+
+    async def history(model: str, window: float) -> list[float]:
+        asked.append(model)
+        assert window == RequestPacer.WINDOW_SECONDS
+        return [50.0, 20.0] if model == CHAT else []  # seconds ago
+
+    pacer = RequestPacer(2, clock=time.clock, sleep=time.sleep, history=history)
+
+    async def calls() -> None:
+        await pacer.wait_for_turn(CHAT)  # two in the window already: waits for the older one
+        await pacer.wait_for_turn(HAIKU)  # nothing recorded for it: no wait
+        await pacer.wait_for_turn(HAIKU)
+
+    asyncio.run(calls())
+
+    # The call made 50 s before leaves the window 11 s from now.
+    assert time.slept == [RequestPacer.WINDOW_SECONDS - 50.0]
+    assert asked == [CHAT, HAIKU]  # once a model: after that, this process keeps the count
+
+
+def test_db_history_reports_the_calls_that_started_in_the_window(migrated_db):
+    model = "test.pacer-history"  # no other test records calls to it
+    run_sql(
+        migrated_db,
+        "INSERT INTO llm_calls (created_at, provider, model, purpose, cost_usd, latency_ms) VALUES "
+        # ended 10 s ago after 10 s: started 20 s ago
+        f"(now() - interval '10 seconds', 'p', '{model}', 'chat', 0, 10000), "
+        # ended 30 s ago after 40 s, refused: started 70 s ago, outside the window
+        f"(now() - interval '30 seconds', 'p', '{model}', 'chat', 0, 40000), "
+        # started 90 s ago
+        f"(now() - interval '89 seconds', 'p', '{model}', 'chat', 0, 1000), "
+        # another model's call
+        "(now() - interval '5 seconds', 'p', 'test.another-model', 'chat', 0, 1000)",
+    )
+
+    async def run() -> list[float]:
+        engine = create_async_engine(migrated_db)
+        try:
+            return await db_history(async_sessionmaker(engine))(model, 61.0)
+        finally:
+            await engine.dispose()
+
+    [age] = asyncio.run(run())
+    assert 20.0 <= age < 25.0
 
 
 def test_a_pacer_allows_at_least_one_call_a_minute():
