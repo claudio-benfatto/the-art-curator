@@ -6,9 +6,9 @@
       "Glob",
       "Grep",
       "WebSearch",
+      "mcp__art-curator",
       "mcp__context7__resolve-library-id",
       "mcp__context7__query-docs",
-
       "Bash(ls *)",
       "Bash(cat *)",
       "Bash(head *)",
@@ -23,7 +23,6 @@
       "Bash(rg *)",
       "Bash(diff *)",
       "Bash(jq *)",
-
       "Bash(git status *)",
       "Bash(git diff *)",
       "Bash(git log *)",
@@ -35,7 +34,6 @@
       "Bash(git remote -v)",
       "Bash(git ls-files *)",
       "Bash(git rev-parse *)",
-
       "Bash(python --version)",
       "Bash(python3 --version)",
       "Bash(pip list *)",
@@ -43,12 +41,22 @@
       "Bash(uv pip list *)",
       "Bash(alembic current *)",
       "Bash(alembic history *)",
-
+      "Bash(uv sync)",
+      "Bash(uv sync --locked)",
+      "Bash(uv lock --check)",
+      "Bash(uv run pytest)",
+      "Bash(uv run pytest *)",
+      "Bash(uv run ruff *)",
+      "Bash(uv run python -m art_curator.cli config)",
+      "Bash(uv run python -m art_curator.cli --help)",
+      "Bash(uv run alembic current*)",
+      "Bash(uv run alembic history*)",
+      "Bash(terraform fmt*)",
+      "Bash(terraform validate*)",
       "Bash(docker ps *)",
       "Bash(docker compose ps *)",
       "Bash(docker compose logs *)",
       "Bash(docker compose config *)",
-
       "Bash(gh pr view *)",
       "Bash(gh pr list *)",
       "Bash(gh pr diff *)",
@@ -68,7 +76,65 @@
       "Bash(cat .env.local)",
       "Bash(cat .env.*.local)",
       "Bash(cat .env.production)",
-      "Bash(cat .env.staging)"
+      "Bash(cat .env.staging)",
+      "Edit(./.env)",
+      "Edit(./.env.local)",
+      "Edit(./.env.*.local)",
+      "Edit(./.env.production)",
+      "Edit(./.env.staging)",
+      "Read(./**/*.tfstate)",
+      "Read(./**/*.tfvars)",
+      "Read(~/.aws/credentials)",
+      "Bash(cat ~/.aws/credentials)"
+    ],
+    "ask": [
+      "Bash(uv run python -m art_curator.cli smoke*)",
+      "Bash(uv run python -m art_curator.cli discover*)",
+      "Bash(uv run python -m art_curator.cli extract*)",
+      "Bash(uv run python -m art_curator.cli embed*)",
+      "Bash(uv run python -m art_curator.cli eval-*)",
+      "Bash(uv run python -m art_curator.cli chat*)",
+      "Bash(uv run python -m art_curator.cli crawl*)",
+      "Bash(uv run python -m art_curator.cli sync-graf*)",
+      "Bash(uv run alembic downgrade*)",
+      "Bash(terraform apply*)",
+      "Bash(terraform destroy*)",
+      "Bash(terraform import*)",
+      "Bash(terraform state *)",
+      "Bash(gh pr merge*)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Edit(./tests/test_no_verbatim.py)",
+      "Edit(./tests/test_boundaries.py)"
+    ]
+  },
+  "enabledMcpjsonServers": [
+    "art-curator"
+  ],
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --quiet --project \"$CLAUDE_PROJECT_DIR\" python \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard.py\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --quiet --project \"$CLAUDE_PROJECT_DIR\" python \"$CLAUDE_PROJECT_DIR/.claude/hooks/format.py\"",
+            "timeout": 30
+          }
+        ]
+      }
     ]
   }
 }
