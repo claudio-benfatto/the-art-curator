@@ -11,8 +11,9 @@ and distance in SQL (CLAUDE.md § 8). Results are compact JSON of the query's ow
 titles and our summaries, never a page's text (CLAUDE.md § 1). `remember` is the one tool that
 writes: a fact about the user it is bound to (`agent/profile.py`).
 
-`lat`/`lon` on `search_events` wait for a client that sends a location (P5): until then the only
-point the model could give is one it estimated, which is the distance arithmetic § 8 forbids.
+`lat`/`lon` on `search_events` wait for a client that sends a location (P4): until
+then the only point the model could give is one it estimated, which is the distance arithmetic
+§ 8 forbids.
 
 `query` on `search_events` is semantic ranking (PLAN.md § 8, P3), offered only when the tools are
 given a `QueryEmbedder`: the deployment set `EMBED_MODEL`, or an eval arm asked for it. Without one

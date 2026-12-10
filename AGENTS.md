@@ -140,7 +140,7 @@ docker compose up -d                                # full stack incl. api + bot
 
 ## Current state
 
-- **Phases.** P0 to P3 are done; P3 was signed off 2026-12-03, with 9 of 10 scenarios judged sensible by a person. Next is P4 (`build_itinerary`). P3 is the real checkpoint: if the curator isn't good over 20 venues of data, scaling to 158 won't fix it, so don't build P4–P6 to avoid finding out.
+- **Phases.** P0 to P3 are done; P3 was signed off 2026-12-03, with 9 of 10 scenarios judged sensible by a person. Next is P4 (the Telegram bot), then P5 (`build_itinerary`). P3 is the real checkpoint: if the curator isn't good over 20 venues of data, scaling to 158 won't fix it, so don't build P4–P6 to avoid finding out.
 - **Chat** runs on Opus 4.6 via InvokeModel at effort `medium`, and the loop keeps its cap of 4. Semantic ranking is built but off: `EMBED_MODEL` stays blank, since the A/B showed no gain.
 - **Bedrock access is partly blocked.** Opus 5 and every Mantle call are refused for this account. Nothing we can configure, so don't spend time on it. Switching back is `CHAT_MODEL` plus the Terraform `chat_model_id`.
 - **Opus 4.6 allows 5 requests a minute** on this account, and one turn can make 5 calls. The model-calling commands pace to `REQUESTS_PER_MINUTE`. Raising it is an AWS support case, not Terraform.
