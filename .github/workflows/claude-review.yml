@@ -1,0 +1,113 @@
+name: Claude review
+
+# Claude reviews each pull request against AGENTS.md: the numbered hard constraints, the
+# path-scoped rules in .claude/rules/ and the docs-keeping rule. Advisory, not a required check.
+#
+# This is the one model call CI makes, and it goes to the Anthropic API, not Bedrock, so it never
+# competes with the app's Opus 4.6 quota (CLAUDE.md, Current state). It costs money on every push to
+# a PR, so drafts are skipped and a new push cancels the review still running.
+#
+# Setup, done once by a repo admin:
+#   1. Install the Claude GitHub App on this repo: https://github.com/apps/claude
+#   2. Add ONE repo secret: ANTHROPIC_API_KEY (console.anthropic.com), or CLAUDE_CODE_OAUTH_TOKEN
+#      (`claude setup-token` on a Pro/Max plan). Without either, the job skips with a notice.
+#   3. Optional: repo variable CLAUDE_REVIEW_MODEL to change the model.
+#
+# The action reads .claude/, CLAUDE.md, AGENTS.md and .mcp.json from the base branch, not the PR,
+# so a PR cannot rewrite the rules it is reviewed against. Fork PRs and bots are skipped.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.pull_request.draft == false && !endsWith(github.actor, '[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+      # Exchanged for the Claude GitHub App's token.
+      id-token: write
+    steps:
+      - name: Check for a Claude credential
+        id: auth
+        env:
+          HAS_CREDENTIAL: ${{ secrets.ANTHROPIC_API_KEY != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+        run: |
+          echo "ok=$HAS_CREDENTIAL" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_CREDENTIAL" != "true" ]; then
+            echo "::notice::Claude review skipped: set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN."
+          fi
+
+      - if: steps.auth.outputs.ok == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - if: steps.auth.outputs.ok == 'true'
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # --strict-mcp-config keeps only the action's own GitHub tools: the art-curator MCP server
+          # in .mcp.json needs a database that is not here.
+          claude_args: |
+            --model ${{ vars.CLAUDE_REVIEW_MODEL || 'claude-opus-5-5' }}
+            --max-turns 40
+            --strict-mcp-config
+            --allowedTools "Read,Glob,Grep,mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git diff:*),Bash(git log:*)"
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            Review this pull request. The PR branch is checked out in the working directory.
+            Read the diff with `gh pr diff`, and the description with `gh pr view`.
+
+            AGENTS.md is the source of truth (CLAUDE.md imports it). Before reviewing, read:
+            - AGENTS.md: the numbered hard constraints, Stack & conventions, Current state, and
+              "Keeping these docs current".
+            - Every file in .claude/rules/ whose subject the diff touches: venue-pages, bedrock,
+              claude-api, cache, graf, terraform. Each rule's `paths:` front matter says
+              which files it covers.
+
+            Report, in this order of priority:
+            1. Violations of a hard constraint, cited as "AGENTS.md § N". In particular:
+               third-party prose persisted, logged, embedded or committed (§ 1); a model client or
+               messages.create / converse / invoke_model outside llm/client.py, or a call that
+               skips the llm_calls row (§ 2); Telegram in api/ or agent/, or agent and transport
+               concerns in queries/events.py (§ 3); a hardcoded model ID, endpoint or price (§ 4);
+               a stale Claude API shape such as budget_tokens, prefill or unvalidated tool input
+               (§ 5); anything per-request before the cache breakpoint (§ 6); the loop cap or
+               iteration_count changed (§ 7); date or distance math left to the model (§ 8);
+               AWS resources outside infra/terraform/ or IAM wider than the configured models
+               (§ 9); a CI change that calls a model or GRAF, stores AWS keys, or uses an
+               unpinned action (§ 10).
+            2. Correctness bugs: wrong logic, unhandled errors on the request path, sync calls
+               in async code, missing Alembic migrations for model changes, tests that do not
+               test what they claim.
+            3. A test weakened, skipped or deleted, above all test_no_verbatim.py and
+               test_boundaries.py.
+            4. Docs out of step: a new command, constraint or Current state fact without the
+               matching AGENTS.md change, or a phase's results not recorded in docs/phases/pN.md.
+
+            Do not comment on formatting or lint (ruff runs in CI), naming taste, or anything
+            you are not confident is a real problem. Say nothing rather than guess. Never quote
+            more than a short identifier from a fixture or a crawled page.
+
+            Post each finding as an inline comment on the line with
+            mcp__github_inline_comment__create_inline_comment (confirmed: true): what is wrong,
+            why, and the fix. Then post one short summary with
+            `gh pr comment ${{ github.event.pull_request.number }} --edit-last --create-if-none --body "..."`
+            so later pushes update it instead of adding comments (if --edit-last is refused, post a
+            new comment). The summary lists the
+            findings by priority, or says the PR looks clean against AGENTS.md. Post only to
+            GitHub; do not reply with the review as a message.

@@ -84,7 +84,7 @@ Every AWS resource (IAM roles and policies, RDS/Aurora, S3, scheduled jobs, netw
 All CI lives in `.github/workflows/`. No other CI system, and no checks that only run on someone's laptop.
 
 - **On every PR:** `ruff`, `pytest` against a Postgres + PostGIS + pgvector service container, the model-client grep (constraint 2), `tests/test_no_verbatim.py` (constraint 1), and `terraform fmt -check` / `validate` / `plan` when `infra/` changes.
-- **CI never calls a model.** Tests stub `llm/client.py`. A live Bedrock smoke test is a separate `workflow_dispatch` job, run on purpose because it costs money.
+- **CI never calls a model.** Tests stub `llm/client.py`. A live Bedrock smoke test is a separate `workflow_dispatch` job, run on purpose because it costs money. The one exception is `claude-review.yml`: Claude reviews each non-draft PR against this file, through the Anthropic API rather than Bedrock, so it never touches the app's quota or `llm_calls`. It is advisory, not a required check.
 - **CI never calls GRAF either** — fixture tests replay recorded responses. `graf.yml` is the one live job: manual (plus PRs that edit it), no AWS, a throwaway database; it syncs twice and checks the P1 floors and idempotency in SQL.
 - **AWS auth from Actions uses GitHub OIDC** with a role declared in Terraform. Never store long-lived AWS keys as repo secrets.
 - `terraform apply` runs only from `main`, behind a protected GitHub environment that needs manual approval.
