@@ -3,7 +3,7 @@
 Scope, decisions and build order. Operational rules (the things that are easy to get wrong) live in [AGENTS.md](AGENTS.md). What each phase built and measured lives in [docs/phases/](docs/phases/).
 
 **Status:** P0 done, signed off 2026-09-23. P1 built — PRs 11–16 (§ 8); done when the `GRAF` workflow runs green against live GRAF. P2 done: PRs 17–25 merged (24's baseline 2026-11-09; 25's judge not run live yet). P3 done, signed off 2026-12-03: PRs 26–36 (§ 8, Sign-off); 9 of 10 scenarios sensible; chat stays on Opus 4.6 at effort `medium`, the loop stays, semantic ranking stays off.
-**Last updated:** 2026-12-10 (rev. 19: phase breakdowns moved to `docs/phases/`)
+**Last updated:** 2026-12-10 (rev. 20: Telegram bot moved to P4, `build_itinerary` to P5)
 
 ---
 
@@ -70,12 +70,12 @@ src/art_curator/
   queries/events.py        shared query module (incl. search_events, get_events, resolve_place)
   ingest/                  http.py, graf.py, matching.py, sync.py (P1) · crawl.py, discover.py, extraction.py (P2) · places.py, embedding.py (P3)
   agent/                   loop.py, tools.py, prompt.py, profile.py, store.py (conversations)
-  routes/itinerary.py      P4
+  routes/itinerary.py      P5
   obs/                     telemetry.py
   eval/                    extraction.py, runner.py (P2) · curation.py, curation_runner.py, retrieval.py, retrieval_runner.py (P3)
   api/main.py              POST /chat (SSE), POST /feedback, /users/{client}/{user}/profile (GET, DELETE) and /conversation (DELETE)
-  clients/api.py           the HTTP client: cli chat --api (P3), the Telegram bot (P5)
-  clients/telegram_bot.py  P5
+  clients/api.py           the HTTP client: cli chat --api (P3), the Telegram bot (P4)
+  clients/telegram_bot.py  P4
   mcp_server.py            dev-time only
   cli.py                   smoke, sync-graf, discover, crawl, extract, eval-extraction · load-places, chat, eval-curation, embed, eval-retrieval
 ```
@@ -97,10 +97,10 @@ Each table lands in the phase that first writes it — no speculative schema.
 | | `embedding` (pgvector, 1024) + `embed_model`, `embedded_hash` on both; all three or none | P3 (PR 35) |
 | Reference | `places` (kind barri/district/municipality, source code, name, aliases, `within`, point; Open Data BCN CC BY 4.0 + IDESCAT/ICGC open licence) | P3 |
 | User | `users` (`client`, `external_id`) · `conversations` (context block, `ended_at`) · `messages` (API content blocks as sent, `trace_id`, `iteration_count`) · `profile_facts` (append-only, `superseded_by`) · `feedback` | P3 |
-| | `itineraries` | P4 |
+| | `itineraries` | P5 |
 | Telemetry | `llm_calls` (trace/span, provider, model, purpose `chat/discover/extract/embed/judge/smoke`, tokens incl. cache, cost, latency, stop_reason) | P0 |
 
-`interactions` is dropped: `messages` + `feedback` cover what P3 and P5 read.
+`interactions` is dropped: `messages` + `feedback` cover what P3 and P4 read.
 
 ---
 
@@ -111,9 +111,9 @@ Each table lands in the phase that first writes it — no speculative schema.
 | `search_events(date_from, date_to, near? \| lat+lon?, radius_km?, kinds?, free_only?, query?, limit)` | Compact rows (~50 tok): prefixed id, kind, title, venue, start/end, `ends_in_days`, `distance_km`, `at_venue`, `is_free`, artists/media/themes; plus `total` matched. plus `near`, the place it resolved to. `query` only with `EMBED_MODEL` (PR 35) |
 | `get_events(ids ≤ 10)` | `summary_en`, all facts, venue name/address/website, source/detail URL, price |
 | `remember(topic, fact, replaces?)` | Profile fact id |
-| `build_itinerary(event_ids, start_time, start_lat, start_lon)` | Order + maps link — P4 |
+| `build_itinerary(event_ids, start_time, start_lat, start_lon)` | Order + maps link — P5 |
 
-The model does no date/distance arithmetic: dates are ISO strings read off a calendar, places are names resolved in SQL. `lat`/`lon` reach the agent's tool with a client location (P5); until then the only point the model could give is an estimate. `get_venue` folded into `get_events` (§ 8, P3). `query` picks which rows survive `limit` (§ 8, P3, Semantic ranking).
+The model does no date/distance arithmetic: dates are ISO strings read off a calendar, places are names resolved in SQL. `lat`/`lon` reach the agent's tool with a client location (P4, the Telegram bot); until then the only point the model could give is an estimate. `get_venue` folded into `get_events` (§ 8, P3). `query` picks which rows survive `limit` (§ 8, P3, Semantic ranking).
 
 ---
 
@@ -160,12 +160,14 @@ All 20 resolve; 18 have a crawlable URL — ProjecteSD (blank profile URL) and #
 | **P1** | `sync-graf` | ~570 venue terms, ~556 with geometry (`0,0` → NULL); ≥145 joined to a website, ≤2 ambiguous; 20/20 pilots; a second run changes no ids, joins or `first_seen_at` |
 | **P2** | `crawl` + `extract` + gold-set eval + dev MCP server | Extraction scored against ~30 hand-checked pages, re-runnable |
 | **P3** | Agent loop, `/chat`, `cli chat`, profile, feedback, curation eval, pgvector ranking (gated) | `eval-curation` baseline (§ 8, P3 breakdown); cache hit >80% on calls past Opus 4.6's 4096-token minimum; cost within 2× estimate; `iteration_count` recorded; semantic ranking A/B'd, or skipped on measured evidence |
-| **P4** | `build_itinerary` | Ordered itinerary + working maps link |
-| **P5** | Telegram bot | Streamed replies, location, 👍/👎, `/forget` |
+| **P4** | Telegram bot | Streamed replies, location, 👍/👎, `/forget` |
+| **P5** | `build_itinerary` | Ordered itinerary + working maps link |
 | **P6** | Nightly scheduler + `venue_pages` purge | Unattended refresh; cache ≤7 days |
 | **P7** | Move to AWS (RDS/Aurora, scheduled jobs) via Terraform | `terraform apply` from clean builds the environment; app is a connection-string swap |
 
 **P3 is the real checkpoint.** If the curator isn't good over 20 venues, scaling won't fix it.
+
+**The bot comes before `build_itinerary`** (decided 2026-12-10). It needs nothing from the itinerary: it is a client over `POST /chat`, `/feedback` and the profile `DELETE`, all built in P3. The order also helps P5: the bot's shared location is what gives `build_itinerary` a real `start_lat`/`start_lon` instead of one the model estimated.
 
 ### Phase breakdowns
 
@@ -175,7 +177,7 @@ Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p
 
 ## 9. Open risks
 
-- **Extraction accuracy** across heterogeneous sites — measured in P2, not discovered in P5. A listing can lend one show a neighbour's dates (Stan Douglas, found in the P3 read, not by the gold set).
+- **Extraction accuracy** across heterogeneous sites — measured in P2, not discovered once the bot is in use (P4). A listing can lend one show a neighbour's dates (Stan Douglas, found in the P3 read, not by the gold set).
 - **Unusable venue sites** — surveyed by hand 2026-10-03 (curl, our UA): **5 of 18** crawlable pilots stay facts-only. `blocked` (Cloudflare challenge): Fundació Joan Miró, CaixaForum. `thin` (JS-rendered): Dilalica, Sala Parés, Espronceda. Above the ~4 threshold; decided to accept the gaps rather than add a headless fetch. Robots allows our UA on all 18. P2 accuracy is measured over the other 13.
 - **The gold set decays** — page text cannot outlive the 7-day TTL, so labels are pinned to a `content_hash` and go stale when a venue updates its page. Expect to re-label a few pages per month while extraction is being tuned.
 - **Newest-model access on Bedrock** — AWS (2026-09-23): eligibility depends on account usage history, is reassessed as usage grows, and isn't configurable. Opus 5 refused everywhere; Mantle refused for every model, including Haiku 4.5 (which works on the runtime endpoint) and Sonnet 5 (agreement applied). **Worked around, not blocking:** chat on Opus 4.6, extraction on Haiku 4.5, both via runtime inference profiles. Revisit at P3; Claude Platform on AWS if quality demands a newer model.
