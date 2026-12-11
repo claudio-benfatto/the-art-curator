@@ -54,6 +54,21 @@ services:
       - ${HOME}/.aws:/root/.aws:ro
     ports:
       - 127.0.0.1:8000:8000
+    # Healthy once GET /health answers 200: the API is up and the database migrated. /health wants
+    # the token like every route; the image has no curl, so Python asks.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import os, urllib.request;
+          urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8000/health",
+          headers={"Authorization": "Bearer " + os.environ["API_TOKEN"]}), timeout=3)
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
 
   # --- Langfuse (optional trace UI; OTel + llm_calls stand alone without it) ---------------------
   # Trimmed from upstream's docker-compose.yml for v4. Starts only when targeted by name.

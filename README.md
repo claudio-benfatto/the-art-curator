@@ -1,0 +1,45 @@
+# The Art Curator
+
+An LLM art curator for Catalunya: it learns what you like from the conversation and answers with exhibitions and events nearby. A proof of concept. Scope and build order are in [PLAN.md](PLAN.md), what each phase built and measured is in [docs/phases/](docs/phases/), and the rules for working in the code are in [AGENTS.md](AGENTS.md), which also lists every command.
+
+## Running the API locally
+
+The HTTP API (`POST /chat` and the rest) is what every client talks to. Compose runs it beside the database, bound to `127.0.0.1:8000`.
+
+1. **Settings.** Copy `.env.example` to `.env` and set `API_TOKEN` to a long random string (`openssl rand -hex 32`). The API will not start without it. The container reads your `~/.aws` read-only: set `AWS_PROFILE` in `.env` if you don't use the default profile, and if it is an SSO profile run `aws sso login` on the host first.
+2. **Database.** Start it and migrate from the host, since the image holds no migrations:
+
+   ```bash
+   docker compose up -d db
+   uv run alembic upgrade head
+   ```
+
+3. **API.** Build and start it, then wait until Compose reports it `healthy`:
+
+   ```bash
+   docker compose up -d --build api
+   docker compose ps api
+   ```
+
+   `healthy` means `GET /health` answered 200: the API is up and the database is migrated. To ask it yourself, with the token from `.env`:
+
+   ```bash
+   curl -H "Authorization: Bearer <API_TOKEN>" http://127.0.0.1:8000/health
+   ```
+
+   It answers with the database's migration revision, the chat model and the requests-per-minute pace. A 503 names what is wrong: usually a database that needs `alembic upgrade head`.
+
+4. **Talk to it.** `cli chat --api` sends each message to the API and prints the reply as it streams. Each exchange calls the chat model and costs a few cents:
+
+   ```bash
+   uv run python -m art_curator.cli chat --api http://127.0.0.1:8000
+   ```
+
+5. **Check what it cost.** The API records every model call in `llm_calls`, the same as `cli chat` in-process:
+
+   ```bash
+   docker compose exec db psql -U art_curator -c \
+     "SELECT created_at, purpose, model, input_tokens, output_tokens, cache_read_input_tokens, cost_usd, error_type FROM llm_calls ORDER BY id DESC LIMIT 5"
+   ```
+
+The API paces its model calls to `REQUESTS_PER_MINUTE` (5 for Opus 4.6 on this account). A turn that would be one call too many in a minute waits for the minute to make room. It takes longer, but it doesn't fail. After a code change, `docker compose up -d --build api` again; `docker compose logs -f api` shows its log.
