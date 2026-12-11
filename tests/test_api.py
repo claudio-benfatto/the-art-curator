@@ -16,6 +16,7 @@ from typing import Any
 import httpx2
 import pytest
 from alembic import command
+from alembic.script import ScriptDirectory
 from sqlalchemy.engine import URL
 from typer.testing import CliRunner
 
@@ -24,7 +25,7 @@ from art_curator.agent import loop
 from art_curator.agent.loop import Conversation, Turn
 from art_curator.agent.prompt import conversation_context
 from art_curator.agent.store import StoredConversation
-from art_curator.api.main import app, get_store, lifespan
+from art_curator.api.main import app, get_pacer, get_store, lifespan
 from art_curator.clients.api import (
     ChatFailed,
     CuratorApi,
@@ -33,8 +34,9 @@ from art_curator.clients.api import (
     ToolStatus,
     _server_sent_events,
 )
+from art_curator.config import get_settings
 from art_curator.db.session import get_engine, get_sessionmaker
-from art_curator.llm.client import get_llm_client
+from art_curator.llm.client import RequestPacer, get_llm_client
 from tests.db import alembic_config, run_sql
 from tests.llm_stub import StubLlm
 from tests.test_agent import (
@@ -52,6 +54,7 @@ from tests.test_agent import (
     thinking,
     tool_use,
 )
+from tests.test_llm_client import FakeTime
 
 TOKEN = "test-token"
 BASE = "http://curator.test"
@@ -87,6 +90,8 @@ def api(monkeypatch) -> Iterator[StubLlm]:
     _clear_caches()
     stub = StubLlm()
     app.dependency_overrides[get_llm_client] = lambda: stub.client
+    # A quota no test reaches, and no `llm_calls` history to read; the pacing tests set their own.
+    app.dependency_overrides[get_pacer] = lambda: RequestPacer(1000)
     monkeypatch.setattr(loop, "CuratorTools", lambda *_: FakeTools())
     yield stub
     app.dependency_overrides.clear()
@@ -128,11 +133,18 @@ def chat_events(user: str, *texts: str) -> list[list[Any]]:
 
 
 def raw(method: str, path: str, **kwargs: Any) -> httpx2.Response:
-    """One request to the app as it comes back, for what `CuratorApi` would raise on."""
+    """One request to the app as it comes back, for what `CuratorApi` would raise on; then drop
+    the loop's engine, as `over_http` does."""
 
     async def main() -> httpx2.Response:
-        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=BASE) as c:
-            return await c.request(method, path, **kwargs)
+        transport = httpx2.ASGITransport(app=app)
+        try:
+            async with httpx2.AsyncClient(transport=transport, base_url=BASE) as c:
+                return await c.request(method, path, **kwargs)
+        finally:
+            if get_sessionmaker not in app.dependency_overrides:
+                await get_engine().dispose()
+            _clear_caches()
 
     return asyncio.run(main())
 
@@ -151,6 +163,7 @@ class InProcessApi(CuratorApi):
 
 BEARER = {"Authorization": f"Bearer {TOKEN}"}
 ROUTES = [
+    ("GET", "/health"),
     ("POST", "/chat"),
     ("POST", "/feedback"),
     ("GET", "/users/test/someone/profile"),
@@ -282,6 +295,77 @@ def test_cli_chat_over_the_api_wants_the_token(memory, monkeypatch):
     result = CliRunner().invoke(cli.app, ["chat", "--api", BASE], input="Hola\n")
 
     assert result.exit_code == 2 and "API_TOKEN is not set" in result.output
+
+
+# --- pacing (PR 37) ------------------------------------------------------------------------------
+
+
+def test_a_sixth_call_inside_a_minute_waits_instead_of_failing(api, memory):
+    time = FakeTime()  # stands still until the pacer sleeps: six calls at once
+    waits: list[tuple[int, float]] = []  # (calls sent before the wait, seconds waited)
+
+    async def sleep(seconds: float) -> None:
+        waits.append((len(api.requests), seconds))
+        await time.sleep(seconds)
+
+    pacer = RequestPacer(5, clock=time.clock, sleep=sleep)
+    app.dependency_overrides[get_pacer] = lambda: pacer
+    for _ in range(3):  # three turns of two calls: a search, then its answer
+        api.stream_reply(content=LOOKING, stop_reason="tool_use", model=CHAT)
+        api.stream_reply(ANSWER, model=CHAT)
+
+    replies = chat_events("busy", "Saturday?", "And Sunday?", "And Monday?")
+
+    assert [events[-1] for events in replies] == [
+        ReplyDone(message_id=m, iteration_count=1, stop_reason="end_turn") for m in (101, 102, 103)
+    ]
+    assert len(api.requests) == 6
+    # Only the sixth waited, until the first left the minute; the turns shared one quota.
+    assert waits == [(5, RequestPacer.WINDOW_SECONDS)]
+
+
+def test_the_api_has_one_pacer_at_requests_per_minute(monkeypatch):
+    monkeypatch.setenv("REQUESTS_PER_MINUTE", "7")
+    _clear_caches()
+    get_pacer.cache_clear()
+    try:
+        assert get_pacer() is get_pacer()  # every turn, every request
+        assert get_pacer().per_minute == 7
+    finally:
+        get_pacer.cache_clear()
+        _clear_caches()
+
+
+# --- health (PR 37) ------------------------------------------------------------------------------
+
+
+def test_health_is_503_when_the_database_is_unreachable(api, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://nobody:nothing@127.0.0.1:9/none")
+
+    response = raw("GET", "/health", headers=BEARER)
+
+    assert response.status_code == 503
+    assert "unreachable or not migrated" in response.json()["detail"]
+
+
+def test_health_is_503_until_the_database_is_migrated(api, fresh_database, monkeypatch):
+    with fresh_database() as url:
+        monkeypatch.setenv("DATABASE_URL", url.render_as_string(hide_password=False))
+        _clear_caches()
+        empty = raw("GET", "/health", headers=BEARER)
+        command.upgrade(alembic_config(url), "head")
+        migrated = raw("GET", "/health", headers=BEARER)
+        settings = get_settings()
+
+    assert empty.status_code == 503
+    assert migrated.status_code == 200, migrated.text
+    head = ScriptDirectory.from_config(alembic_config(url)).get_current_head()
+    assert migrated.json() == {
+        "status": "ok",
+        "database_revision": head,
+        "chat_model": settings.chat_model,
+        "requests_per_minute": settings.requests_per_minute,
+    }
 
 
 # --- on the database (CI) ------------------------------------------------------------------------

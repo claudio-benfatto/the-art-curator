@@ -33,10 +33,11 @@ class Settings(BaseSettings):
     # The summary-faithfulness judge (`eval-extraction --judge`). Blank means the chat model,
     # which is already in the app role's IAM and in pricing.yaml; any other ID needs both.
     judge_model: str = ""
-    # Bedrock's requests-per-minute quota for one model, which `eval-curation` paces its calls
-    # to rather than be refused (`llm/client.RequestPacer`). 5 for Opus 4.6 on this account
-    # (2026-11-23), below AWS's default; an increase is a support case (infra/README.md
-    # step 6). Raise it to what `terraform output chat_requests_per_minute` shows.
+    # Bedrock's requests-per-minute quota for one model, which the API, `eval-curation`, `embed`
+    # and `eval-retrieval` pace their calls to rather than be refused (`llm/client.RequestPacer`).
+    # 5 for Opus 4.6 on this account (2026-11-23), below AWS's default; an increase is a support
+    # case (infra/README.md step 6). Raise it to what `terraform output chat_requests_per_minute`
+    # shows.
     requests_per_minute: int = Field(default=5, ge=1)
 
     # Async driver for the app; Alembic uses the same URL. Default is the Compose `db` service.

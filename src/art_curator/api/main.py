@@ -18,6 +18,9 @@ strings the client picks, and the API holds no client types. One bearer token pe
 before `done`, saves nothing and leaves the conversation as it was; its model calls are recorded
 all the same (`Curator.events`). Thinking is never sent. The stream sends a keep-alive comment
 every 15 s of silence, so a long think does not look like a dead connection.
+
+Every model call the API makes waits its turn under `REQUESTS_PER_MINUTE` (`get_pacer`), so a
+turn that would be one call too many in a minute takes longer instead of failing.
 """
 
 import logging
@@ -25,12 +28,14 @@ import secrets
 from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date
+from functools import lru_cache
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from art_curator.agent.loop import TextDelta, ToolRunning, TurnDone, curator_for
@@ -38,7 +43,7 @@ from art_curator.agent.prompt import local_today
 from art_curator.agent.store import ConversationStore
 from art_curator.config import Settings, get_settings
 from art_curator.db.session import get_engine, get_sessionmaker
-from art_curator.llm.client import LlmClient, get_llm_client
+from art_curator.llm.client import LlmClient, RequestPacer, db_history, get_llm_client
 from art_curator.obs import telemetry
 
 log = logging.getLogger(__name__)
@@ -93,6 +98,28 @@ Store = Annotated[ConversationStore, Depends(get_store)]
 Name = Annotated[str, Field(min_length=1, max_length=200)]
 
 
+@lru_cache
+def get_pacer() -> RequestPacer:
+    """The API's one pacer, shared by every turn it runs. Bedrock's quota is per model per minute
+    (Opus 4.6: 5 on this account, CLAUDE.md, Current state), not per turn, and the API is the
+    first caller that can run two turns at once.
+
+    Its first call to a model also counts the calls other processes (an eval run, `cli chat`)
+    made in the minute before, from `llm_calls`. After that it counts only its own."""
+    settings = get_settings()
+    return RequestPacer(settings.requests_per_minute, history=db_history(get_sessionmaker()))
+
+
+def get_paced_llm(
+    llm: Annotated[LlmClient, Depends(get_llm_client)],
+    pacer: Annotated[RequestPacer, Depends(get_pacer)],
+) -> LlmClient:
+    """The model client a turn uses. A call over the quota waits for the minute to make room,
+    and the stream's keep-alives hold the connection open meanwhile."""
+    llm.pacer = pacer  # the same client and pacer on every request: set once, then unchanged
+    return llm
+
+
 class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -119,12 +146,46 @@ class ProfileFact(BaseModel):
     fact: str
 
 
+class Health(BaseModel):
+    status: Literal["ok"]
+    # The migration the database is at. Migrations run from the host, not the image, so a
+    # database left behind the code shows here first.
+    database_revision: str
+    chat_model: str
+    requests_per_minute: int  # what the API paces its model calls to
+
+
+@app.get("/health")
+async def health(
+    sessions: Sessions, settings: Annotated[Settings, Depends(get_settings)]
+) -> Health:
+    """Whether the API can serve a turn: it is up, the token is right and the database is
+    migrated. 503 if the database is unreachable or not migrated. Guarded like every route."""
+    try:
+        async with sessions() as session:
+            revision = await session.scalar(sql("SELECT version_num FROM alembic_version"))
+    except Exception as exc:
+        log.exception("health check could not read the database")
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            f"Database unreachable or not migrated ({type(exc).__name__})",
+        ) from exc
+    if revision is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Database not migrated")
+    return Health(
+        status="ok",
+        database_revision=revision,
+        chat_model=settings.chat_model,
+        requests_per_minute=settings.requests_per_minute,
+    )
+
+
 @app.post("/chat", response_class=EventSourceResponse)
 async def chat(
     request: ChatRequest,
     store: Store,
     sessions: Sessions,
-    llm: Annotated[LlmClient, Depends(get_llm_client)],
+    llm: Annotated[LlmClient, Depends(get_paced_llm)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AsyncIterable[ServerSentEvent]:
     """Answer `text` in the user's open conversation (a new one if it expired), as events."""
