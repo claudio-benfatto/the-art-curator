@@ -2,8 +2,8 @@
 
 Scope, decisions and build order. Operational rules (the things that are easy to get wrong) live in [AGENTS.md](AGENTS.md). What each phase built and measured lives in [docs/phases/](docs/phases/).
 
-**Status:** P0 done, signed off 2026-09-23. P1 built — PRs 11–16 (§ 8); done when the `GRAF` workflow runs green against live GRAF. P2 done: PRs 17–25 merged (24's baseline 2026-11-09; 25's judge not run live yet). P3 done, signed off 2026-12-03: PRs 26–36 (§ 8, Sign-off); 9 of 10 scenarios sensible; chat stays on Opus 4.6 at effort `medium`, the loop stays, semantic ranking stays off.
-**Last updated:** 2026-12-10 (rev. 20: Telegram bot moved to P4, `build_itinerary` to P5)
+**Status:** P0 done, signed off 2026-09-23. P1 built — PRs 11–16 (§ 8); done when the `GRAF` workflow runs green against live GRAF. P2 done: PRs 17–25 merged (24's baseline 2026-11-09; 25's judge not run live yet). P3 done, signed off 2026-12-03: PRs 26–36 (§ 8, Sign-off); 9 of 10 scenarios sensible; chat stays on Opus 4.6 at effort `medium`, the loop stays, semantic ranking stays off. P4 (Telegram bot) planned 2026-12-10: PRs 37–42 (`docs/phases/p4.md`).
+**Last updated:** 2026-12-10 (rev. 21: P4 plan)
 
 ---
 
@@ -160,7 +160,7 @@ All 20 resolve; 18 have a crawlable URL — ProjecteSD (blank profile URL) and #
 | **P1** | `sync-graf` | ~570 venue terms, ~556 with geometry (`0,0` → NULL); ≥145 joined to a website, ≤2 ambiguous; 20/20 pilots; a second run changes no ids, joins or `first_seen_at` |
 | **P2** | `crawl` + `extract` + gold-set eval + dev MCP server | Extraction scored against ~30 hand-checked pages, re-runnable |
 | **P3** | Agent loop, `/chat`, `cli chat`, profile, feedback, curation eval, pgvector ranking (gated) | `eval-curation` baseline (§ 8, P3 breakdown); cache hit >80% on calls past Opus 4.6's 4096-token minimum; cost within 2× estimate; `iteration_count` recorded; semantic ranking A/B'd, or skipped on measured evidence |
-| **P4** | Telegram bot | Streamed replies, location, 👍/👎, `/forget` |
+| **P4** | Telegram bot | Streamed replies, location, 👍/👎, `/forget`: a live phone session where drafts stream, a shared location ranks from that point, each press is one `feedback` row, `/forget` leaves no rows, and cost stays within 2× § 6 (`docs/phases/p4.md`) |
 | **P5** | `build_itinerary` | Ordered itinerary + working maps link |
 | **P6** | Nightly scheduler + `venue_pages` purge | Unattended refresh; cache ≤7 days |
 | **P7** | Move to AWS (RDS/Aurora, scheduled jobs) via Terraform | `terraform apply` from clean builds the environment; app is a connection-string swap |
@@ -171,7 +171,7 @@ All 20 resolve; 18 have a crawlable URL — ProjecteSD (blank profile URL) and #
 
 ### Phase breakdowns
 
-Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p0.md` to `p3.md`, with what each PR built and measured. Citations such as `PLAN.md § 8, P3`, `§ 8, Dates` or `§ 8, Sign-off` refer to those files. A new phase gets its own file.
+Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p0.md` to `p3.md`, with what each PR built and measured; P4's plan is in `p4.md`. Citations such as `PLAN.md § 8, P3`, `§ 8, Dates` or `§ 8, Sign-off` refer to those files. A new phase gets its own file.
 
 ---
 
@@ -191,6 +191,7 @@ Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p
 - **Event history accrues only where `sync-graf` runs against a kept database** — locally, today; the `GRAF` workflow's DB is thrown away. Events that leave the window between runs are lost until P6 schedules it.
 - **GRAF coverage** — 414 of 570 terms join no profile, so have no URL; 23 of 146 URL-bearing profiles join no term (mostly festivals/associations, but also `Galeria N2` ↔ `N2 Galeria`, `Fundació Vila Casas` ↔ `Museu Can Framis`). No pilot affected; an alias table if P2 needs them. Only 1 joined venue is Instagram-only.
 - **The join is partly heuristic and recomputed each run** — 28 containment joins, and a GRAF rename can silently move a URL between venues. The `sync-graf` report lists both for review.
+- **A second user on a 5-a-minute quota** — the bot is the first client that can run two turns at once, and one turn can make 5 calls. P4 paces the API's calls instead of letting the sixth fail, so a busy minute means a slow reply, not an error. More users means an AWS quota case (CLAUDE.md, Current state).
 - **EU database right** — reduced, not zero; blocking for any public launch.
 
 ---
