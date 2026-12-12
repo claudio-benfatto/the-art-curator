@@ -1,0 +1,75 @@
+name: API image
+
+# Builds docker/api/Dockerfile and proves the image serves: on a migrated database, GET /health
+# answers 200 with the token and 401 without. No model is called (CLAUDE.md § 10), and nothing is
+# published: the image is built where it runs (`docker compose up -d --build api`).
+
+on:
+  pull_request:
+    paths:
+      - docker/api/**
+      - .dockerignore
+      - pyproject.toml
+      - uv.lock
+      - .github/workflows/api-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: ghcr.io/claudio-benfatto/art-curator-db:pg16
+        env:
+          POSTGRES_USER: art_curator
+          POSTGRES_PASSWORD: art_curator
+          POSTGRES_DB: art_curator
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U art_curator -d art_curator"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+asyncpg://art_curator:art_curator@localhost:5432/art_curator
+      API_TOKEN: ci-only-token # not a secret: this API lives for one job, on localhost
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/api/Dockerfile
+          load: true
+          tags: art-curator-api:verify
+          # Its own scope, so this cache and db-image.yml's do not evict each other.
+          cache-from: type=gha,scope=api-image
+          cache-to: type=gha,mode=max,scope=api-image
+
+      # Migrations run from the host, not the image, as they do locally (README).
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run alembic upgrade head
+
+      - name: Serve /health
+        run: |
+          # Host networking: the container reaches the service database on localhost, as above.
+          docker run -d --name api --network host -e API_TOKEN -e DATABASE_URL art-curator-api:verify
+          # Any HTTP answer means uvicorn is up; give it 30 s.
+          timeout 30 sh -c 'until curl -s -o /dev/null http://127.0.0.1:8000/health; do sleep 1; done'
+          without=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health)
+          test "$without" = 401 || { echo "/health without the token: $without, not 401"; exit 1; }
+          curl -sf -H "Authorization: Bearer $API_TOKEN" http://127.0.0.1:8000/health | tee health.json
+          python3 -c "import json, sys; h = json.load(open('health.json')); sys.exit(h['status'] != 'ok')"
+
+      - name: API logs
+        if: always()
+        run: docker logs api || true
