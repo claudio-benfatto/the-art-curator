@@ -1,9 +1,9 @@
 # The Art Curator — v1 Plan
 
-Scope, decisions and build order. Operational rules (the things that are easy to get wrong) live in [AGENTS.md](AGENTS.md). What each phase built and measured lives in [docs/phases/](docs/phases/).
+Scope, decisions and build order. Operational rules (the things that are easy to get wrong) live in [AGENTS.md](AGENTS.md). What each phase built and measured lives in [docs/phases/](docs/phases/). Decisions that need more than a table row are ADRs in [docs/adr/](docs/adr/).
 
 **Status:** P0 done, signed off 2026-09-23. P1 built — PRs 11–16 (§ 8); done when the `GRAF` workflow runs green against live GRAF. P2 done: PRs 17–25 merged (24's baseline 2026-11-09; 25's judge not run live yet). P3 done, signed off 2026-12-03: PRs 26–36 (§ 8, Sign-off); 9 of 10 scenarios sensible; chat stays on Opus 4.6 at effort `medium`, the loop stays, semantic ranking stays off. P4 (Telegram bot) planned 2026-12-10: PRs 37–42 (`docs/phases/p4.md`).
-**Last updated:** 2026-12-10 (rev. 21: P4 plan)
+**Last updated:** 2026-12-12 (rev. 22: ADR 0001)
 
 ---
 
@@ -20,7 +20,7 @@ Answer *"I have Saturday afternoon in Barcelona, I like video art and installati
 | Area | Decision | Why | Rejected |
 |---|---|---|---|
 | First client | Telegram bot over a client-agnostic FastAPI `/chat` | Chat is the product's native shape; identity for free | Web-first (3–4× effort before first use) |
-| Data sources | GRAF REST API for facts; LLM extraction from venue sites for prose | GRAF prose is copyrighted, facts aren't | GRAF-only; other aggregators (need entity resolution) |
+| Data sources | GRAF REST API for facts; LLM extraction from venue sites for prose | GRAF prose is copyrighted, facts aren't | GRAF-only; other aggregators (need entity resolution) — a second source is allowed if venues don't overlap ([ADR 0001](docs/adr/0001-event-sources-do-not-share-venues.md)) |
 | Copyright | Facts from GRAF, prose from nobody — enforced in the schema | See CLAUDE.md § 1 | Display-layer filtering |
 | Crawl scope | ~20 pilot venues | Measure extraction accuracy before scaling | All 158 up front |
 | Retrieval | SQL hard filters (date, PostGIS radius) → compact rows → hydrate shortlist | Exact filtering; shortlisting legible in traces | Stuffing 30–60 full records |
