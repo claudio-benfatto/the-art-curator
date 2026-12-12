@@ -9,6 +9,9 @@ History is append-only and replayed exactly as the API returned it, thinking blo
 signatures included: Opus 4.5+ keeps earlier thinking in context, and any edit to an earlier block
 breaks the cache from that block on. A turn that fails leaves the conversation as it was.
 
+A turn may open with `notes`: fixed sentences from the server ahead of the user's text, such as
+`prompt.LOCATION_SHARED`. They are text blocks of the user turn, stored and replayed with it.
+
 `iteration_count` (tool rounds) goes on the turn's span and the returned `Turn`; it is the
 evidence for whether the loop is needed at all.
 
@@ -22,7 +25,7 @@ returns the `Turn`: what `cli chat` and the eval use, and the only path open to 
 without the streaming grant.
 """
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -51,16 +54,18 @@ class Conversation:
     context: str  # frozen at the start: the first block of the first user turn
     messages: list[dict[str, Any]] = field(default_factory=list)
 
-    def with_user_text(self, text: str) -> list[dict[str, Any]]:
-        """The messages plus `text` as the user's next turn. Nothing earlier changes: a turn cut off
-        after its tool results already ends with a user message, and `text` joins it."""
-        block = {"type": "text", "text": text}
+    def with_user_text(self, text: str, notes: Sequence[str] = ()) -> list[dict[str, Any]]:
+        """The messages plus `text` as the user's next turn, each of `notes` a block before it.
+        Nothing earlier changes: a turn cut off after its tool results already ends with a user
+        message, and the new blocks join it."""
+        blocks = [{"type": "text", "text": block} for block in (*notes, text)]
         if not self.messages:
-            return [{"role": "user", "content": [{"type": "text", "text": self.context}, block]}]
+            context = {"type": "text", "text": self.context}
+            return [{"role": "user", "content": [context, *blocks]}]
         last = self.messages[-1]
         if last["role"] == "user":
-            return [*self.messages[:-1], {"role": "user", "content": [*last["content"], block]}]
-        return [*self.messages, {"role": "user", "content": [block]}]
+            return [*self.messages[:-1], {"role": "user", "content": [*last["content"], *blocks]}]
+        return [*self.messages, {"role": "user", "content": blocks}]
 
 
 @dataclass(frozen=True)
@@ -123,22 +128,31 @@ class Curator:
         self._effort = effort
         self._tool_definitions = tool_definitions
 
-    async def turn(self, conversation: Conversation, text: str) -> Turn:
+    async def turn(
+        self, conversation: Conversation, text: str, *, notes: Sequence[str] = ()
+    ) -> Turn:
         """Answer `text`, calling tools as the model asks, and append the exchange to
         `conversation`. If any call fails the exception propagates and nothing is appended."""
-        events = [event async for event in self.events(conversation, text, stream=False)]
+        events = [
+            event async for event in self.events(conversation, text, notes=notes, stream=False)
+        ]
         done = events[-1]
         assert isinstance(done, TurnDone)  # always the last event
         return done.turn
 
     async def events(
-        self, conversation: Conversation, text: str, *, stream: bool = True
+        self,
+        conversation: Conversation,
+        text: str,
+        *,
+        notes: Sequence[str] = (),
+        stream: bool = True,
     ) -> AsyncIterator[TurnEvent]:
         """`turn`, as events. With `stream`, each model call is streamed and its text yielded
         as it arrives; without, only `ToolRunning` and the final `TurnDone` are. The exchange is
         appended just before `TurnDone`: a turn that fails, or that the reader stops reading,
         leaves the conversation as it was, and its model calls are recorded all the same."""
-        messages = conversation.with_user_text(text)
+        messages = conversation.with_user_text(text, notes)
         texts: list[str] = []  # every response's text blocks, in order: the reply
         tool_calls: list[ToolCall] = []
         rounds = 0

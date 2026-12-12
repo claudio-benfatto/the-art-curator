@@ -9,12 +9,19 @@ context block holds a calendar, and a calendar cannot outlive its day (PLAN.md Â
 next turn then opens a new one, and what carries over is the profile: the facts `remember` kept,
 rendered into the new context block (`agent/profile.py`).
 
+A client may share where the person is (`share_location`): the point is kept on the open
+conversation, and goes when that conversation ends or the next share replaces it
+(`agent/location.py`). The first turn that begins after a share opens with `LOCATION_SHARED`
+ahead of the user's text: `current` hands it over as the turn's `notes`. "After" is measured
+against `last_turn_at`, which `save` sets to when the saved turn *began*, so a point shared while
+a turn runs is announced on the next one.
+
 Two turns on one conversation at once are not serialised: the second to save collides with the
 first on `(conversation_id, position)` and fails, leaving the first's.
 """
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal
 
 from sqlalchemy import func, select, update
@@ -22,12 +29,15 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from art_curator.agent import profile
+from art_curator.agent.location import Point, as_geography
 from art_curator.agent.loop import Conversation, Turn
-from art_curator.agent.prompt import conversation_context
+from art_curator.agent.prompt import LOCATION_SHARED, conversation_context
 from art_curator.db.models import Conversation as ConversationRow
 from art_curator.db.models import Feedback, Message, User
 
 IDLE = timedelta(hours=6)
+# What ending a conversation leaves of its point: nothing.
+NO_LOCATION = {"location": None, "located_at": None}
 
 Rating = Literal["good", "bad"]
 
@@ -37,6 +47,8 @@ class StoredConversation:
     id: int
     conversation: Conversation
     saved: int  # how many of `conversation.messages` are rows already
+    started_at: datetime  # when this turn began, by the database's clock: `save` records it
+    notes: tuple[str, ...] = ()  # what the turn opens with ahead of the user's text
 
 
 class ConversationStore:
@@ -67,34 +79,32 @@ class ConversationStore:
     async def current(self, user_id: int, today: date) -> StoredConversation:
         """The user's open conversation, replayed from its messages; or, if it has expired or
         there is none, a new one whose calendar starts at `today`, with the profile as it is
-        now."""
+        now. Call it as a turn begins: its `notes` say whether a point was shared since the last
+        turn began."""
         async with self._sessions() as session, session.begin():
-            found = (
-                await session.execute(
-                    select(ConversationRow, ConversationRow.last_turn_at < func.now() - IDLE)
-                    .where(ConversationRow.user_id == user_id, ConversationRow.ended_at.is_(None))
-                    .with_for_update()
-                )
-            ).one_or_none()
-            if found is not None:
-                row, idle = found
-                if not idle and row.day == today:
-                    return await _replay(session, row)
-                row.ended_at = func.now()
-                await session.flush()  # the open-conversation index allows one at a time
-            context = conversation_context(today, await profile.snapshot(session, user_id))
-            row = ConversationRow(user_id=user_id, context=context, day=today)
-            session.add(row)
-            await session.flush()
-            return StoredConversation(row.id, Conversation(row.context), saved=0)
+            row = await _open(session, user_id, today)
+            return await _replay(session, row)
+
+    async def share_location(self, user_id: int, today: date, point: Point) -> None:
+        """Keep `point` as where the user is, on their open conversation (opening one, as
+        `current` would, if there is none), replacing any point shared before. No model call:
+        the next turn is told a point was shared, and `near_me` measures from it."""
+        async with self._sessions() as session, session.begin():
+            row = await _open(session, user_id, today)
+            await session.execute(
+                update(ConversationRow)
+                .where(ConversationRow.id == row.id)
+                .values(location=as_geography(point), located_at=func.now())
+            )
 
     async def close(self, user_id: int) -> None:
-        """End the user's open conversation, if any: the next turn starts a new one."""
+        """End the user's open conversation, if any, and drop its point: the next turn starts a
+        new one."""
         async with self._sessions() as session, session.begin():
             await session.execute(
                 update(ConversationRow)
                 .where(ConversationRow.user_id == user_id, ConversationRow.ended_at.is_(None))
-                .values(ended_at=func.now())
+                .values(ended_at=func.now(), **NO_LOCATION)
             )
 
     async def remembered(self, user_id: int) -> list[profile.Fact]:
@@ -143,7 +153,7 @@ class ConversationStore:
             await session.execute(
                 update(ConversationRow)
                 .where(ConversationRow.id == stored.id)
-                .values(last_turn_at=func.now())
+                .values(last_turn_at=stored.started_at)
             )
         stored.saved = len(messages)
         return reply_id
@@ -196,11 +206,49 @@ async def _rate(session: AsyncSession, message_id: int, rating: Rating) -> None:
     )
 
 
+async def _open(session: AsyncSession, user_id: int, today: date) -> ConversationRow:
+    """The user's open conversation, locked for this transaction; or, if it has expired or there
+    is none, a new one whose calendar starts at `today`, with the profile as it is now. An
+    expired one is ended here, and its point dropped."""
+    found = (
+        await session.execute(
+            select(ConversationRow, ConversationRow.last_turn_at < func.now() - IDLE)
+            .where(ConversationRow.user_id == user_id, ConversationRow.ended_at.is_(None))
+            .with_for_update()
+        )
+    ).one_or_none()
+    if found is not None:
+        row, idle = found
+        if not idle and row.day == today:
+            return row
+        await session.execute(
+            update(ConversationRow)
+            .where(ConversationRow.id == row.id)
+            .values(ended_at=func.now(), **NO_LOCATION)
+        )  # before the insert: the open-conversation index allows one at a time
+    context = conversation_context(today, await profile.snapshot(session, user_id))
+    row = ConversationRow(user_id=user_id, context=context, day=today)
+    session.add(row)
+    await session.flush()
+    await session.refresh(row)  # its server defaults: `last_turn_at`
+    return row
+
+
 async def _replay(session: AsyncSession, row: ConversationRow) -> StoredConversation:
     """`row` as the loop holds a conversation: its context and every message, in order, as
-    stored."""
+    stored; and, as the turn's notes, `LOCATION_SHARED` if a point was shared since the last
+    saved turn began, or before any."""
     stored = await session.scalars(
         select(Message).where(Message.conversation_id == row.id).order_by(Message.position)
     )
     messages = [{"role": message.role, "content": message.content} for message in stored]
-    return StoredConversation(row.id, Conversation(row.context, messages), saved=len(messages))
+    shared_since = row.located_at is not None and (
+        not messages or row.located_at > row.last_turn_at
+    )
+    return StoredConversation(
+        row.id,
+        Conversation(row.context, messages),
+        saved=len(messages),
+        started_at=await session.scalar(select(func.now())),
+        notes=(LOCATION_SHARED,) if shared_since else (),
+    )

@@ -114,6 +114,17 @@ class CuratorApi:
                     case "error":
                         raise ChatFailed(f"{data['error']}: {data['message']}")
 
+    async def share_location(
+        self, user: str, lat: float, lon: float, *, today: date | None = None
+    ) -> None:
+        """Tell the curator where `user` is, until their conversation ends. Their next message
+        is answered knowing a location was shared; the coordinates stay on the server."""
+        body: dict[str, Any] = {"lat": lat, "lon": lon}
+        if today is not None:
+            body["today"] = today.isoformat()
+        response = await self._http.put(f"{self._user_path(user)}/location", json=body)
+        response.raise_for_status()
+
     async def feedback(self, user: str, message_id: int, rating: Literal["good", "bad"]) -> None:
         response = await self._http.post(
             "/feedback",

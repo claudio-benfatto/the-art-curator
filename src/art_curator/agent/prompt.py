@@ -33,6 +33,9 @@ How to find things:
 they said it; the database finds it and measures every distance. If the name is unknown or could \
 mean several places, the error lists candidates: ask the user which one, unless the conversation \
 already settles it.
+- When the person has shared where they are (a <location> note in their message), search with \
+near_me instead of `near` to measure from that point, unless they name somewhere else. If near_me \
+says no location was shared, ask where they will be.
 - get_events returns the details of a shortlist. Call it before you recommend anything, so what \
 you say about a show comes from its record.
 - The records hold no opening hours and nothing about access, and prices only for GRAF \
@@ -81,6 +84,15 @@ address, so an item you did not hydrate gets no address or street, and never one
 question only when the answer would change what you recommend, such as where they will be or on \
 which day.
 - Keep replies short and plain: no headings, and no list longer than the plan needs."""
+
+
+# Opens the first turn after a client shares where the person is, ahead of their own words: the
+# model learns that there is a point, never where it is (`agent/location.py`). Fixed, so a turn
+# that carries it is as replayable as any other.
+LOCATION_SHARED = (
+    "<location>The person has shared where they are. search_events with near_me measures from "
+    "there.</location>"
+)
 
 
 def local_today() -> date:

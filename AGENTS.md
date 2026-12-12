@@ -127,7 +127,7 @@ uv run python -m art_curator.cli eval-extraction    # score extraction + discove
 uv run python -m art_curator.cli eval-extraction --draft FILE  # unconfirmed labels for the pages not labelled yet
 uv run python -m art_curator.cli eval-extraction --judge  # also check every summary against its page (JUDGE_MODEL)
 uv run python -m art_curator.cli eval-curation      # scripted conversations through the curator, scored (model calls); --scenario, --effort, --model, --semantic/--filters, --arm, --today, --no-judge, --transcript
-uv run python -m art_curator.cli chat               # talk to the curator; resumes the open conversation; /new, /good, /bad, /profile, /forget; --user, --today
+uv run python -m art_curator.cli chat               # talk to the curator; resumes the open conversation; /new, /good, /bad, /profile, /forget; --user, --today, --at LAT,LON
 uv run python -m art_curator.cli chat --api http://127.0.0.1:8000  # the same conversation over HTTP, streamed
 uv run uvicorn art_curator.api.main:app            # the HTTP API on 127.0.0.1:8000; will not start without API_TOKEN
 docker compose up -d --build api                    # the same API in Compose, paced to REQUESTS_PER_MINUTE; healthy once GET /health answers (README.md)

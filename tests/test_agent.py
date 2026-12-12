@@ -14,6 +14,10 @@ supersedes the fact it names and nothing else, and forget leaves no rows of the 
 
 PR 35: with an embedder, `search_events` takes a `query`, the model is sent that schema, and a
 query the endpoint cannot embed is an error the model can act on; without one, nothing changes.
+
+P4, PR 38: a `near_me` search gets the shared point exactly; no request to the model contains it;
+turn n+1 still starts with turn n byte for byte across a share; `near_me` with no point is an
+`is_error`; and ending or forgetting a conversation drops its point.
 """
 
 import asyncio
@@ -21,6 +25,7 @@ import json
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import date, timedelta
+from itertools import pairwise
 from typing import Any
 
 import pytest
@@ -33,6 +38,7 @@ from typer.testing import CliRunner
 
 from art_curator import cli
 from art_curator.agent import loop
+from art_curator.agent.location import Point
 from art_curator.agent.loop import (
     CAPPED,
     MAX_TOOL_ROUNDS,
@@ -48,6 +54,7 @@ from art_curator.agent.loop import (
 from art_curator.agent.profile import Fact
 from art_curator.agent.prompt import (
     CALENDAR_DAYS,
+    LOCATION_SHARED,
     SYSTEM_PROMPT,
     conversation_context,
 )
@@ -656,9 +663,10 @@ def conversations_db(fresh_database) -> Iterator[URL]:
         yield url
 
 
-def kept(url: URL, stub: StubLlm, tools: Any, user: str, *texts: str) -> list[Turn]:
-    """Run `texts` as consecutive turns of `user`'s conversation, each one replayed from the
-    database and saved back, as a server would."""
+def kept(url: URL, stub: StubLlm, tools: Any, user: str, *steps: str | Point) -> list[Turn]:
+    """Run each text of `steps` as the next turn of `user`'s conversation, replayed from the
+    database and saved back, as a server would; a Point among them is shared between turns, as a
+    client would."""
 
     async def main() -> list[Turn]:
         engine = create_async_engine(url)
@@ -667,9 +675,12 @@ def kept(url: URL, stub: StubLlm, tools: Any, user: str, *texts: str) -> list[Tu
         try:
             user_id = await store.user("test", user)
             done = []
-            for t in texts:
+            for step in steps:
+                if isinstance(step, Point):
+                    await store.share_location(user_id, TODAY, step)
+                    continue
                 stored = await store.current(user_id, TODAY)
-                done.append(await curator.turn(stored.conversation, t))
+                done.append(await curator.turn(stored.conversation, step, notes=stored.notes))
                 await store.save(stored, done[-1])
             return done
         finally:
@@ -783,8 +794,8 @@ def test_a_conversation_ends_after_idle_hours_or_when_its_day_is_over(conversati
 
 @pytest.fixture
 def chat(conversations_db, monkeypatch) -> Iterator[Callable[..., Any]]:
-    """`chat(input, user=...)` runs `cli chat` on the conversations database, the model stubbed;
-    `chat.stub` holds what it sent, `chat.url` is the database."""
+    """`chat(input, *args, user=...)` runs `cli chat` on the conversations database, the model
+    stubbed; `chat.stub` holds what it sent, `chat.url` is the database."""
     monkeypatch.setenv("DATABASE_URL", conversations_db.render_as_string(hide_password=False))
     stub = StubLlm()
     monkeypatch.setattr(cli, "get_llm_client", lambda: stub.client)
@@ -795,10 +806,10 @@ def chat(conversations_db, monkeypatch) -> Iterator[Callable[..., Any]]:
 
     monkeypatch.setattr(cli, "_turn_summary", summary)
 
-    def _chat(input: str, *, user: str) -> Any:
+    def _chat(input: str, *args: str, user: str) -> Any:
         _clear_caches()  # each run is a new process, with its own engine
         return CliRunner().invoke(
-            cli.app, ["chat", "--today", "2026-11-11", "--user", user], input=input
+            cli.app, ["chat", "--today", "2026-11-11", "--user", user, *args], input=input
         )
 
     _chat.stub = stub
@@ -1055,3 +1066,200 @@ def test_cli_chat_shows_and_forgets_the_profile(chat):
         "messages": 0,
         "feedback": 0,
     }
+
+
+# --- a shared location (P4, PR 38) ---------------------------------------------------------------
+
+# A point in Poblenou, given to more places than SQL rounds a distance to, so a point rounded on
+# its way to the query would show.
+HERE = Point(41.403629, 2.194012)
+WEEKEND = {"date_from": "2026-11-05", "date_to": "2026-11-08"}
+
+
+def coordinates_in(request: dict[str, Any]) -> list[str]:
+    """What of HERE a request to the model carries, at any precision past a few hundred metres."""
+    sent = json.dumps(request)
+    return [number for number in ("41.403", "2.194") if number in sent]
+
+
+def user_texts(request: dict[str, Any]) -> list[str]:
+    """The text blocks of a request's last message: the user turn it sent."""
+    return [block["text"] for block in request["messages"][-1]["content"] if "text" in block]
+
+
+def test_near_me_is_offered_with_or_without_a_point_and_with_or_without_ranking():
+    for definitions in (TOOL_DEFINITIONS, RANKED_TOOL_DEFINITIONS):
+        search = next(tool for tool in definitions if tool["name"] == "search_events")
+        near_me = search["input_schema"]["properties"]["near_me"]
+        assert near_me["type"] == "boolean" and near_me["default"] is False
+        assert "near_me" not in search["input_schema"]["required"]
+
+
+def test_a_shared_location_opens_the_next_turn_once_and_never_reaches_the_model(conversations_db):
+    stub = StubLlm()
+    for reply in ("Hola!", "Two near you.", "The second closes first."):
+        stub.reply(content=[text(reply)])
+
+    kept(conversations_db, stub, FakeTools(), "located", "Hola", HERE, "Near me?", "And then?")
+
+    first, shared, after = stub.requests
+    assert user_texts(first) == [conversation_context(TODAY), "Hola"]
+    assert user_texts(shared) == [LOCATION_SHARED, "Near me?"]
+    assert user_texts(after) == ["And then?"]  # announced once
+    for before, later in pairwise(stub.requests):
+        assert serialized(later).startswith(serialized(before)[:-1])  # up to the closing ]
+    assert [coordinates_in(request) for request in stub.requests] == [[], [], []]
+
+
+def test_a_location_shared_before_the_first_turn_opens_it(conversations_db):
+    stub = StubLlm()
+    stub.reply(content=[text("Two near you.")])
+
+    kept(conversations_db, stub, FakeTools(), "early", HERE, "Near me?")
+
+    [request] = stub.requests
+    assert user_texts(request) == [conversation_context(TODAY), LOCATION_SHARED, "Near me?"]
+    assert coordinates_in(request) == []
+
+
+def test_a_location_shared_while_a_turn_runs_is_announced_on_the_next(conversations_db):
+    stub = StubLlm()
+    stub.reply(content=[text("Hola!")])
+
+    async def main() -> tuple[tuple[str, ...], tuple[str, ...]]:
+        engine = create_async_engine(conversations_db)
+        store = ConversationStore(async_sessionmaker(engine, expire_on_commit=False))
+        curator = Curator(stub.client, FakeTools(), model=CHAT, effort="medium")
+        try:
+            user_id = await store.user("test", "midturn")
+            stored = await store.current(user_id, TODAY)
+            await store.share_location(user_id, TODAY, HERE)  # the turn has begun
+            turn = await curator.turn(stored.conversation, "Hola", notes=stored.notes)
+            await store.save(stored, turn)
+            return stored.notes, (await store.current(user_id, TODAY)).notes
+        finally:
+            await engine.dispose()
+
+    assert asyncio.run(main()) == ((), (LOCATION_SHARED,))
+
+
+POINTS = (
+    "SELECT c.ended_at IS NOT NULL, ST_Y(c.location::geometry), ST_X(c.location::geometry) "
+    "FROM conversations c JOIN users u ON u.id = c.user_id "
+    "WHERE u.external_id = '{user}' AND c.location IS NOT NULL ORDER BY c.id"
+)
+
+
+def test_a_point_lasts_as_long_as_its_conversation(conversations_db):
+    """Replaced by the next share; dropped by /new, by expiry (idle or the next day) and by
+    forget."""
+    elsewhere = Point(41.3833, 2.1669)
+
+    async def main() -> list[list[tuple[Any, ...]]]:
+        engine = create_async_engine(conversations_db)
+        store = ConversationStore(async_sessionmaker(engine, expire_on_commit=False))
+        try:
+            user_id = await store.user("test", "lasting")
+            points = []
+
+            def held() -> list[tuple[Any, ...]]:
+                return run_sql(conversations_db, POINTS.format(user="lasting"))[0]
+
+            await store.share_location(user_id, TODAY, HERE)
+            await store.share_location(user_id, TODAY, elsewhere)
+            points.append(held())
+            await store.close(user_id)  # /new
+            points.append(held())
+            await store.share_location(user_id, TODAY, HERE)
+            async with engine.begin() as conn:
+                await conn.execute(
+                    sql_text(
+                        "UPDATE conversations SET last_turn_at = now() - CAST(:idle AS interval) "
+                        "WHERE user_id = :user AND ended_at IS NULL"
+                    ),
+                    {"idle": IDLE + timedelta(minutes=1), "user": user_id},
+                )
+            await store.current(user_id, TODAY)
+            points.append(held())
+            await store.share_location(user_id, TODAY, HERE)
+            await store.current(user_id, TODAY + timedelta(days=1))
+            points.append(held())
+            await store.share_location(user_id, TODAY + timedelta(days=1), HERE)
+            await store.forget(user_id)
+            points.append(held())
+            return points
+        finally:
+            await engine.dispose()
+
+    replaced, closed, idle, next_day, forgotten = asyncio.run(main())
+
+    assert replaced == [(False, elsewhere.lat, elsewhere.lon)]
+    assert closed == idle == next_day == forgotten == []
+
+
+def test_near_me_measures_from_the_shared_point_exactly(writable_corpus_db, monkeypatch):
+    asked: list[dict[str, Any]] = []
+    search = q.search_events
+
+    async def spy(session: Any, **arguments: Any) -> q.SearchResult:
+        asked.append(arguments)
+        return await search(session, **arguments)
+
+    monkeypatch.setattr(q, "search_events", spy)
+
+    async def main() -> list[ToolResult]:
+        engine = create_async_engine(writable_corpus_db)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            store = ConversationStore(sessions)
+            user_id = await store.user("test", "near-me")
+            await store.share_location(user_id, TODAY, HERE)
+            tools = CuratorTools(sessions, user_id)
+            return [
+                await tools("search_events", {**WEEKEND, "near_me": True, **extra})
+                for extra in ({}, {"radius_km": 1}, {"near": "Poblenou"})
+            ]
+        finally:
+            await engine.dispose()
+
+    near_me, within, both = asyncio.run(main())
+
+    assert not (near_me.is_error or within.is_error)
+    assert [(a["lat"], a["lon"]) for a in asked] == [(HERE.lat, HERE.lon)] * 2  # not rounded
+    rows = json.loads(near_me.content)
+    assert rows["near"] is None and "41.40" not in near_me.content
+    # Each distance is one SQL measures from the stored point to a venue, and nearest come first.
+    [[(from_venues,)]] = run_sql(
+        writable_corpus_db,
+        "SELECT array_agg(round((ST_Distance(v.geom, c.location) / 1000)::numeric, 1)::float) "
+        "FROM venues v, conversations c WHERE c.location IS NOT NULL AND v.geom IS NOT NULL",
+    )
+    distances = [row["distance_km"] for row in rows["events"] if row["distance_km"] is not None]
+    assert distances and set(distances) <= set(from_venues)
+    assert distances == sorted(distances)
+    # Annex Exemple is under 1 km from HERE, Galeria Exemple over 3: only Annex's rows stay.
+    assert {row["distance_km"] for row in json.loads(within.content)["events"]} == {
+        min(from_venues)
+    }
+    assert both.is_error and "not both" in both.content
+
+
+def test_near_me_with_no_point_shared_is_an_error_the_model_can_read(corpus_db):
+    [result] = _run_tools(corpus_db, [("search_events", {**WEEKEND, "near_me": True})])
+
+    assert result.is_error and "No location has been shared" in result.content
+
+
+def test_cli_chat_at_shares_the_point_before_the_first_message(chat):
+    chat.stub.reply(content=[text("Two near you.")])
+
+    result = chat("Near me?\n", "--at", f"{HERE.lat},{HERE.lon}", user="at")
+    refused = chat("", "--at", "2.19,410", user="at")
+
+    assert result.exit_code == 0, result.output
+    assert "Location shared: 41.403629, 2.194012" in result.output
+    [request] = chat.stub.requests
+    assert user_texts(request)[1:] == [LOCATION_SHARED, "Near me?"]
+    assert coordinates_in(request) == []
+    assert run_sql(chat.url, POINTS.format(user="at"))[0] == [(False, HERE.lat, HERE.lon)]
+    assert refused.exit_code == 2 and "off the map" in refused.output
