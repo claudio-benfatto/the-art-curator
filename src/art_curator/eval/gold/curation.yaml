@@ -3,8 +3,15 @@
 #
 # A scenario never names a show: shows close, and the expected answer would rot. It says who is
 # asking (`persona`, read by the judge and the person judging the transcript), what the curator
-# remembers of them before it starts (`profile`, as `remember` would have written it), and what
-# they say, turn by turn (`user`). Each turn's `expect` holds:
+# remembers of them before it starts (`profile`, as `remember` would have written it), where
+# their client says they are (`location`, optional), and what they say, turn by turn (`user`).
+#
+#   location:      {lat, lon, name}: shared before the first turn, as `PUT …/location` does. The
+#                  curator is told a point was shared, never where, and searches from it with
+#                  near_me. `name` is for the transcript. Every turn's order is then measured from
+#                  the point, in SQL, whatever the searches measured from.
+#
+# Each turn's `expect` holds:
 #
 #   dates:         the days asked about. One day (`saturday`) or [first, last]. A day is today,
 #                  tomorrow or a weekday, the first on or after today as the calendar lists it,
@@ -25,6 +32,8 @@
 #   searches_near: some successful search this turn measures from this place, give or take the
 #                  1.5 km in which the resolver takes two places for one spot. Where the user is
 #                  or starts from, said or remembered, when they set no distance.
+#   searches_near_me: true if some successful search this turn measures from the shared
+#                  `location` (near_me), false if none does. Only in a scenario with a location.
 #   remembers:     exactly the topics this turn must `remember` (media, themes, area, budget,
 #                  language, access, other): one missing or one more fails. [] when it must
 #                  remember nothing, such as a one-off plan or someone else's need. Not the
@@ -33,15 +42,15 @@
 #
 # dates, area, free, kinds and ends are hard constraints on every item the reply names, and
 # carry over to the next turns until a turn restates them (`null` drops one). searches,
-# searches_near and remembers are about their own turn only. Leave out what the user did not ask
+# searches_near, searches_near_me and remembers are about their own turn only. Leave out what the user did not ask
 # for: a constraint the user never set measures the scenario, not the curator.
 #
 # Placed where the data is: the pilots with current shows sit in the Raval, Montjuïc, Poblenou and
 # the Eixample, plus Vic; elsewhere only GRAF's facts-only listings (PLAN.md § 9, Coverage).
 #
 # Every turn is paid for. A scenario's first turn is ~$0.12 on Opus 4.6 (cache writes included), a
-# follow-up within 5 minutes ~$0.04, and the judge ~$0.05 a scenario. These 10 scenarios, 15 turns,
-# are ~$1.90 a run with the judge: add one only for what no other scenario tests.
+# follow-up within 5 minutes ~$0.04, and the judge ~$0.05 a scenario. These 12 scenarios, 18 turns,
+# are ~$2.30 a run with the judge: add one only for what no other scenario tests.
 
 scenarios:
   - id: poblenou-video-saturday
@@ -183,3 +192,38 @@ scenarios:
           dates: [saturday, sunday]
           ends: [saturday, monday]
           searches: true
+
+  # P4: the person's client shared where they are. Both check that the curator searches from the
+  # point (near_me) rather than from a place it guesses, that it lists what is nearest the point
+  # first, and that where someone is now is not remembered as where they live.
+  - id: shared-location-poblenou
+    persona: >-
+      Standing on the Rambla del Poblenou with the afternoon free; has shared their location from
+      their phone. Open to anything.
+    location: {lat: 41.3999, lon: 2.2016, name: "Rambla del Poblenou at Carrer de Pujades"}
+    turns:
+      - user: I have the afternoon free. What's on near me today?
+        expect:
+          dates: today
+          searches: true
+          searches_near_me: true
+          remembers: []  # where they are now, not where they live
+
+  - id: shared-location-gracia
+    persona: >-
+      Sitting in Plaça del Sol in Gràcia; has shared their location from their phone. Likes
+      photography.
+    location: {lat: 41.4022, lon: 2.1567, name: "Plaça del Sol, Gràcia"}
+    turns:
+      - user: Anything worth seeing around here today? I'm into photography.
+        expect:
+          dates: today
+          searches: true
+          searches_near_me: true
+          remembers: [media]
+      # The <location> note opens the first turn only: this one must still measure from the point.
+      - user: And tomorrow?
+        expect:
+          dates: tomorrow
+          searches: true
+          searches_near_me: true

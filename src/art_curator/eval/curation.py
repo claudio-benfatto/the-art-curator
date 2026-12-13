@@ -23,17 +23,24 @@ Per exchange (one user turn and the curator's reply):
 - **Off constraint**: a named item outside the turn's dates, area, price or kinds, decided in SQL
   by the runner. A title passes a constraint if any item under it does: a GRAF listing and the
   venue's own record of a show share a title, and so do the dates of a repeated tour.
-- **Order**: whether the named items come nearest first, by the distances the search gave.
+- **Order**: whether the named items come nearest first, by the distances the search gave. In a
+  scenario with a `location`, by each item's distance from that point instead, measured in SQL
+  by the runner: the person is there, whatever place the curator searched from.
 - **Checks**: whether the turn searched (a search that came back as an error does not count),
-  searched from the place it should, and remembered exactly the topics it should, where the
-  scenario says.
+  searched from the place it should or from the shared location, and remembered exactly the
+  topics it should, where the scenario says.
 - **Judge** (`llm/curation_judge.py`): taste fit, and the reply's claims nothing on record
   supports, which is where an invented item shows.
 - **Cost**: tool rounds, model calls, tokens and cache, cost and latency, from `llm_calls`.
 
 Constraints carry over from turn to turn, so a turn states only what changed ("and on Sunday?"
-restates `dates`); `null` drops one. `searches`, `searches_near` and `remembers` are about one
-turn and never carry.
+restates `dates`); `null` drops one. `searches`, `searches_near`, `searches_near_me` and
+`remembers` are about one turn and never carry.
+
+A scenario may give a `location`: a point the person's client shared before the first turn (P4).
+The runner shares it as the API does, so the first turn opens with `prompt.LOCATION_SHARED` and
+`search_events(near_me=true)` measures from it. The point's name is for the transcript and the
+judge's reader only: the curator never sees the point or its name.
 
 Every reply and transcript holds our own text, facts and our summaries: no venue page reaches a
 conversation (CLAUDE.md § 1).
@@ -52,7 +59,14 @@ from statistics import median
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from art_curator.agent.prompt import WEEKDAYS
 from art_curator.db.models import PROFILE_TOPICS
@@ -119,7 +133,7 @@ class Area(BaseModel):
 
 class Expect(BaseModel):
     """What one turn asks for. The first five are hard constraints on every item the reply names,
-    and carry over to the turns after; the last three are checks on this turn alone."""
+    and carry over to the turns after; the last four are checks on this turn alone."""
 
     model_config = _SCENARIO
 
@@ -138,6 +152,9 @@ class Expect(BaseModel):
     # Some successful search this turn measures from this place, as `search_events` resolves
     # `near`. For where the user is, without the distance limit `area` would set.
     searches_near: str | None = Field(default=None, min_length=1)
+    # Some successful search this turn measures from the scenario's `location` with near_me
+    # (true), or none does (false).
+    searches_near_me: bool | None = None
     # Exactly the topics this turn must remember: one missing or one more is a failure. []
     # means nothing.
     remembers: tuple[Topic, ...] | None = None
@@ -170,6 +187,16 @@ class Fact(BaseModel):
 
     topic: Topic
     fact: str = Field(min_length=1, max_length=200)
+
+
+class Location(BaseModel):
+    """Where the person's client said they are, shared before the first turn."""
+
+    model_config = _SCENARIO
+
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    name: str = Field(min_length=1)  # the spot, for the person reading the transcript
 
 
 class ScenarioTurn(BaseModel):
@@ -260,7 +287,14 @@ class Scenario(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")
     persona: str = Field(min_length=1)  # for the judge and the person reading the transcript
     profile: tuple[Fact, ...] = ()
+    location: Location | None = None
     turns: tuple[ScenarioTurn, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _near_me_needs_a_location(self) -> "Scenario":
+        if self.location is None and any(t.expect.searches_near_me for t in self.turns):
+            raise ValueError("searches_near_me: true needs the scenario's location")
+        return self
 
     def constraints(self, today: date) -> list[Constraints]:
         """Each turn's constraints, carried over from the turns before and resolved on `today`."""
@@ -396,7 +430,9 @@ class Named:
 
     title: str  # as the tool gave it
     ids: tuple[str, ...]
-    distance_km: float | None  # the nearest of its items, by the search's measure
+    # The nearest of its items, by the search's measure; the runner replaces it with the
+    # distance from the scenario's location when there is one (`from_location`).
+    distance_km: float | None
 
 
 def title_parts(title: str) -> list[str]:
@@ -505,11 +541,16 @@ def check_failures(expect: Expect, uses: Sequence[ToolUse]) -> list[str]:
     """What the turn did that the scenario says it should not have, or did not do that it
     should. `searches_near` needs the database, so the runner checks it (`near_failures`)."""
     failures = []
-    searched = any(use.name == "search_events" and not use.is_error for use in uses)
-    if expect.searches is True and not searched:
+    searches = [use for use in uses if use.name == "search_events" and not use.is_error]
+    if expect.searches is True and not searches:
         failures.append("did not search")
-    if expect.searches is False and searched:
+    if expect.searches is False and searches:
         failures.append("searched, which it should not have")
+    searched_near_me = any(use.input.get("near_me") for use in searches)
+    if expect.searches_near_me is True and not searched_near_me:
+        failures.append("did not search from the shared location (near_me)")
+    if expect.searches_near_me is False and searched_near_me:
+        failures.append("searched from the shared location (near_me), which it should not have")
     if expect.remembers is not None:
         remembered = {
             str(use.input.get("topic"))
@@ -525,12 +566,15 @@ def check_failures(expect: Expect, uses: Sequence[ToolUse]) -> list[str]:
 
 
 def checks_made(expect: Expect) -> int:
-    """How many checks a turn with `expect` gets: one for `searches`, one for `searches_near`,
-    and for `remembers` one per topic to remember plus one for "nothing else"."""
+    """How many checks a turn with `expect` gets: one each for `searches`, `searches_near` and
+    `searches_near_me`, and for `remembers` one per topic to remember plus one for "nothing
+    else"."""
     made = 0
     if expect.searches is not None:
         made += 1
     if expect.searches_near is not None:
+        made += 1
+    if expect.searches_near_me is not None:
         made += 1
     if expect.remembers is not None:
         made += len(expect.remembers) + 1
@@ -830,6 +874,8 @@ def transcript(info: RunInfo, runs: Sequence[ScenarioRun]) -> str:
     ]
     for run in runs:
         out += [f"## {run.scenario.id}", "", f"**Persona:** {run.scenario.persona}", ""]
+        if run.scenario.location is not None:
+            out += [f"**Shared location:** {run.scenario.location.name}", ""]
         out += ["```", run.context, "```", ""]
         for number, (exchange, verdict) in enumerate(run.judged, start=1):
             out += [
@@ -870,7 +916,12 @@ def _result_line(use: ToolUse) -> str:
         return f"error: {use.result}"
     result = use.parsed()
     if use.name == "search_events":
-        near = f" near {result['near']['name']}" if result.get("near") else ""
+        if result.get("near"):
+            near = f" near {result['near']['name']}"
+        elif use.input.get("near_me"):
+            near = " from the shared location"
+        else:
+            near = ""
         cut = ", truncated" if result["truncated"] else ""
         return f"{len(result['events'])} of {result['total']}{near}{cut}"
     if use.name == "get_events":
