@@ -20,6 +20,9 @@ dependencies = [
     "opentelemetry-sdk>=1.44.0",
     "pgvector>=0.4",
     "pydantic-settings>=2.4",
+    # The Telegram bot (`clients/telegram_bot.py`) only. It brings `httpx` beside `httpx2`: the
+    # second HTTP stack the note above avoids, accepted here because PTB is built on it.
+    "python-telegram-bot>=22.8,<23",
     "pyyaml>=6.0.3",
     "sqlalchemy[asyncio]>=2.0",
     "trafilatura>=2.3.0",

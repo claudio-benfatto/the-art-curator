@@ -1,4 +1,5 @@
-# The HTTP API (`api/main.py`) for docker-compose's `api` service. Local only through P3: P7
+# The HTTP API (`api/main.py`) for docker-compose's `api` service, and the Telegram bot for its
+# `bot` service, which runs the same image with another command. Local only through P6: P7
 # replaces the mounted ~/.aws with a task role (PLAN.md § 8).
 #
 # Built from the repository root (`context: .`); `.dockerignore` keeps `.env` and `.venv` out.
