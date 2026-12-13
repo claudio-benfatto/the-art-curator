@@ -1,6 +1,7 @@
 """`eval-curation` (PLAN.md § 8, PR 31): the scenarios, what a turn's messages say the tools
 returned, which items a reply names, the report, and the run over a stubbed model and the test
-corpus.
+corpus. P4, PR 39: a scenario's shared `location`, `searches_near_me`, and the order measured
+from the point.
 
 No model is called: `StubLlm` runs the real `LlmClient`, and its rows go to the test database so
 the runner reads them back from `llm_calls` as it does live. The judge's own tests are in
@@ -23,6 +24,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from typer.testing import CliRunner
 
 from art_curator import cli
+from art_curator.agent.prompt import LOCATION_SHARED
 from art_curator.config import get_settings
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.eval import curation, curation_runner
@@ -139,6 +141,10 @@ def test_a_range_ends_on_or_after_its_first_day_on_any_day_of_the_week():
         ("expect: {area: {near: Poblenou}}", "Field required"),
         ("expect: {ends: [sunday, today]}", "runs backwards"),
         ("expect: {searches_near: ''}", "at least 1 character"),
+        (
+            "expect: {searches_near_me: true}",
+            "searches_near_me: true needs the scenario's location",
+        ),
         ("notes: anything", "Extra inputs are not permitted"),
     ],
 )
@@ -153,6 +159,19 @@ scenarios:
 """
     with pytest.raises(ValidationError, match=message):
         scenarios(text)
+
+
+@pytest.mark.parametrize(
+    ("location", "message"),
+    [
+        ("{lat: 91, lon: 2.2, name: Nowhere}", "less than or equal to 90"),
+        ("{lat: 41.4, lon: 2.2}", "Field required"),
+        ("{lat: 41.4, lon: 2.2, name: Here, radius: 1}", "Extra inputs are not permitted"),
+    ],
+)
+def test_a_bad_location_is_refused(location, message):
+    with pytest.raises(ValidationError, match=message):
+        scenarios(ONE.replace("    turns:", f"    location: {location}\n    turns:"))
 
 
 def test_scenario_ids_are_unique_and_selected_in_file_order():
@@ -421,6 +440,27 @@ def test_checks_say_what_the_turn_did_wrong():
     ]
 
 
+def near_me_search(*rows: dict[str, Any]) -> ToolUse:
+    result = {"total": len(rows), "events": list(rows), "near": None, "truncated": False}
+    return ToolUse("search_events", {"near_me": True}, json.dumps(result), False)
+
+
+def test_searches_near_me_is_met_only_by_a_successful_near_me_search():
+    must = Expect(searches_near_me=True)
+    must_not = Expect(searches_near_me=False)
+    refused = ToolUse("search_events", {"near_me": True}, "No location has been shared", True)
+    missed = ["did not search from the shared location (near_me)"]
+
+    assert curation.check_failures(must, [near_search(POBLENOU), near_me_search()]) == []
+    assert curation.check_failures(must, [near_search(POBLENOU)]) == missed
+    assert curation.check_failures(must, [refused]) == missed
+    assert curation.check_failures(must_not, [near_search(POBLENOU)]) == []
+    assert curation.check_failures(must_not, [near_me_search()]) == [
+        "searched from the shared location (near_me), which it should not have"
+    ]
+    assert curation.checks_made(must) == curation.checks_made(must_not) == 1
+
+
 def test_a_refused_search_is_not_searching():
     asks_first = Expect(searches=False)
 
@@ -562,6 +602,18 @@ def test_the_transcript_holds_each_conversation_for_a_person_to_judge():
     assert "→ 2 of 9, truncated" in text
     assert "judge: taste fits: Video." in text and "- media: Likes video art." in text
     assert "**Sensible?** yes / no" in text
+    assert "Shared location" not in text
+
+
+def test_the_transcript_names_the_shared_location_and_the_searches_from_it():
+    located = scenarios(LOCATED).scenarios[0]
+    uses = (near_me_search(row("x:1", "Prova U", 0.1)),)
+
+    text = curation.transcript(INFO, [ScenarioRun(located, "<context>", (exchange(uses=uses),))])
+
+    assert "**Shared location:** Carrer de l'Exemple" in text
+    assert "→ 1 of 1 from the shared location" in text
+    assert "41.381" not in text  # the point itself is the runner's, not the reader's
 
 
 # --- the run over the corpus ---------------------------------------------------------------------
@@ -724,8 +776,13 @@ def queue_verdicts(stub: StubLlm, claims: tuple[str, ...] = ()) -> None:
     stub.tool_reply(curation_judge.TOOL, {"verdicts": [verdict]})
 
 
-def run_corpus(url: URL, stub_for: Callable[[async_sessionmaker], StubLlm], judge: bool):
-    scenario = scenarios(SCENARIO).scenarios[0]
+def run_corpus(
+    url: URL,
+    stub_for: Callable[[async_sessionmaker], StubLlm],
+    judge: bool,
+    text: str = SCENARIO,
+):
+    scenario = scenarios(text).scenarios[0]
 
     async def work(sessions: async_sessionmaker) -> ScenarioRun:
         stub = stub_for(sessions)
@@ -776,6 +833,69 @@ def test_a_scenario_runs_through_the_curator_and_leaves_nothing_but_its_calls(ev
     assert eval_users(eval_db) == []
     judged = stub.converse_requests[0]["messages"][0]["content"][0]["text"]
     assert "Tool call: search_events" in judged and REPLY in judged
+
+
+# A shared point at Galeria Exemple (2.17, 41.38), ~3.3 km from the Annex: measured from it, Prova
+# U is nearer than Nit Oberta, the other way round from Poblenou's centre.
+LOCATED = """
+scenarios:
+  - id: corpus-located
+    persona: At the gallery, location shared.
+    location: {lat: 41.381, lon: 2.171, name: "Carrer de l'Exemple"}
+    turns:
+      - user: Near me on Saturday?
+        expect:
+          dates: saturday
+          searches: true
+          searches_near_me: true
+      - user: And from Poblenou's side?
+        expect:
+          searches_near_me: true
+"""
+
+SATURDAY = {"date_from": "2026-11-07", "date_to": "2026-11-07"}
+NEAREST_FROM_THE_POINT = "Prova U at Galeria Exemple first, then Nit Oberta at Annex Exemple."
+
+
+def queue_search_and_reply(
+    stub: StubLlm, tool_use_id: str, search_input: dict[str, Any], reply: str
+) -> None:
+    call = {"type": "tool_use", "id": tool_use_id, "name": "search_events", "input": search_input}
+    stub.reply(content=[call], stop_reason="tool_use")
+    stub.reply(content=[{"type": "text", "text": reply}])
+
+
+def test_a_located_scenario_shares_its_point_as_the_api_does_and_orders_from_it(eval_db):
+    stubs: list[StubLlm] = []
+
+    def stub_for(sessions: async_sessionmaker) -> StubLlm:
+        stub = StubLlm(record=db_recorder(sessions))
+        queue_search_and_reply(stub, "s1", {**SATURDAY, "near_me": True}, NEAREST_FROM_THE_POINT)
+        # A search from Poblenou instead: its distances put Nit Oberta first, the point's do not.
+        queue_search_and_reply(stub, "s2", {**SATURDAY, "near": "Poblenou"}, NEAREST_FROM_THE_POINT)
+        stubs.append(stub)
+        return stub
+
+    done = run_corpus(eval_db, stub_for, judge=False, text=LOCATED)
+
+    [stub] = stubs
+    first_turn = stub.requests[0]["messages"][0]["content"]
+    assert [block["text"] for block in first_turn][1:] == [LOCATION_SHARED, "Near me?"]
+    last_request = json.dumps(stub.requests[-1])
+    assert last_request.count(LOCATION_SHARED) == 1  # the first turn's only
+    assert "41.381" not in last_request and "2.171" not in last_request
+
+    near_me, from_poblenou = done.exchanges
+    found = {r["title"]: r["distance_km"] for r in near_me.uses[0].parsed()["events"]}
+    assert found["Prova U"] < 0.5 < 3 < found["Nit Oberta"]  # the tool measured from the point
+    for exchange_ in (near_me, from_poblenou):
+        assert [n.title for n in exchange_.named] == ["Prova U", "Nit Oberta"]
+        assert [n.distance_km for n in exchange_.named] == [found["Prova U"], found["Nit Oberta"]]
+        assert exchange_.in_order
+    assert near_me.failures == ()
+    assert from_poblenou.failures == ("did not search from the shared location (near_me)",)
+    assert eval_users(eval_db) == []
+    assert run_sql(eval_db, "SELECT count(*) FROM conversations") == [[(0,)]]
 
 
 def test_a_refused_call_stops_the_run_and_still_deletes_the_user(eval_db):

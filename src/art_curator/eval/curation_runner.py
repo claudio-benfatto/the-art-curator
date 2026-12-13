@@ -2,14 +2,19 @@
 
 1. A throwaway user (`users.client = "eval"`) with the scenario's profile remembered for it, so the
    context block lists those facts and `remember` has someone to write about.
-2. The conversation, in memory, through `Curator.turn` with the curator's own tools over the live
-   database: what a person on `cli chat` would get the same day. Each turn is its own trace, as
-   in `cli chat`.
-3. After each turn: what the tools returned (read off the turn's messages), the items the reply
-   names, their constraints checked in SQL, and the turn's model calls from `llm_calls`.
-4. With `judge_model`, one call over the whole conversation (`llm/curation_judge.py`), in a trace
+2. The scenario's `location`, if it has one, shared through `ConversationStore.share_location` as
+   `PUT …/location` does. The conversation is then opened by `ConversationStore.current`, as for
+   `/chat`: its context block, and the `LOCATION_SHARED` note the first turn opens with.
+3. The conversation, in memory from there on, through `Curator.turn` with the curator's own tools
+   over the live database: what a person on `cli chat` would get the same day. Each turn is its
+   own trace, as in `cli chat`. Its row stays open and unsaved, so `near_me` reads the point off
+   it every turn.
+4. After each turn: what the tools returned (read off the turn's messages), the items the reply
+   names (with a location, their distances from it, in SQL), their constraints checked in SQL,
+   and the turn's model calls from `llm_calls`.
+5. With `judge_model`, one call over the whole conversation (`llm/curation_judge.py`), in a trace
    of its own.
-5. The user is deleted, and its profile with it (`ON DELETE CASCADE`).
+6. The user is deleted, and its profile and conversation with it (`ON DELETE CASCADE`).
 
 **The eval leaves nothing behind but `llm_calls`.** A call the endpoint refuses stops the run
 there: what ran is reported, and the user is deleted all the same.
@@ -27,8 +32,8 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from art_curator.agent import profile
-from art_curator.agent.loop import Conversation, curator_for
-from art_curator.agent.prompt import conversation_context
+from art_curator.agent.location import Point
+from art_curator.agent.loop import curator_for
 from art_curator.agent.store import ConversationStore
 from art_curator.db.models import LlmCall, User
 from art_curator.eval import curation
@@ -93,8 +98,13 @@ async def _converse(
     async with sessions() as session, session.begin():
         for fact in scenario.profile:
             await profile.remember(session, user_id, fact.topic, fact.fact)
-        context = conversation_context(today, await profile.snapshot(session, user_id))
-    conversation = Conversation(context)
+    store = ConversationStore(sessions)
+    location = scenario.location
+    if location is not None:
+        await store.share_location(user_id, today, Point(location.lat, location.lon))
+    opened = await store.current(user_id, today)
+    conversation, context = opened.conversation, opened.conversation.context
+    notes = opened.notes  # the first turn's: LOCATION_SHARED after a share, as the API sends it
     curator = curator_for(
         llm, sessions, user_id, model=model, effort=effort, embed_model=embed_model
     )
@@ -106,10 +116,11 @@ async def _converse(
         started = time.perf_counter()
         waited_before = _quota_waits(llm)
         try:
-            done = await curator.turn(conversation, turn.user)
+            done = await curator.turn(conversation, turn.user, notes=notes)
         except APIError as exc:
             stopped = f"{type(exc).__name__}: {exc}"
             break
+        notes = ()
         # What a person would wait: the turn without our own waits for the quota.
         seconds = time.perf_counter() - started - (_quota_waits(llm) - waited_before)
 
@@ -118,6 +129,8 @@ async def _converse(
         named = curation.named_items(done.reply, seen)
         async with sessions() as session, session.begin():
             await session.execute(text("SET TRANSACTION READ ONLY"))
+            if location is not None:
+                named = await from_location(session, named, location)
             off = await off_constraint(session, named, constraints)
             failures = curation.check_failures(turn.expect, uses)
             failures += await near_failures(session, turn.expect, uses)
@@ -191,6 +204,31 @@ async def off_constraint(
             if not meets & set(item.ids)
         ]
     return off
+
+
+async def from_location(
+    session: AsyncSession, named: Sequence[Named], location: curation.Location
+) -> list[Named]:
+    """`named`, each at the distance of its nearest item from `location`, as `search_events`
+    measures it from a shared point (CLAUDE.md § 8). The person is there, so the order check
+    measures from there, whichever place the curator's searches measured from. An item with no
+    venue on the map has no distance, as in a search."""
+    if not named:
+        return []
+    rows = await q.search_events(
+        session,
+        date_from=curation.ANY_DAY_FROM,
+        date_to=curation.ANY_DAY_TO,
+        lat=location.lat,
+        lon=location.lon,
+        limit=curation.CHECK_LIMIT,
+    )
+    distance = {row.id: row.distance_km for row in rows.events if row.distance_km is not None}
+    measured = []
+    for item in named:
+        found = [distance[id_] for id_ in item.ids if id_ in distance]
+        measured.append(replace(item, distance_km=min(found) if found else None))
+    return measured
 
 
 # The resolver takes two places this close for one spot, so a search from either is a search
