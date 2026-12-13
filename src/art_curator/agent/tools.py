@@ -11,9 +11,11 @@ and distance in SQL (CLAUDE.md § 8). Results are compact JSON of the query's ow
 titles and our summaries, never a page's text (CLAUDE.md § 1). `remember` is the one tool that
 writes: a fact about the user it is bound to (`agent/profile.py`).
 
-`lat`/`lon` on `search_events` wait for a client that sends a location (P4): until
-then the only point the model could give is one it estimated, which is the distance arithmetic
-§ 8 forbids.
+The model never gives `search_events` a point: one it made up would be the distance arithmetic
+§ 8 forbids. `near_me` asks the tool to measure from the point the person's client shared, which
+the tool reads server-side (`agent/location.py`) and passes to the query as `lat`/`lon`; the model
+never sees the coordinates. It is always offered, shared point or not, so the tool schemas stay
+fixed for the whole conversation and the cache holds (CLAUDE.md § 6).
 
 `query` on `search_events` is semantic ranking (PLAN.md § 8, P3), offered only when the tools are
 given a `QueryEmbedder`: the deployment set `EMBED_MODEL`, or an eval arm asked for it. Without one
@@ -32,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from art_curator.agent import profile
+from art_curator.agent import location, profile
 from art_curator.db.models import PROFILE_TOPICS
 from art_curator.llm.client import LlmClient
 from art_curator.llm.tools import flat_schema, validation_feedback
@@ -53,8 +55,16 @@ class SearchEventsInput(BaseModel):
         "Distances are measured from it and the nearest come first. 'name, within' picks one of "
         "two places of a name ('Canyelles, Garraf').",
     )
+    near_me: bool = Field(
+        default=False,
+        description="Measure from where the person is, the location they shared in this "
+        "conversation, instead of from a named place: the nearest come first. Not with `near`.",
+    )
     radius_km: float | None = Field(
-        default=None, gt=0, le=200, description="Only items within this distance of `near`."
+        default=None,
+        gt=0,
+        le=200,
+        description="Only items within this distance of `near`, or of the shared location.",
     )
     kinds: list[Literal[q.KINDS]] | None = Field(
         default=None, description="Only these kinds. Leave out for everything."
@@ -144,6 +154,13 @@ async def _search_events(
     session: AsyncSession, context: ToolContext, args: SearchEventsInput
 ) -> dict[str, Any]:
     arguments = args.model_dump()
+    if arguments.pop("near_me"):
+        if args.near is not None:
+            raise ValueError("Pass `near` or near_me, not both.")
+        point = await location.shared_point(session, context.user_id)
+        if point is None:
+            raise location.NoLocation()
+        arguments |= {"lat": point.lat, "lon": point.lon}
     text = arguments.pop("query", None)
     if text is not None and context.embedder is not None:
         arguments["query"] = await context.embedder(text)
@@ -190,11 +207,11 @@ SEARCH_DESCRIPTION = (
     "Exhibitions, art events and GRAF listings on at some point between two dates, as one "
     "list. Each row: id (x: exhibition, a: art event, g: GRAF), kind, GRAF's own category, "
     "title, venue, start and end (no end: an exhibition that may still be on), ends_in_days "
-    "(from date_from), distance_km (with `near`; null for items shown elsewhere or online), "
-    "at_venue, is_free (null: unknown, not free), artists, media, themes. No descriptions: "
-    "get_events has those. `total` is how many matched; `truncated` means the list was cut. "
-    "`near` in the result is the place the name was taken to mean. A name that matches "
-    "nothing, or several places far apart, is an error listing the candidates."
+    "(from date_from), distance_km (with `near` or near_me; null for items shown elsewhere "
+    "or online), at_venue, is_free (null: unknown, not free), artists, media, themes. No "
+    "descriptions: get_events has those. `total` is how many matched; `truncated` means the "
+    "list was cut. `near` in the result is the place the name was taken to mean. A name that "
+    "matches nothing, or several places far apart, is an error listing the candidates."
 )
 SEARCH = Tool("search_events", SEARCH_DESCRIPTION, SearchEventsInput, _search_events)
 RANKED_SEARCH = Tool("search_events", SEARCH_DESCRIPTION, RankedSearchEventsInput, _search_events)

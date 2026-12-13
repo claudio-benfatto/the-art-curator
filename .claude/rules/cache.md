@@ -33,4 +33,5 @@ TTL is 5 minutes by default. The 1-hour TTL costs 2× on write and needs three r
 
 - **`messages.content` is `json`, not `jsonb`**: `jsonb` reorders keys, a tool call's input would come back in another order, and the replayed request would stop matching the cached one.
 - History is append-only: response blocks are replayed as `to_dict(exclude_none=True)` gave them. A profile fact remembered mid-conversation shows only through its tool result until the next conversation, since re-rendering the context block would edit the prefix.
+- A shared location (P4) is a fixed `<location>` text block in the user turn, stored with it, and `near_me` is offered whether or not a point exists: neither the tools nor any earlier block changes when a client shares one.
 - A streamed request body is byte-identical to the unstreamed one (InvokeModel moves `stream` into the URL), so either path reads the other's cache.

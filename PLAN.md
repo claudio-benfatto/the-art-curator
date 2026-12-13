@@ -69,11 +69,11 @@ src/art_curator/
   llm/judge.py             summary faithfulness (P2) · curation_judge.py: taste + unsupported claims (P3)
   queries/events.py        shared query module (incl. search_events, get_events, resolve_place)
   ingest/                  http.py, graf.py, matching.py, sync.py (P1) · crawl.py, discover.py, extraction.py (P2) · places.py, embedding.py (P3)
-  agent/                   loop.py, tools.py, prompt.py, profile.py, store.py (conversations)
+  agent/                   loop.py, tools.py, prompt.py, profile.py, store.py (conversations), location.py (P4)
   routes/itinerary.py      P5
   obs/                     telemetry.py
   eval/                    extraction.py, runner.py (P2) · curation.py, curation_runner.py, retrieval.py, retrieval_runner.py (P3)
-  api/main.py              POST /chat (SSE), POST /feedback, /users/{client}/{user}/profile (GET, DELETE) and /conversation (DELETE)
+  api/main.py              POST /chat (SSE), POST /feedback, /users/{client}/{user}/profile (GET, DELETE), /conversation (DELETE) and /location (PUT, P4)
   clients/api.py           the HTTP client: cli chat --api (P3), the Telegram bot (P4)
   clients/telegram_bot.py  P4
   mcp_server.py            dev-time only
@@ -97,6 +97,7 @@ Each table lands in the phase that first writes it — no speculative schema.
 | | `embedding` (pgvector, 1024) + `embed_model`, `embedded_hash` on both; all three or none | P3 (PR 35) |
 | Reference | `places` (kind barri/district/municipality, source code, name, aliases, `within`, point; Open Data BCN CC BY 4.0 + IDESCAT/ICGC open licence) | P3 |
 | User | `users` (`client`, `external_id`) · `conversations` (context block, `ended_at`) · `messages` (API content blocks as sent, `trace_id`, `iteration_count`) · `profile_facts` (append-only, `superseded_by`) · `feedback` | P3 |
+| | `conversations.location` (shared point) + `located_at`; both or neither, dropped when the conversation ends | P4 (PR 38) |
 | | `itineraries` | P5 |
 | Telemetry | `llm_calls` (trace/span, provider, model, purpose `chat/discover/extract/embed/judge/smoke`, tokens incl. cache, cost, latency, stop_reason) | P0 |
 
@@ -108,12 +109,12 @@ Each table lands in the phase that first writes it — no speculative schema.
 
 | Tool | Returns |
 |---|---|
-| `search_events(date_from, date_to, near? \| lat+lon?, radius_km?, kinds?, free_only?, query?, limit)` | Compact rows (~50 tok): prefixed id, kind, title, venue, start/end, `ends_in_days`, `distance_km`, `at_venue`, `is_free`, artists/media/themes; plus `total` matched. plus `near`, the place it resolved to. `query` only with `EMBED_MODEL` (PR 35) |
+| `search_events(date_from, date_to, near? \| near_me?, radius_km?, kinds?, free_only?, query?, limit)` | Compact rows (~50 tok): prefixed id, kind, title, venue, start/end, `ends_in_days`, `distance_km`, `at_venue`, `is_free`, artists/media/themes; plus `total` matched. plus `near`, the place it resolved to. `query` only with `EMBED_MODEL` (PR 35) |
 | `get_events(ids ≤ 10)` | `summary_en`, all facts, venue name/address/website, source/detail URL, price |
 | `remember(topic, fact, replaces?)` | Profile fact id |
 | `build_itinerary(event_ids, start_time, start_lat, start_lon)` | Order + maps link — P5 |
 
-The model does no date/distance arithmetic: dates are ISO strings read off a calendar, places are names resolved in SQL. `lat`/`lon` reach the agent's tool with a client location (P4, the Telegram bot); until then the only point the model could give is an estimate. `get_venue` folded into `get_events` (§ 8, P3). `query` picks which rows survive `limit` (§ 8, P3, Semantic ranking).
+The model does no date/distance arithmetic: dates are ISO strings read off a calendar, places are names resolved in SQL. A client's shared location reaches the search as `near_me`: the tool reads the stored point server-side and the model never sees coordinates (P4, PR 38). `get_venue` folded into `get_events` (§ 8, P3). `query` picks which rows survive `limit` (§ 8, P3, Semantic ranking).
 
 ---
 

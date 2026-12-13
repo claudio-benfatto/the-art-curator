@@ -21,6 +21,10 @@ every 15 s of silence, so a long think does not look like a dead connection.
 
 Every model call the API makes waits its turn under `REQUESTS_PER_MINUTE` (`get_pacer`), so a
 turn that would be one call too many in a minute takes longer instead of failing.
+
+`PUT /users/{client}/{user}/location` keeps where the person is on their open conversation, with
+no model call. The next turn is told a location was shared, and `search_events(near_me=true)`
+measures from it; the coordinates never reach the model (`agent/location.py`).
 """
 
 import logging
@@ -31,13 +35,14 @@ from datetime import date
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Path, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from art_curator.agent.location import Point
 from art_curator.agent.loop import TextDelta, ToolRunning, TurnDone, curator_for
 from art_curator.agent.prompt import local_today
 from art_curator.agent.store import ConversationStore
@@ -140,6 +145,15 @@ class FeedbackRequest(BaseModel):
     rating: Literal["good", "bad"]
 
 
+class LocationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lat: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    lon: float = Field(ge=-180, le=180, allow_inf_nan=False)
+    # As on `ChatRequest`: the day the conversation that keeps the point is on.
+    today: date | None = None
+
+
 class ProfileFact(BaseModel):
     id: int
     topic: str
@@ -200,7 +214,7 @@ async def chat(
             effort=settings.chat_effort,
             embed_model=settings.embed_model,
         )
-        async for event in curator.events(stored.conversation, request.text):
+        async for event in curator.events(stored.conversation, request.text, notes=stored.notes):
             match event:
                 case ToolRunning(name):
                     yield ServerSentEvent(event="status", data={"tool": name})
@@ -226,6 +240,22 @@ async def feedback(request: FeedbackRequest, store: Store) -> Response:
     user_id = await store.find_user(request.client, request.user)
     if user_id is None or not await store.rate_reply(user_id, request.message_id, request.rating):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such reply in this user's conversations")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# A route that creates the user takes the names as `ChatRequest` does.
+PathName = Annotated[str, Path(min_length=1, max_length=200)]
+
+
+@app.put("/users/{client}/{user}/location", status_code=status.HTTP_204_NO_CONTENT)
+async def share_location(
+    client: PathName, user: PathName, request: LocationRequest, store: Store
+) -> Response:
+    """Keep where the user is on their open conversation (a new one if it expired), replacing
+    any location shared before; it goes when the conversation ends. No model call."""
+    user_id = await store.user(client, user)
+    point = Point(lat=request.lat, lon=request.lon)
+    await store.share_location(user_id, request.today or local_today(), point)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

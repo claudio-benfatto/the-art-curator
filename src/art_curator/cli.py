@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from art_curator.agent.location import Point
 from art_curator.agent.loop import Turn, curator_for
 from art_curator.agent.prompt import local_today
 from art_curator.agent.store import ConversationStore, StoredConversation
@@ -1111,6 +1112,23 @@ async def _eval_curation(
 
 
 CLI_CLIENT = "cli"  # what `users.client` says for people talking through `cli chat`
+
+
+def _point(value: str) -> Point:
+    """`--at LAT,LON`, in degrees: "41.4036,2.1940"."""
+    try:
+        lat, lon = (float(part) for part in value.split(","))
+    except ValueError:
+        raise typer.BadParameter(f"{value!r} is not LAT,LON in degrees") from None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise typer.BadParameter(f"{value!r} is off the map: LAT first, then LON")
+    return Point(lat, lon)
+
+
+def _shared(point: Point) -> str:
+    return f"Location shared: {point.lat}, {point.lon}, until this conversation ends."
+
+
 CHAT_HELP = (
     "/new starts a new conversation, /good and /bad rate the last reply, /profile shows what is "
     "remembered about you, /forget deletes it and every conversation, Ctrl-D quits."
@@ -1137,6 +1155,16 @@ def chat(
             "in-process, with API_TOKEN. The reply streams as it is written.",
         ),
     ] = None,
+    at: Annotated[
+        Point | None,
+        typer.Option(
+            parser=_point,
+            metavar="LAT,LON",
+            help="Share this point as where you are, as a client with location would: the "
+            "curator can search near it, without being told the coordinates. It lasts until the "
+            "conversation ends.",
+        ),
+    ] = None,
 ) -> None:
     """Talk to the curator in the terminal. Calls the chat model: a few cents an exchange.
 
@@ -1150,9 +1178,13 @@ def chat(
     same user, so a conversation begun in-process carries on over HTTP. The line after each reply
     then gives only the tool rounds and the reply's message id (costs stay on the server), and
     /good and /bad rate the last reply of this session.
+
+    With --at, the point is shared before the first message, so it is on the conversation that
+    message joins: the open one, or a new one. /new and /forget end that conversation, and the
+    point with it.
     """
     if api is not None:
-        _chat_over_api(api, user, today.date() if today else None)
+        _chat_over_api(api, user, today.date() if today else None, at)
         return
     settings = get_settings()
     day = today.date() if today else local_today()
@@ -1175,6 +1207,9 @@ def chat(
                 effort=settings.chat_effort,
                 embed_model=settings.embed_model,
             )
+            if at is not None:
+                runner.run(store.share_location(user_id, day, at))
+                typer.echo(_shared(at))
             stored = runner.run(store.current(user_id, day))
             if stored.saved:
                 typer.echo(f"Resuming conversation {stored.id} ({stored.saved} messages).")
@@ -1189,7 +1224,7 @@ def chat(
                     stored = runner.run(store.current(user_id, day))
                     if stored.id != opened:
                         typer.echo("(the last conversation expired: this is a new one)")
-                    turn = runner.run(curator.turn(stored.conversation, text))
+                    turn = runner.run(curator.turn(stored.conversation, text, notes=stored.notes))
                     runner.run(store.save(stored, turn))
                 except Exception as exc:  # model calls are recorded; nothing was saved
                     typer.echo(f"error: {type(exc).__name__}: {exc}")
@@ -1235,7 +1270,7 @@ async def _chat_command(
     return stored
 
 
-def _chat_over_api(url: str, user: str, day: date | None) -> None:
+def _chat_over_api(url: str, user: str, day: date | None, at: Point | None) -> None:
     """`cli chat --api`: each message and slash command is a request to the API at `url`."""
     token = get_settings().api_token
     if token is None:
@@ -1245,6 +1280,9 @@ def _chat_over_api(url: str, user: str, day: date | None) -> None:
         api = CuratorApi(url, token.get_secret_value(), client=CLI_CLIENT)
         last_reply: int | None = None  # the message id of this session's last reply
         try:
+            if at is not None:
+                runner.run(api.share_location(user, at.lat, at.lon, today=day))
+                typer.echo(_shared(at))
             for text in _chat_input():
                 try:
                     if text.startswith("/"):

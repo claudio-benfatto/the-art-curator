@@ -6,11 +6,14 @@ to the app in-process (`httpx2.ASGITransport`), so nothing listens on a port.
 
 The tests without a database swap the conversation store for one in memory: the token, request
 validation, the event stream and a failed turn. The rest run on a migrated database (CI).
+
+P4, PR 38: a location shared over HTTP is on the user's conversation exactly, the next turn is
+told of it, `near_me` searches from it, and no request to the model contains it.
 """
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterator
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 import httpx2
@@ -22,9 +25,11 @@ from typer.testing import CliRunner
 
 from art_curator import cli
 from art_curator.agent import loop
+from art_curator.agent.location import Point
 from art_curator.agent.loop import Conversation, Turn
-from art_curator.agent.prompt import conversation_context
+from art_curator.agent.prompt import LOCATION_SHARED, conversation_context
 from art_curator.agent.store import StoredConversation
+from art_curator.agent.tools import CuratorTools
 from art_curator.api.main import app, get_pacer, get_store, lifespan
 from art_curator.clients.api import (
     ChatFailed,
@@ -42,17 +47,22 @@ from tests.llm_stub import StubLlm
 from tests.test_agent import (
     ANSWER,
     CHAT,
+    HERE,
     LOOKING,
+    POINTS,
     TODAY,
     USER_ROWS,
+    WEEKEND,
     FakeTools,
     NoDatabase,
     _clear_caches,
+    coordinates_in,
     rows_of,
     serialized,
     text,
     thinking,
     tool_use,
+    user_texts,
 )
 from tests.test_llm_client import FakeTime
 
@@ -67,6 +77,7 @@ class MemoryStore:
         self.users: dict[tuple[str, str], int] = {}
         self.conversations: dict[int, StoredConversation] = {}
         self.saved: list[Turn] = []
+        self.points: list[tuple[int, date, Point]] = []
 
     async def user(self, client: str, external_id: str) -> int:
         return self.users.setdefault((client, external_id), len(self.users) + 1)
@@ -74,8 +85,13 @@ class MemoryStore:
     async def current(self, user_id: int, today: date) -> StoredConversation:
         if user_id not in self.conversations:
             conversation = Conversation(conversation_context(today))
-            self.conversations[user_id] = StoredConversation(user_id, conversation, saved=0)
+            self.conversations[user_id] = StoredConversation(
+                user_id, conversation, saved=0, started_at=datetime.now(UTC)
+            )
         return self.conversations[user_id]
+
+    async def share_location(self, user_id: int, today: date, point: Point) -> None:
+        self.points.append((user_id, today, point))
 
     async def save(self, stored: StoredConversation, turn: Turn) -> int:
         stored.saved = len(stored.conversation.messages)
@@ -169,6 +185,7 @@ ROUTES = [
     ("GET", "/users/test/someone/profile"),
     ("DELETE", "/users/test/someone/profile"),
     ("DELETE", "/users/test/someone/conversation"),
+    ("PUT", "/users/test/someone/location"),
 ]
 
 
@@ -216,6 +233,33 @@ def test_a_malformed_message_is_refused_before_any_model_call(api, memory, body)
 
     assert response.status_code == 422
     assert api.requests == [] and memory.users == {}
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/users/test/u/location", {"lat": 91, "lon": 2}),
+        ("/users/test/u/location", {"lat": 41, "lon": -181}),
+        ("/users/test/u/location", {"lat": 41}),
+        ("/users/test/u/location", {"lat": "here", "lon": 2}),
+        ("/users/test/u/location", {"lat": 41, "lon": 2, "accuracy": 10}),  # unknown field
+        (f"/users/test/{'u' * 201}/location", {"lat": 41, "lon": 2}),
+    ],
+)
+def test_a_malformed_location_is_refused_and_keeps_nothing(api, memory, path, body):
+    response = raw("PUT", path, headers=BEARER, json=body)
+
+    assert response.status_code == 422
+    assert memory.users == {} and memory.points == []
+
+
+def test_a_location_is_shared_for_the_day_asked(api, memory):
+    async def main(client: CuratorApi) -> None:
+        await client.share_location("u", HERE.lat, HERE.lon, today=TODAY)
+
+    over_http(main)
+
+    assert memory.points == [(1, TODAY, HERE)] and api.requests == []  # no model call
 
 
 # --- the event stream ----------------------------------------------------------------------------
@@ -505,3 +549,46 @@ def test_a_new_conversation_over_http_starts_from_its_context_alone(db_api):
         "WHERE u.external_id = 'renew' ORDER BY c.id",
     )
     assert rows == [(True,), (False,)]
+
+
+# --- a shared location (P4, PR 38) ---------------------------------------------------------------
+
+
+def test_a_shared_location_reaches_the_search_and_never_the_model(db_api, monkeypatch):
+    monkeypatch.setattr(loop, "CuratorTools", CuratorTools)  # the real tools, on an empty corpus
+    near_me = tool_use("a", **WEEKEND, near_me=True)
+    db_api.stream_reply(content=[thinking(), near_me], stop_reason="tool_use")
+    db_api.stream_reply(content=[text("Nothing on near you.")])
+
+    async def main(client: CuratorApi) -> list[Any]:
+        await client.share_location("located", HERE.lat, HERE.lon, today=TODAY)
+        return [event async for event in client.chat("located", "Near me?", today=TODAY)]
+
+    events = over_http(main)
+
+    assert isinstance(events[-1], ReplyDone)
+    asked, answered = db_api.requests
+    assert user_texts(asked) == [conversation_context(TODAY), LOCATION_SHARED, "Near me?"]
+    [result] = answered["messages"][-1]["content"]
+    assert "is_error" not in result  # the point was found
+    assert coordinates_in(asked) == coordinates_in(answered) == []
+    assert run_sql(db_api.url, POINTS.format(user="located"))[0] == [(False, HERE.lat, HERE.lon)]
+
+
+def test_cli_chat_at_shares_the_point_over_http(db_api, monkeypatch):
+    monkeypatch.setattr(cli, "CuratorApi", InProcessApi)
+    db_api.stream_reply(content=[text("Two near you.")])
+    _clear_caches()
+
+    result = CliRunner().invoke(
+        cli.app,
+        ["chat", "--api", BASE, "--user", "at-api", "--today", TODAY.isoformat(), "--at",
+         f"{HERE.lat},{HERE.lon}"],
+        input="Near me?\n",
+    )  # fmt: skip
+
+    assert result.exit_code == 0, result.output
+    assert "Location shared: 41.403629, 2.194012" in result.output
+    [request] = db_api.requests
+    assert user_texts(request)[1:] == [LOCATION_SHARED, "Near me?"]
+    assert run_sql(db_api.url, POINTS.format(user="at-api"))[0] == [(False, HERE.lat, HERE.lon)]

@@ -430,7 +430,10 @@ class User(Base):
 class Conversation(Base):
     """One conversation: the context block it opened with, frozen, and the local day that block's
     calendar starts from. `agent/store.py` ends it after `IDLE` without a turn or once `day` is
-    past, and `ended_at` is when it was closed, which is never before that."""
+    past, and `ended_at` is when it was closed, which is never before that.
+
+    `location` is the point the person shared, which `search_events(near_me=true)` measures from;
+    the model never sees it. It goes when the conversation ends (migration 0012)."""
 
     __tablename__ = "conversations"
 
@@ -438,11 +441,17 @@ class Conversation(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     context: Mapped[str]  # the first block of the first user turn (`agent/prompt.py`)
     day: Mapped[date]  # today, in SITE_TIMEZONE, when it opened: where the calendar starts
+    # When the last saved turn began; at first, when the conversation opened.
     last_turn_at: Mapped[datetime] = mapped_column(server_default=func.now())
     ended_at: Mapped[datetime | None]
+    location: Mapped[WKBElement | None] = mapped_column(
+        Geography("POINT", srid=4326, spatial_index=False)
+    )
+    located_at: Mapped[datetime | None]  # when `location` was shared
     created_at: Mapped[datetime] = _created_at()
 
     __table_args__ = (
+        CheckConstraint("(location IS NULL) = (located_at IS NULL)", name="location_marker"),
         Index("ix_conversations_user_id", "user_id"),
         # At most one open conversation a user: the one a new turn joins.
         Index(
