@@ -880,7 +880,7 @@ def test_a_located_scenario_shares_its_point_as_the_api_does_and_orders_from_it(
 
     [stub] = stubs
     first_turn = stub.requests[0]["messages"][0]["content"]
-    assert [block["text"] for block in first_turn][1:] == [LOCATION_SHARED, "Near me?"]
+    assert [block["text"] for block in first_turn][1:] == [LOCATION_SHARED, "Near me on Saturday?"]
     last_request = json.dumps(stub.requests[-1])
     assert last_request.count(LOCATION_SHARED) == 1  # the first turn's only
     assert "41.381" not in last_request and "2.171" not in last_request
