@@ -1162,14 +1162,17 @@ def test_a_point_lasts_as_long_as_its_conversation(conversations_db):
             user_id = await store.user("test", "lasting")
             points = []
 
-            def held() -> list[tuple[Any, ...]]:
-                return run_sql(conversations_db, POINTS.format(user="lasting"))[0]
+            async def held() -> list[tuple[Any, ...]]:
+                # On this engine: run_sql starts an event loop of its own, and one is running.
+                async with engine.connect() as conn:
+                    found = await conn.execute(sql_text(POINTS.format(user="lasting")))
+                    return [tuple(row) for row in found]
 
             await store.share_location(user_id, TODAY, HERE)
             await store.share_location(user_id, TODAY, elsewhere)
-            points.append(held())
+            points.append(await held())
             await store.close(user_id)  # /new
-            points.append(held())
+            points.append(await held())
             await store.share_location(user_id, TODAY, HERE)
             async with engine.begin() as conn:
                 await conn.execute(
@@ -1180,13 +1183,13 @@ def test_a_point_lasts_as_long_as_its_conversation(conversations_db):
                     {"idle": IDLE + timedelta(minutes=1), "user": user_id},
                 )
             await store.current(user_id, TODAY)
-            points.append(held())
+            points.append(await held())
             await store.share_location(user_id, TODAY, HERE)
             await store.current(user_id, TODAY + timedelta(days=1))
-            points.append(held())
+            points.append(await held())
             await store.share_location(user_id, TODAY + timedelta(days=1), HERE)
             await store.forget(user_id)
-            points.append(held())
+            points.append(await held())
             return points
         finally:
             await engine.dispose()
