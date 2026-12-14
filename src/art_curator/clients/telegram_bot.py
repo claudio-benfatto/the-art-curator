@@ -395,8 +395,11 @@ class TelegramCurator:
     async def _turn(self, chat_id: int, user: str, text: str, *, draft_id: int) -> None:
         """Send `text` as the user's next message and stream the reply into a draft, then send
         it as messages. A failed turn sends `ERROR_LINE` instead: the server saved nothing."""
+        started = self._clock()
         draft = Draft(self._sender, chat_id, draft_id, self._clock)
         await draft.show("")  # Telegram's "Thinking…"
+        drafted = self._clock()
+        first_text_at: float | None = None
         keeper = asyncio.create_task(self._keep_up(draft))
         reply, done = "", None
         try:
@@ -406,6 +409,8 @@ class TelegramCurator:
                         if not reply:
                             await draft.show(LOOKING)
                     case TextChunk(chunk):
+                        if first_text_at is None:
+                            first_text_at = self._clock()
                         reply += chunk
                         # The part still being written: the earlier ones are already full.
                         await draft.show(split_reply(reply)[-1])
@@ -424,6 +429,15 @@ class TelegramCurator:
         # The buttons go under the last part only: the reply is rated as a whole.
         await self._sender.send_message(
             chat_id, last, reply_markup=feedback_keyboard(done.message_id)
+        )
+        # The P4 sign-off's latency numbers: seconds from the update reaching the bot.
+        first_text = "none" if first_text_at is None else f"{first_text_at - started:.1f} s"
+        log.info(
+            "reply %s timing: draft %.1f s, first text %s, final message %.1f s",
+            done.message_id,
+            drafted - started,
+            first_text,
+            self._clock() - started,
         )
 
     async def _keep_up(self, draft: Draft) -> None:

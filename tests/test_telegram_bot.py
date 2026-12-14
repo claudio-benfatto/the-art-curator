@@ -210,6 +210,14 @@ def test_the_final_message_is_the_chunks_joined():
     assert api.calls == [("chat", str(ALLOWED), "what's on?")]
 
 
+def test_each_reply_logs_its_timing(caplog):
+    script = [(2.0, ToolStatus("search_events")), (9.5, TextChunk("Hola")), (3.0, DONE)]
+    curator, _, _ = _bot(script=script)
+    with caplog.at_level("INFO", logger="art_curator.clients.telegram_bot"):
+        _say(curator, "hola")
+    assert "reply 7 timing: draft 0.0 s, first text 11.5 s, final message 14.5 s" in caplog.text
+
+
 def test_the_reply_carries_buttons_that_rate_it():
     curator, _, recorder = _bot(script=_chunks(["Hola"], every_s=0.1))
     _say(curator, "hola")
