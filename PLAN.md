@@ -2,7 +2,7 @@
 
 Scope, decisions and build order. Operational rules (the things that are easy to get wrong) live in [AGENTS.md](AGENTS.md). What each phase built and measured lives in [docs/phases/](docs/phases/). Decisions that need more than a table row are ADRs in [docs/adr/](docs/adr/).
 
-**Status:** P0 done, signed off 2026-09-23. P1 built — PRs 11–16 (§ 8); done when the `GRAF` workflow runs green against live GRAF. P2 done: PRs 17–25 merged (24's baseline 2026-11-09; 25's judge not run live yet). P3 done, signed off 2026-12-03: PRs 26–36 (§ 8, Sign-off); 9 of 10 scenarios sensible; chat stays on Opus 4.6 at effort `medium`, the loop stays, semantic ranking stays off. P4 (Telegram bot) planned 2026-12-10: PRs 37–42 (`docs/phases/p4.md`).
+**Status:** P0 done, signed off 2026-09-23. P1 built — PRs 11–16 (§ 8); done when the `GRAF` workflow runs green against live GRAF. P2 done: PRs 17–25 merged (24's baseline 2026-11-09; 25's judge not run live yet). P3 done, signed off 2026-12-03: PRs 26–36 (§ 8, Sign-off); 9 of 10 scenarios sensible; chat stays on Opus 4.6 at effort `medium`, the loop stays, semantic ranking stays off. P4 done, signed off 2026-12-14: PRs 37–42 (`docs/phases/p4.md`); the bot streams, ranks from a shared location, rates and forgets, at $0.100 an exchange.
 **Last updated:** 2026-12-12 (rev. 22: ADR 0001)
 
 ---
@@ -133,8 +133,8 @@ Assumptions: Bedrock global endpoint at Anthropic list price (verify in P0; regi
 | Extraction, pilot initial | v1 $0.72 (19 listings); v2 $0.76 (listings) + $0.27 (26 detail pages); **v3 $0.69 for all 45 pages** (46 calls, none cut off), so ~$0.41 for the 19 listings at the v2 detail-page rate |
 | Extraction, pilot nightly (~10% changed) | ~$0.07/night, ~$2/mo |
 | Extraction, all 158 venues | ~8× the pilots: ~$5.5 initial, ~$16/mo nightly |
-| Chat, Opus 4.6, compact + hydrate + caching | ~$0.05/exchange (same per-token price as Opus 5; caching starts only past 4096 tokens) — **likely low**: a first exchange of 3 calls is ~3k + 6k + 9k input tokens with nothing cached under 4096, ≈ $0.07–0.09 in + ~$0.04 out. **First live exchange (2026-11-11): $0.117**, 2 rounds, 55% of it cache writes (CLAUDE.md, Current state). **Measured at sign-off (2026-11-30): $0.078/exchange**, first turns $0.04–0.16, follow-ups $0.01–0.04; Sonnet 4.6 $0.045 (§ 8, Sign-off) |
-| **PoC total** (300 exchanges + pilot extraction) | **~$25/mo** at the measured $0.078 an exchange (was ~$18 at $0.05) |
+| Chat, Opus 4.6, compact + hydrate + caching | ~$0.05/exchange (same per-token price as Opus 5; caching starts only past 4096 tokens) — **likely low**: a first exchange of 3 calls is ~3k + 6k + 9k input tokens with nothing cached under 4096, ≈ $0.07–0.09 in + ~$0.04 out. **First live exchange (2026-11-11): $0.117**, 2 rounds, 55% of it cache writes (CLAUDE.md, Current state). **Measured at sign-off (2026-11-30): $0.078/exchange**, first turns $0.04–0.16, follow-ups $0.01–0.04; Sonnet 4.6 $0.045 (§ 8, Sign-off). **Telegram, live (2026-12-14): $0.100/exchange** over 12: a turn after a pause of over 5 minutes rewrites the expired cache, $0.15–0.24 (`p4.md`, Sign-off) |
+| **PoC total** (300 exchanges + pilot extraction) | **~$32/mo** at the bot's measured $0.100 an exchange (~$25 at the eval's $0.078, ~$18 at $0.05) |
 
 Embeddings are noise ($0.0004 to embed the pilots' 66 summaries with Cohere v4). Chat stays on Opus 4.6: Sonnet 4.6 is 43% cheaper but worse on the checks (§ 8, Sign-off).
 
@@ -161,7 +161,7 @@ All 20 resolve; 18 have a crawlable URL — ProjecteSD (blank profile URL) and #
 | **P1** | `sync-graf` | ~570 venue terms, ~556 with geometry (`0,0` → NULL); ≥145 joined to a website, ≤2 ambiguous; 20/20 pilots; a second run changes no ids, joins or `first_seen_at` |
 | **P2** | `crawl` + `extract` + gold-set eval + dev MCP server | Extraction scored against ~30 hand-checked pages, re-runnable |
 | **P3** | Agent loop, `/chat`, `cli chat`, profile, feedback, curation eval, pgvector ranking (gated) | `eval-curation` baseline (§ 8, P3 breakdown); cache hit >80% on calls past Opus 4.6's 4096-token minimum; cost within 2× estimate; `iteration_count` recorded; semantic ranking A/B'd, or skipped on measured evidence |
-| **P4** | Telegram bot | Streamed replies, location, 👍/👎, `/forget`: a live phone session where drafts stream, a shared location ranks from that point, each press is one `feedback` row, `/forget` leaves no rows, and cost stays within 2× § 6 (`docs/phases/p4.md`) |
+| **P4** | Telegram bot | Streamed replies, location, 👍/👎, `/forget`: a live phone session where drafts stream, a shared location ranks from that point, each press is one `feedback` row, `/forget` leaves no conversation, message, feedback or profile rows, and cost stays within 2× § 6 (`docs/phases/p4.md`) |
 | **P5** | `build_itinerary` | Ordered itinerary + working maps link |
 | **P6** | Nightly scheduler + `venue_pages` purge | Unattended refresh; cache ≤7 days |
 | **P7** | Move to AWS (RDS/Aurora, scheduled jobs) via Terraform | `terraform apply` from clean builds the environment; app is a connection-string swap |
@@ -172,7 +172,7 @@ All 20 resolve; 18 have a crawlable URL — ProjecteSD (blank profile URL) and #
 
 ### Phase breakdowns
 
-Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p0.md` to `p3.md`, with what each PR built and measured; P4's plan is in `p4.md`. Citations such as `PLAN.md § 8, P3`, `§ 8, Dates` or `§ 8, Sign-off` refer to those files. A new phase gets its own file.
+Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p0.md` to `p4.md`, with what each PR built and measured. Citations such as `PLAN.md § 8, P3`, `§ 8, Dates` or `§ 8, Sign-off` refer to those files. A new phase gets its own file.
 
 ---
 
