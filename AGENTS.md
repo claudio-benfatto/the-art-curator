@@ -131,6 +131,7 @@ uv run python -m art_curator.cli chat               # talk to the curator; resum
 uv run python -m art_curator.cli chat --api http://127.0.0.1:8000  # the same conversation over HTTP, streamed
 uv run uvicorn art_curator.api.main:app            # the HTTP API on 127.0.0.1:8000; will not start without API_TOKEN
 docker compose up -d --build api                    # the same API in Compose, paced to REQUESTS_PER_MINUTE; healthy once GET /health answers (README.md)
+uv run python -m art_curator.clients.telegram_bot   # the Telegram bot, a client of the API; TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS
 uv run python -m art_curator.mcp_server             # dev MCP over queries/events.py (stdio); .mcp.json registers it
 
 uv run pytest

@@ -1,0 +1,344 @@
+"""The Telegram bot: a client of the curator's HTTP API, for an allowlist of Telegram accounts.
+
+    uv run python -m art_curator.clients.telegram_bot      # or Compose's `bot` service
+
+Each private-chat message is one `POST /chat` turn (`CuratorApi.chat`) as `client="telegram"`,
+`user=<the Telegram user id>`. The reply streams into a message draft (`sendMessageDraft`), then
+lands as one ordinary message, split on a paragraph when it is longer than Telegram allows.
+`/start`, `/new` and `/profile` mirror `cli chat`'s commands. Anyone not on the allowlist gets one
+fixed line and nothing reaches the API; group chats are ignored.
+
+The bot keeps no state of its own and polls Telegram (no inbound port). It reads its settings
+from env / `.env`, not from `config.py`: a client never imports the backend (CLAUDE.md § 3).
+Replies are plain text, no `parse_mode`: a stray `*` from the model would make Telegram's
+Markdown parser refuse the whole message.
+"""
+
+import asyncio
+import logging
+import time
+from collections import defaultdict
+from collections.abc import Awaitable, Callable
+from typing import Annotated, Protocol
+
+import httpx2
+from pydantic import SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from telegram import BotCommand, Update
+from telegram.constants import MessageLimit
+from telegram.error import TelegramError
+from telegram.ext import (
+    Application,
+    ApplicationBuilder,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from art_curator.clients.api import ChatFailed, CuratorApi, ReplyDone, TextChunk, ToolStatus
+
+log = logging.getLogger(__name__)
+
+# The `client` this bot talks to the API as. Data in a request: the backend never names it.
+CLIENT = "telegram"
+
+# Telegram's longest message, in characters (4096).
+MESSAGE_LIMIT = MessageLimit.MAX_TEXT_LENGTH
+# At most one draft update a second: an estimate of what Telegram tolerates, checked live.
+DRAFT_INTERVAL_S = 1.0
+# A draft lasts ~30 s on screen. A turn waiting on the model's rate limit can be silent longer
+# than that, so the draft is sent again after this long without an update.
+DRAFT_KEEPALIVE_S = 20.0
+
+# What the person sees. Fixed lines, so they cannot vary with what went wrong.
+LOOKING = "Looking through what's on…"
+ERROR_LINE = "Something went wrong and nothing was saved. Try again."
+COMMAND_FAILED = "Something went wrong. Try again."
+NO_REPLY = "I have no answer to that. Try asking another way."
+REFUSAL = "Sorry, this is a private bot: it only talks to the people it was set up for."
+HELP = (
+    "Ask me what to see: today, this weekend, near a place, in a medium you like. "
+    "I remember what you tell me about your taste.\n\n"
+    "/new starts a new conversation\n"
+    "/profile shows what I remember about you"
+)
+WELCOME = f"Hello! I'm The Art Curator, for exhibitions and art events in Catalunya.\n\n{HELP}"
+COMMANDS = [
+    BotCommand("new", "Start a new conversation"),
+    BotCommand("profile", "What I remember about you"),
+]
+
+
+class BotSettings(BaseSettings):
+    """The bot's own settings, from env / `.env` (which also holds the backend's: ignored)."""
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    telegram_bot_token: SecretStr
+    # Where the API listens: Compose's `bot` service sets http://api:8000.
+    curator_api_url: str = "http://127.0.0.1:8000"
+    api_token: SecretStr
+    # Numeric Telegram user ids, comma-separated. Empty: the bot refuses everyone.
+    telegram_allowed_users: Annotated[frozenset[int], NoDecode] = frozenset()
+
+    @field_validator("telegram_allowed_users", mode="before")
+    @classmethod
+    def _comma_separated(cls, value: object) -> object:
+        if isinstance(value, str):
+            return frozenset(int(part) for part in value.split(",") if part.strip())
+        return value
+
+
+class Sender(Protocol):
+    """The two Bot API methods a reply needs: PTB's `Bot`, or a recorder in tests."""
+
+    async def send_message_draft(
+        self, chat_id: int, draft_id: int, text: str | None = None
+    ) -> bool: ...
+
+    async def send_message(self, chat_id: int, text: str) -> object: ...
+
+
+def split_reply(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
+    """`text` as messages of at most `limit` characters, each cut at the last paragraph break
+    that fits, else the last line break, else the last space, else at the limit."""
+    parts = []
+    while len(text) > limit:
+        cut = _cut_point(text[:limit])
+        parts.append(text[:cut].rstrip())
+        text = text[cut:].lstrip()
+    parts.append(text)
+    return parts
+
+
+def _cut_point(head: str) -> int:
+    """Where to end a message that must fit in `head`."""
+    for separator in ("\n\n", "\n", " "):
+        at = head.rfind(separator)
+        if at > 0:
+            return at
+    return len(head)
+
+
+class Draft:
+    """The draft one reply streams into: `show` the text it should hold now, and it is sent at
+    most once every `DRAFT_INTERVAL_S`. `tick`, called every second or so while the turn runs,
+    sends what an earlier `show` held back, and sends the draft again before it would vanish."""
+
+    def __init__(
+        self, sender: Sender, chat_id: int, draft_id: int, clock: Callable[[], float]
+    ) -> None:
+        self._sender = sender
+        self._chat_id = chat_id
+        self._draft_id = draft_id  # non-zero; one per reply
+        self._clock = clock
+        self._wanted: str | None = None  # what the draft should show
+        self._shown: str | None = None  # what it last showed
+        self._sent_at: float | None = None
+        self._lock = asyncio.Lock()  # `show` and `tick` run in different tasks
+
+    async def show(self, text: str) -> None:
+        self._wanted = text
+        await self._send_if_due(resend=False)
+
+    async def tick(self) -> None:
+        await self._send_if_due(resend=True)
+
+    def _due(self, now: float, *, resend: bool) -> bool:
+        if self._wanted is None:
+            return False
+        if self._sent_at is None:
+            return True
+        since = now - self._sent_at
+        if since < DRAFT_INTERVAL_S:
+            return False
+        if self._wanted != self._shown:
+            return True
+        return resend and since >= DRAFT_KEEPALIVE_S
+
+    async def _send_if_due(self, *, resend: bool) -> None:
+        async with self._lock:
+            now = self._clock()
+            if not self._due(now, resend=resend):
+                return
+            text = self._wanted
+            try:
+                await self._sender.send_message_draft(self._chat_id, self._draft_id, text)
+            except TelegramError as exc:  # a lost draft costs nothing: the final message follows
+                log.warning("draft not sent: %s", exc)
+            self._shown, self._sent_at = text, now
+
+
+class TelegramCurator:
+    """What the bot does with each message and command, apart from PTB's `Update` plumbing."""
+
+    def __init__(
+        self,
+        api: CuratorApi,
+        sender: Sender,
+        allowed_users: frozenset[int],
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        tick_s: float = 1.0,
+    ) -> None:
+        self._api = api
+        self._sender = sender
+        self._allowed = allowed_users
+        self._clock = clock
+        self._tick_s = tick_s
+        # One turn at a time per person: a second message waits for the first reply.
+        self._turns: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+    async def on_text(self, chat_id: int, user_id: int, message_id: int, text: str) -> None:
+        if not await self._admit(chat_id, user_id):
+            return
+        async with self._turns[user_id]:
+            await self._turn(chat_id, str(user_id), text, draft_id=message_id)
+
+    async def on_start(self, chat_id: int, user_id: int) -> None:
+        if await self._admit(chat_id, user_id):
+            await self._sender.send_message(chat_id, WELCOME)
+
+    async def on_help(self, chat_id: int, user_id: int) -> None:
+        if await self._admit(chat_id, user_id):
+            await self._sender.send_message(chat_id, HELP)
+
+    async def on_new(self, chat_id: int, user_id: int) -> None:
+        if not await self._admit(chat_id, user_id):
+            return
+        try:
+            await self._api.new_conversation(str(user_id))
+        except httpx2.HTTPError:
+            log.exception("/new failed")
+            await self._sender.send_message(chat_id, COMMAND_FAILED)
+            return
+        await self._sender.send_message(chat_id, "New conversation.")
+
+    async def on_profile(self, chat_id: int, user_id: int) -> None:
+        if not await self._admit(chat_id, user_id):
+            return
+        try:
+            facts = await self._api.profile(str(user_id))
+        except httpx2.HTTPError:
+            log.exception("/profile failed")
+            await self._sender.send_message(chat_id, COMMAND_FAILED)
+            return
+        remembered = "\n".join(f"• {fact.topic}: {fact.fact}" for fact in facts)
+        await self._sender.send_message(chat_id, remembered or "Nothing remembered about you yet.")
+
+    async def _admit(self, chat_id: int, user_id: int) -> bool:
+        """Whether `user_id` is on the allowlist; anyone else is told so, and nothing more."""
+        if user_id in self._allowed:
+            return True
+        log.info("refused Telegram user %s", user_id)
+        await self._sender.send_message(chat_id, REFUSAL)
+        return False
+
+    async def _turn(self, chat_id: int, user: str, text: str, *, draft_id: int) -> None:
+        """Send `text` as the user's next message and stream the reply into a draft, then send
+        it as messages. A failed turn sends `ERROR_LINE` instead: the server saved nothing."""
+        draft = Draft(self._sender, chat_id, draft_id, self._clock)
+        await draft.show("")  # Telegram's "Thinking…"
+        keeper = asyncio.create_task(self._keep_up(draft))
+        reply, done = "", None
+        try:
+            async for event in self._api.chat(user, text):
+                match event:
+                    case ToolStatus():
+                        if not reply:
+                            await draft.show(LOOKING)
+                    case TextChunk(chunk):
+                        reply += chunk
+                        # The part still being written: the earlier ones are already full.
+                        await draft.show(split_reply(reply)[-1])
+                    case ReplyDone():
+                        done = event
+        except (ChatFailed, httpx2.HTTPError):
+            log.exception("turn failed")
+        finally:
+            keeper.cancel()
+        if done is None:
+            await self._sender.send_message(chat_id, ERROR_LINE)
+            return
+        for part in split_reply(reply.strip() or NO_REPLY):
+            await self._sender.send_message(chat_id, part)
+
+    async def _keep_up(self, draft: Draft) -> None:
+        while True:
+            await asyncio.sleep(self._tick_s)
+            await draft.tick()
+
+
+def build_application(settings: BotSettings) -> Application:
+    """PTB's `Application` with every handler wired to a `TelegramCurator`. The API client opens
+    and closes with the application, on its event loop."""
+    api = CuratorApi(settings.curator_api_url, settings.api_token.get_secret_value(), client=CLIENT)
+
+    async def post_init(application: Application) -> None:
+        await application.bot.set_my_commands(COMMANDS)
+
+    async def post_shutdown(application: Application) -> None:
+        await api.aclose()
+
+    application = (
+        ApplicationBuilder()
+        .token(settings.telegram_bot_token.get_secret_value())
+        # Two people's turns run at once; one person's run in order (`TelegramCurator._turns`).
+        .concurrent_updates(True)
+        .post_init(post_init)
+        .post_shutdown(post_shutdown)
+        .build()
+    )
+    add_handlers(
+        application, TelegramCurator(api, application.bot, settings.telegram_allowed_users)
+    )
+    return application
+
+
+def add_handlers(application: Application, curator: TelegramCurator) -> None:
+    """Route private-chat updates to `curator`. Anything from a group, a channel or a message
+    without a sender matches no handler and is dropped."""
+    private = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
+
+    def command(
+        handle: Callable[[int, int], Awaitable[None]],
+    ) -> Callable[[Update, ContextTypes.DEFAULT_TYPE], Awaitable[None]]:
+        """A PTB callback that hands `handle` the chat and the sender."""
+
+        async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+            await handle(update.effective_chat.id, update.effective_user.id)
+
+        callback.__name__ = handle.__name__  # in PTB's logs: which command ran
+        return callback
+
+    async def text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        await curator.on_text(
+            update.effective_chat.id, update.effective_user.id, message.message_id, message.text
+        )
+
+    application.add_handlers(
+        [
+            CommandHandler("start", command(curator.on_start), filters=private),
+            CommandHandler("new", command(curator.on_new), filters=private),
+            CommandHandler("profile", command(curator.on_profile), filters=private),
+            MessageHandler(private & filters.TEXT & ~filters.COMMAND, text),
+            # /help and any command the bot does not know.
+            MessageHandler(private & filters.COMMAND, command(curator.on_help)),
+        ]
+    )
+
+
+def main() -> None:
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level="INFO")
+    # httpx logs each request's URL at INFO, and a Bot API URL carries the bot's token.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    settings = BotSettings()
+    if not settings.telegram_allowed_users:
+        log.warning("TELEGRAM_ALLOWED_USERS is empty: the bot will refuse everyone")
+    build_application(settings).run_polling()
+
+
+if __name__ == "__main__":
+    main()

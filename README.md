@@ -43,3 +43,20 @@ The HTTP API (`POST /chat` and the rest) is what every client talks to. Compose 
    ```
 
 The API paces its model calls to `REQUESTS_PER_MINUTE` (5 for Opus 4.6 on this account). A turn that would be one call too many in a minute waits for the minute to make room. It takes longer, but it doesn't fail. After a code change, `docker compose up -d --build api` again; `docker compose logs -f api` shows its log.
+
+## Running the Telegram bot
+
+The bot is another client of the same API: each message you send it is one `POST /chat` turn, and the reply streams into the chat as it is written. It polls Telegram, so nothing needs to be reachable from outside. It answers only the Telegram accounts on its allowlist, and only in private chats.
+
+1. **A bot.** Ask [@BotFather](https://t.me/BotFather) for a new bot (`/newbot`) and put its token in `.env` as `TELEGRAM_BOT_TOKEN`.
+2. **Who may use it.** `TELEGRAM_ALLOWED_USERS` takes numeric Telegram user ids, comma-separated. To find yours, start the bot with the list blank and message it: it refuses you and logs `refused Telegram user <id>`.
+3. **Start it** with the API it talks to (the API steps above first, for `.env` and the migrated database):
+
+   ```bash
+   docker compose up -d --build bot
+   docker compose logs -f bot
+   ```
+
+   Compose starts `bot` once `api` is `healthy`. To run it from the host instead, against the API on `127.0.0.1:8000`: `uv run python -m art_curator.clients.telegram_bot`.
+
+`/start` says hello, `/new` starts a new conversation and `/profile` shows what the curator remembers about you. Each exchange costs what one through `cli chat --api` does, and shows up in `llm_calls` the same way.
