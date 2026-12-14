@@ -6,7 +6,8 @@ from dataclasses import dataclass, field
 
 import httpx2
 import pytest
-from telegram import Bot, Update, User
+from telegram import Bot, InlineKeyboardMarkup, Update, User
+from telegram.error import BadRequest
 from telegram.ext import ApplicationBuilder
 
 from art_curator.clients.api import ChatFailed, ProfileFact, ReplyDone, TextChunk, ToolStatus
@@ -15,14 +16,24 @@ from art_curator.clients.telegram_bot import (
     DRAFT_INTERVAL_S,
     DRAFT_KEEPALIVE_S,
     ERROR_LINE,
+    FORGET_ASK,
+    FORGET_KEPT,
+    FORGET_NO,
+    FORGET_YES,
+    FORGOTTEN,
+    LOCATION_SAVED,
     LOOKING,
     MESSAGE_LIMIT,
     NO_REPLY,
+    RATED,
+    RATING_GONE,
     REFUSAL,
     BotSettings,
     Draft,
     TelegramCurator,
     add_handlers,
+    feedback_keyboard,
+    parse_feedback,
     split_reply,
 )
 
@@ -45,24 +56,42 @@ class Clock:
 @dataclass
 class Sent:
     at: float
-    method: str  # "draft" or "message"
+    method: str  # "draft", "message", "edit_text", "edit_markup" or "answer"
     text: str
+    markup: InlineKeyboardMarkup | None = None
+    message_id: int | None = None  # the message an edit is on
 
 
 @dataclass
 class Recorder:
-    """Stands in for PTB's `Bot`: records each call and when it happened."""
+    """Stands in for PTB's `Bot`: records each call and when it happened. `refuse_edits` makes
+    every edit fail as Telegram's "message is not modified" would."""
 
     clock: Clock
     sent: list[Sent] = field(default_factory=list)
+    refuse_edits: bool = False
 
     async def send_message_draft(self, chat_id: int, draft_id: int, text: str | None = None):
         assert chat_id == CHAT and draft_id != 0
         self.sent.append(Sent(self.clock.now, "draft", text or ""))
         return True
 
-    async def send_message(self, chat_id: int, text: str):
-        self.sent.append(Sent(self.clock.now, "message", text))
+    async def send_message(self, chat_id: int, text: str, reply_markup=None):
+        self.sent.append(Sent(self.clock.now, "message", text, reply_markup))
+
+    async def edit_message_text(self, text: str, chat_id: int, message_id: int, reply_markup=None):
+        if self.refuse_edits:
+            raise BadRequest("Message is not modified")
+        self.sent.append(Sent(self.clock.now, "edit_text", text, reply_markup, message_id))
+
+    async def edit_message_reply_markup(self, chat_id: int, message_id: int, reply_markup=None):
+        if self.refuse_edits:
+            raise BadRequest("Message is not modified")
+        self.sent.append(Sent(self.clock.now, "edit_markup", "", reply_markup, message_id))
+
+    async def answer_callback_query(self, callback_query_id: str, text: str | None = None):
+        self.sent.append(Sent(self.clock.now, "answer", text or ""))
+        return True
 
     def drafts(self) -> list[Sent]:
         return [s for s in self.sent if s.method == "draft"]
@@ -70,32 +99,60 @@ class Recorder:
     def messages(self) -> list[str]:
         return [s.text for s in self.sent if s.method == "message"]
 
+    def of(self, method: str) -> list[Sent]:
+        return [s for s in self.sent if s.method == method]
+
 
 @dataclass
 class ScriptedApi:
     """Stands in for `CuratorApi`: `chat` yields `script`'s events, each after its delay on the
-    fake clock, then raises `fail` if set. Every call is recorded."""
+    fake clock, then raises `fail` if set; with `hold` set, it waits for `hold` before its last
+    event. The other calls raise `fail_with` if set. Every call is recorded."""
 
     clock: Clock
     script: list[tuple[float, object]] = field(default_factory=list)
     fail: Exception | None = None
+    fail_with: Exception | None = None
+    hold: asyncio.Event | None = None
     facts: list[ProfileFact] = field(default_factory=list)
     calls: list[tuple] = field(default_factory=list)
 
     async def chat(self, user, text, *, today=None):
         self.calls.append(("chat", user, text))
-        for delay, event in self.script:
+        for i, (delay, event) in enumerate(self.script):
+            if self.hold is not None and i == len(self.script) - 1:
+                await self.hold.wait()
             self.clock.now += delay
             yield event
         if self.fail is not None:
             raise self.fail
 
+    async def _call(self, *call):
+        self.calls.append(call)
+        if self.fail_with is not None:
+            raise self.fail_with
+
     async def new_conversation(self, user):
-        self.calls.append(("new_conversation", user))
+        await self._call("new_conversation", user)
 
     async def profile(self, user):
-        self.calls.append(("profile", user))
+        await self._call("profile", user)
         return self.facts
+
+    async def share_location(self, user, lat, lon, *, today=None):
+        await self._call("share_location", user, lat, lon)
+
+    async def feedback(self, user, message_id, rating):
+        await self._call("feedback", user, message_id, rating)
+
+    async def forget(self, user):
+        await self._call("forget", user)
+
+
+def _status_error(code: int) -> httpx2.HTTPStatusError:
+    request = httpx2.Request("POST", "http://api/feedback")
+    response = httpx2.Response(code, request=request)
+    return httpx2.HTTPStatusError(f"{code}", request=request, response=response)
 
 
 def _bot(**api) -> tuple[TelegramCurator, ScriptedApi, Recorder]:
@@ -153,6 +210,17 @@ def test_the_final_message_is_the_chunks_joined():
     assert api.calls == [("chat", str(ALLOWED), "what's on?")]
 
 
+def test_the_reply_carries_buttons_that_rate_it():
+    curator, _, recorder = _bot(script=_chunks(["Hola"], every_s=0.1))
+    _say(curator, "hola")
+    [reply] = recorder.of("message")
+    assert reply.markup == feedback_keyboard(DONE.message_id)
+    labels = [b.text for b in reply.markup.inline_keyboard[0]]
+    assert labels == ["👍", "👎"]
+    data = [b.callback_data for b in reply.markup.inline_keyboard[0]]
+    assert [parse_feedback(d) for d in data] == [(DONE.message_id, "good"), (7, "bad")]
+
+
 def test_a_long_reply_arrives_as_two_messages():
     paragraph = "x" * 999
     reply = "\n\n".join([paragraph] * 5)  # 5,003 characters
@@ -164,12 +232,15 @@ def test_a_long_reply_arrives_as_two_messages():
     assert all(len(m) <= MESSAGE_LIMIT for m in messages)
     assert "\n\n".join(messages) == reply  # cut on a paragraph break, nothing lost
     assert all(len(d.text) <= MESSAGE_LIMIT for d in recorder.drafts())
+    # The buttons rate the reply as a whole: under its last part only.
+    assert [m.markup for m in recorder.of("message")] == [None, feedback_keyboard(7)]
 
 
 def test_a_failed_turn_sends_the_error_line_only():
     curator, _, recorder = _bot(script=[(0.5, TextChunk("Avui "))], fail=ChatFailed("boom"))
     _say(curator, "hola")
     assert recorder.messages() == [ERROR_LINE]
+    assert recorder.of("message")[0].markup is None  # nothing was saved to rate
 
 
 def test_an_unreachable_api_sends_the_error_line():
@@ -227,11 +298,19 @@ def test_an_unlisted_user_makes_zero_api_calls():
         await curator.on_new(CHAT, STRANGER)
         await curator.on_profile(CHAT, STRANGER)
         await curator.on_help(CHAT, STRANGER)
+        await curator.on_location(CHAT, STRANGER, 41.4, 2.2)
+        await curator.on_forget(CHAT, STRANGER)
+        # Not refused out loud: updates every few seconds, and buttons never sent to them.
+        await curator.on_live_location(STRANGER, 41.4, 2.2)
+        await curator.on_feedback("q1", CHAT, STRANGER, 50, "fb:7:good")
+        await curator.on_forget_answer("q2", CHAT, STRANGER, 51, FORGET_YES)
 
     asyncio.run(run())
     assert api.calls == []
     assert recorder.drafts() == []
-    assert recorder.messages() == [REFUSAL] * 5
+    assert recorder.messages() == [REFUSAL] * 7
+    assert [a.text for a in recorder.of("answer")] == ["", ""]  # each press answered, silently
+    assert recorder.of("edit_text") == recorder.of("edit_markup") == []
 
 
 def test_new_and_profile_make_one_call_each():
@@ -258,21 +337,178 @@ def test_a_failed_command_says_so():
     assert recorder.messages() == [COMMAND_FAILED]
 
 
+# --- Location ----------------------------------------------------------------------------------
+
+
+def test_a_shared_location_is_one_call_and_no_turn():
+    curator, api, recorder = _bot(script=_chunks(["Hola"], every_s=0.1))
+    asyncio.run(curator.on_location(CHAT, ALLOWED, 41.40371, 2.20412))
+    assert api.calls == [("share_location", str(ALLOWED), 41.40371, 2.20412)]  # as sent
+    assert recorder.messages() == [LOCATION_SAVED]
+    assert recorder.drafts() == []
+
+
+def test_a_live_location_update_is_saved_silently():
+    curator, api, recorder = _bot()
+    asyncio.run(curator.on_live_location(ALLOWED, 41.40371, 2.20412))
+    assert api.calls == [("share_location", str(ALLOWED), 41.40371, 2.20412)]
+    assert recorder.sent == []
+
+
+def test_a_location_the_api_refuses_says_so():
+    curator, _, recorder = _bot(fail_with=httpx2.ConnectError("refused"))
+    asyncio.run(curator.on_location(CHAT, ALLOWED, 41.4, 2.2))
+    assert recorder.messages() == [COMMAND_FAILED]
+
+    curator, _, recorder = _bot(fail_with=httpx2.ConnectError("refused"))
+    asyncio.run(curator.on_live_location(ALLOWED, 41.4, 2.2))
+    assert recorder.sent == []  # a live update that fails is only logged
+
+
+# --- 👍/👎 -------------------------------------------------------------------------------------
+
+
+REPLY_MESSAGE = 50  # the Telegram message the buttons are on
+
+
+def test_each_press_is_one_feedback_call_and_marks_its_button():
+    curator, api, recorder = _bot()
+
+    async def run() -> None:
+        await curator.on_feedback("q1", CHAT, ALLOWED, REPLY_MESSAGE, "fb:7:good")
+        await curator.on_feedback("q2", CHAT, ALLOWED, REPLY_MESSAGE, "fb:7:bad")
+
+    asyncio.run(run())
+    # The second press sends its own rating; the API replaces the first (test_api.py).
+    assert api.calls == [
+        ("feedback", str(ALLOWED), 7, "good"),
+        ("feedback", str(ALLOWED), 7, "bad"),
+    ]
+    assert [a.text for a in recorder.of("answer")] == [RATED, RATED]
+    edits = recorder.of("edit_markup")
+    assert [e.message_id for e in edits] == [REPLY_MESSAGE, REPLY_MESSAGE]
+    assert [[b.text for b in e.markup.inline_keyboard[0]] for e in edits] == [
+        ["👍 ✓", "👎"],
+        ["👍", "👎 ✓"],
+    ]
+    assert edits[-1].markup == feedback_keyboard(7, "bad")
+    assert recorder.messages() == []
+
+
+def test_the_same_button_twice_is_still_rated():
+    curator, api, recorder = _bot()
+    recorder.refuse_edits = True  # Telegram: the keyboard is already as asked
+    asyncio.run(curator.on_feedback("q1", CHAT, ALLOWED, REPLY_MESSAGE, "fb:7:good"))
+    assert api.calls == [("feedback", str(ALLOWED), 7, "good")]
+    assert [a.text for a in recorder.of("answer")] == [RATED]
+
+
+@pytest.mark.parametrize(
+    ("failure", "says"),
+    [
+        (_status_error(404), RATING_GONE),  # e.g. after /forget
+        (_status_error(500), COMMAND_FAILED),
+        (httpx2.ConnectError("refused"), COMMAND_FAILED),
+    ],
+)
+def test_a_rating_the_api_refuses_leaves_the_buttons(failure, says):
+    curator, api, recorder = _bot(fail_with=failure)
+    asyncio.run(curator.on_feedback("q1", CHAT, ALLOWED, REPLY_MESSAGE, "fb:7:good"))
+    assert len(api.calls) == 1
+    assert [a.text for a in recorder.of("answer")] == [says]
+    assert recorder.of("edit_markup") == []
+
+
+@pytest.mark.parametrize("data", ["fb:", "fb:x:good", "fb:7:meh", "fb:7", "fb:-7:good"])
+def test_a_malformed_button_makes_no_call(data):
+    curator, api, recorder = _bot()
+    asyncio.run(curator.on_feedback("q1", CHAT, ALLOWED, REPLY_MESSAGE, data))
+    assert api.calls == []
+    assert [a.text for a in recorder.of("answer")] == [""]
+
+
+# --- /forget -----------------------------------------------------------------------------------
+
+
+QUESTION_MESSAGE = 60  # the Telegram message /forget's question is on
+
+
+def test_forget_asks_first_and_deletes_nothing_until_confirmed():
+    curator, api, recorder = _bot()
+
+    async def run() -> None:
+        await curator.on_forget(CHAT, ALLOWED)
+        await curator.on_forget_answer("q1", CHAT, ALLOWED, QUESTION_MESSAGE, FORGET_NO)
+
+    asyncio.run(run())
+    assert api.calls == []
+    [question] = recorder.of("message")
+    assert question.text == FORGET_ASK
+    data = [b.callback_data for b in question.markup.inline_keyboard[0]]
+    assert data == [FORGET_YES, FORGET_NO]
+    [edit] = recorder.of("edit_text")
+    assert (edit.message_id, edit.text, edit.markup) == (QUESTION_MESSAGE, FORGET_KEPT, None)
+
+
+def test_confirmed_forget_is_one_call():
+    curator, api, recorder = _bot()
+    asyncio.run(curator.on_forget_answer("q1", CHAT, ALLOWED, QUESTION_MESSAGE, FORGET_YES))
+    assert api.calls == [("forget", str(ALLOWED))]
+    assert [a.text for a in recorder.of("answer")] == [""]
+    [edit] = recorder.of("edit_text")
+    assert (edit.message_id, edit.text, edit.markup) == (QUESTION_MESSAGE, FORGOTTEN, None)
+
+
+def test_a_failed_forget_says_so():
+    curator, _, recorder = _bot(fail_with=httpx2.ConnectError("refused"))
+    asyncio.run(curator.on_forget_answer("q1", CHAT, ALLOWED, QUESTION_MESSAGE, FORGET_YES))
+    assert [e.text for e in recorder.of("edit_text")] == [COMMAND_FAILED]
+
+
+def test_a_question_that_cannot_be_edited_is_answered_anew():
+    curator, _, recorder = _bot()
+    recorder.refuse_edits = True
+    asyncio.run(curator.on_forget_answer("q1", CHAT, ALLOWED, QUESTION_MESSAGE, FORGET_YES))
+    assert recorder.messages() == [FORGOTTEN]
+
+
+def test_forget_waits_for_the_turn_in_flight():
+    hold = asyncio.Event()
+    curator, api, recorder = _bot(script=_chunks(["Hola"], every_s=0.1), hold=hold)
+
+    async def run() -> None:
+        turn = asyncio.create_task(curator.on_text(CHAT, ALLOWED, 42, "hola"))
+        await asyncio.sleep(0)  # the turn starts and waits before its `done`
+        forget = asyncio.create_task(
+            curator.on_forget_answer("q1", CHAT, ALLOWED, QUESTION_MESSAGE, FORGET_YES)
+        )
+        await asyncio.sleep(0)
+        assert [c[0] for c in api.calls] == ["chat"]  # forget is waiting
+        hold.set()
+        await asyncio.gather(turn, forget)
+
+    asyncio.run(run())
+    assert [c[0] for c in api.calls] == ["chat", "forget"]
+
+
 # --- PTB wiring --------------------------------------------------------------------------------
 
 
+USER = {"id": ALLOWED, "is_bot": False, "first_name": "A"}
+POINT = {"latitude": 41.40371, "longitude": 2.20412}
+
+
+def _message(chat_type: str, text: str | None = None, **more) -> dict:
+    message = {"message_id": 42, "date": 0, "chat": {"id": CHAT, "type": chat_type}, "from": USER}
+    if text is not None:
+        message["text"] = text
+        if text.startswith("/"):
+            message["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text)}]
+    return message | more
+
+
 def _update(bot: Bot, chat_type: str, text: str) -> Update:
-    user = {"id": ALLOWED, "is_bot": False, "first_name": "A"}
-    message = {
-        "message_id": 42,
-        "date": 0,
-        "chat": {"id": CHAT, "type": chat_type},
-        "from": user,
-        "text": text,
-    }
-    if text.startswith("/"):
-        message["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text)}]
-    return Update.de_json({"update_id": 1, "message": message}, bot)
+    return Update.de_json({"update_id": 1, "message": _message(chat_type, text)}, bot)
 
 
 @pytest.fixture
@@ -302,6 +538,7 @@ def _first_handler(application, update: Update) -> str:
         ("/start", "/start"),
         ("/new", "/new"),
         ("/profile", "/profile"),
+        ("/forget", "/forget"),
         ("/help", "on_help"),  # the catch-all for commands
         ("/nope", "on_help"),
     ],
@@ -311,12 +548,52 @@ def test_private_messages_reach_their_handler(application, text, runs):
 
 
 @pytest.mark.parametrize("chat_type", ["group", "supergroup"])
-@pytest.mark.parametrize("text", ["hola", "/start", "/new"])
+@pytest.mark.parametrize("text", ["hola", "/start", "/new", "/forget"])
 def test_group_messages_are_ignored(application, chat_type, text):
     assert _first_handler(application, _update(application.bot, chat_type, text)) == "nothing"
 
 
+@pytest.mark.parametrize(
+    ("kind", "chat_type", "message", "runs"),
+    [
+        ("message", "private", {"location": POINT}, "location"),
+        ("message", "private", {"location": POINT | {"live_period": 900}}, "location"),
+        ("edited_message", "private", {"location": POINT, "edit_date": 1}, "live_location"),
+        ("edited_message", "private", {"text": "hola", "edit_date": 1}, "nothing"),
+        ("message", "group", {"location": POINT}, "nothing"),
+        ("edited_message", "group", {"location": POINT, "edit_date": 1}, "nothing"),
+    ],
+)
+def test_locations_reach_their_handler(application, kind, chat_type, message, runs):
+    update = Update.de_json({"update_id": 1, kind: _message(chat_type) | message}, application.bot)
+    assert _first_handler(application, update) == runs
+
+
+@pytest.mark.parametrize(
+    ("data", "runs"),
+    [("fb:7:good", "on_feedback"), (FORGET_YES, "on_forget_answer"), ("other", "nothing")],
+)
+def test_button_presses_reach_their_handler(application, data, runs):
+    query = {
+        "id": "q1",
+        "from": USER,
+        "chat_instance": "c",
+        "data": data,
+        "message": _message("private", "a reply"),
+    }
+    update = Update.de_json({"update_id": 1, "callback_query": query}, application.bot)
+    assert _first_handler(application, update) == runs
+
+
 # --- Pieces ------------------------------------------------------------------------------------
+
+
+def test_feedback_data_round_trips_and_fits_telegram():
+    for reply_id in (1, 7, 2**63 - 1):
+        for button in feedback_keyboard(reply_id).inline_keyboard[0]:
+            assert len(button.callback_data.encode()) <= 64  # Telegram's limit
+            assert parse_feedback(button.callback_data)[0] == reply_id
+    assert parse_feedback(FORGET_YES) is None
 
 
 def test_split_prefers_a_paragraph_then_a_line_then_a_space():

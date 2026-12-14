@@ -5,8 +5,11 @@
 Each private-chat message is one `POST /chat` turn (`CuratorApi.chat`) as `client="telegram"`,
 `user=<the Telegram user id>`. The reply streams into a message draft (`sendMessageDraft`), then
 lands as one ordinary message, split on a paragraph when it is longer than Telegram allows.
-`/start`, `/new` and `/profile` mirror `cli chat`'s commands. Anyone not on the allowlist gets one
-fixed line and nothing reaches the API; group chats are ignored.
+The reply carries 👍/👎 buttons that rate it (`POST /feedback`). A shared location is kept by the
+API for the conversation (`PUT …/location`), with no turn; a live location's later updates replace
+it silently. `/start`, `/new`, `/profile` and `/forget` mirror `cli chat`'s commands; `/forget`
+asks first. Anyone not on the allowlist gets one fixed line and nothing reaches the API; group
+chats are ignored.
 
 The bot keeps no state of its own and polls Telegram (no inbound port). It reads its settings
 from env / `.env`, not from `config.py`: a client never imports the backend (CLAUDE.md § 3).
@@ -19,17 +22,18 @@ import logging
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
-from typing import Annotated, Protocol
+from typing import Annotated, Literal, Protocol
 
 import httpx2
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
-from telegram import BotCommand, Update
-from telegram.constants import MessageLimit
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ChatType, MessageLimit
 from telegram.error import TelegramError
 from telegram.ext import (
     Application,
     ApplicationBuilder,
+    CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
@@ -59,15 +63,65 @@ NO_REPLY = "I have no answer to that. Try asking another way."
 REFUSAL = "Sorry, this is a private bot: it only talks to the people it was set up for."
 HELP = (
     "Ask me what to see: today, this weekend, near a place, in a medium you like. "
-    "I remember what you tell me about your taste.\n\n"
+    "Share your location (📎 → Location) and I can look near you. "
+    "I remember what you tell me about your taste; 👍/👎 under a reply tells me how it did.\n\n"
     "/new starts a new conversation\n"
-    "/profile shows what I remember about you"
+    "/profile shows what I remember about you\n"
+    "/forget deletes that and every conversation"
 )
 WELCOME = f"Hello! I'm The Art Curator, for exhibitions and art events in Catalunya.\n\n{HELP}"
 COMMANDS = [
     BotCommand("new", "Start a new conversation"),
     BotCommand("profile", "What I remember about you"),
+    BotCommand("forget", "Delete what I remember and every conversation"),
 ]
+LOCATION_SAVED = (
+    "Got it: I'll look near there until this conversation ends. Ask away, e.g. what's on near me?"
+)
+RATED = "Thanks, noted."
+RATING_GONE = "That reply is no longer kept, so it can't be rated."
+FORGET_ASK = (
+    "Forget everything? This deletes what I remember about you and every conversation, "
+    "and cannot be undone."
+)
+FORGOTTEN = "Forgotten: what I remembered about you and every conversation are deleted."
+FORGET_KEPT = "Nothing deleted."
+
+Rating = Literal["good", "bad"]
+# A button's `callback_data` (at most 64 bytes): `fb:<reply's message_id>:good|bad`, or
+# `forget:yes|no`.
+FEEDBACK_PREFIX = "fb:"
+FORGET_YES, FORGET_NO = "forget:yes", "forget:no"
+
+
+def feedback_keyboard(reply_id: int, chosen: Rating | None = None) -> InlineKeyboardMarkup:
+    """👍/👎 under the reply with the API's `message_id` `reply_id`; `chosen` is marked ✓."""
+
+    def button(rating: Rating, emoji: str) -> InlineKeyboardButton:
+        label = f"{emoji} ✓" if rating == chosen else emoji
+        return InlineKeyboardButton(label, callback_data=f"{FEEDBACK_PREFIX}{reply_id}:{rating}")
+
+    return InlineKeyboardMarkup([[button("good", "👍"), button("bad", "👎")]])
+
+
+def parse_feedback(data: str) -> tuple[int, Rating] | None:
+    """The reply id and rating in a 👍/👎 button's `callback_data`, or None if it is not one."""
+    if not data.startswith(FEEDBACK_PREFIX):
+        return None
+    reply_id, _, rating = data.removeprefix(FEEDBACK_PREFIX).partition(":")
+    if not reply_id.isdigit() or rating not in ("good", "bad"):
+        return None
+    return int(reply_id), rating
+
+
+FORGET_KEYBOARD = InlineKeyboardMarkup(
+    [
+        [
+            InlineKeyboardButton("Forget everything", callback_data=FORGET_YES),
+            InlineKeyboardButton("Keep", callback_data=FORGET_NO),
+        ]
+    ]
+)
 
 
 class BotSettings(BaseSettings):
@@ -91,13 +145,31 @@ class BotSettings(BaseSettings):
 
 
 class Sender(Protocol):
-    """The two Bot API methods a reply needs: PTB's `Bot`, or a recorder in tests."""
+    """The Bot API methods the bot uses: PTB's `Bot`, or a recorder in tests."""
 
     async def send_message_draft(
         self, chat_id: int, draft_id: int, text: str | None = None
     ) -> bool: ...
 
-    async def send_message(self, chat_id: int, text: str) -> object: ...
+    async def send_message(
+        self, chat_id: int, text: str, reply_markup: InlineKeyboardMarkup | None = None
+    ) -> object: ...
+
+    async def edit_message_text(
+        self,
+        text: str,
+        chat_id: int,
+        message_id: int,
+        reply_markup: InlineKeyboardMarkup | None = None,
+    ) -> object: ...
+
+    async def edit_message_reply_markup(
+        self, chat_id: int, message_id: int, reply_markup: InlineKeyboardMarkup | None = None
+    ) -> object: ...
+
+    async def answer_callback_query(
+        self, callback_query_id: str, text: str | None = None
+    ) -> bool: ...
 
 
 def split_reply(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
@@ -227,6 +299,91 @@ class TelegramCurator:
         remembered = "\n".join(f"• {fact.topic}: {fact.fact}" for fact in facts)
         await self._sender.send_message(chat_id, remembered or "Nothing remembered about you yet.")
 
+    async def on_location(self, chat_id: int, user_id: int, lat: float, lon: float) -> None:
+        """A shared location: the API keeps it for the conversation. No turn, no model call."""
+        if not await self._admit(chat_id, user_id):
+            return
+        try:
+            await self._api.share_location(str(user_id), lat, lon)
+        except httpx2.HTTPError:
+            log.exception("location not saved")
+            await self._sender.send_message(chat_id, COMMAND_FAILED)
+            return
+        await self._sender.send_message(chat_id, LOCATION_SAVED)
+
+    async def on_live_location(self, user_id: int, lat: float, lon: float) -> None:
+        """A live location moved: replace the point silently. It arrives every few seconds, so
+        it is not acknowledged, and a stranger's is not even refused."""
+        if user_id not in self._allowed:
+            return
+        try:
+            await self._api.share_location(str(user_id), lat, lon)
+        except httpx2.HTTPError:
+            log.warning("live location update not saved", exc_info=True)
+
+    async def on_forget(self, chat_id: int, user_id: int) -> None:
+        """Ask before deleting: the answer comes back to `on_forget_answer`."""
+        if await self._admit(chat_id, user_id):
+            await self._sender.send_message(chat_id, FORGET_ASK, reply_markup=FORGET_KEYBOARD)
+
+    async def on_forget_answer(
+        self, query_id: str, chat_id: int, user_id: int, message_id: int, data: str
+    ) -> None:
+        """A press on `/forget`'s question (message `message_id`): delete everything on
+        `FORGET_YES`, nothing on anything else. The question is replaced by the outcome."""
+        await self._sender.answer_callback_query(query_id)
+        if user_id not in self._allowed:
+            return
+        outcome = FORGET_KEPT
+        if data == FORGET_YES:
+            # After the person's turn in flight, if any: it would save into what is deleted.
+            async with self._turns[user_id]:
+                try:
+                    await self._api.forget(str(user_id))
+                    outcome = FORGOTTEN
+                except httpx2.HTTPError:
+                    log.exception("/forget failed")
+                    outcome = COMMAND_FAILED
+        await self._edit_text(chat_id, message_id, outcome)
+
+    async def on_feedback(
+        self, query_id: str, chat_id: int, user_id: int, message_id: int, data: str
+    ) -> None:
+        """A 👍/👎 press under a reply (the Telegram message `message_id`): one `POST /feedback`;
+        the API replaces an earlier rating of the same reply. The pressed button is marked."""
+        parsed = parse_feedback(data)
+        if user_id not in self._allowed or parsed is None:
+            await self._sender.answer_callback_query(query_id)
+            return
+        reply_id, rating = parsed
+        try:
+            await self._api.feedback(str(user_id), reply_id, rating)
+        except httpx2.HTTPStatusError as exc:
+            log.warning("feedback not saved: %s", exc)
+            gone = exc.response.status_code == httpx2.codes.NOT_FOUND  # e.g. after /forget
+            await self._sender.answer_callback_query(
+                query_id, RATING_GONE if gone else COMMAND_FAILED
+            )
+            return
+        except httpx2.HTTPError:
+            log.exception("feedback not saved")
+            await self._sender.answer_callback_query(query_id, COMMAND_FAILED)
+            return
+        await self._sender.answer_callback_query(query_id, RATED)
+        try:
+            await self._sender.edit_message_reply_markup(
+                chat_id, message_id, reply_markup=feedback_keyboard(reply_id, rating)
+            )
+        except TelegramError as exc:  # e.g. the same button again: "message is not modified"
+            log.info("keyboard not updated: %s", exc)
+
+    async def _edit_text(self, chat_id: int, message_id: int, text: str) -> None:
+        try:
+            await self._sender.edit_message_text(text, chat_id=chat_id, message_id=message_id)
+        except TelegramError:  # the message was deleted, or is too old to edit: say it anew
+            log.warning("message not edited", exc_info=True)
+            await self._sender.send_message(chat_id, text)
+
     async def _admit(self, chat_id: int, user_id: int) -> bool:
         """Whether `user_id` is on the allowlist; anyone else is told so, and nothing more."""
         if user_id in self._allowed:
@@ -261,8 +418,13 @@ class TelegramCurator:
         if done is None:
             await self._sender.send_message(chat_id, ERROR_LINE)
             return
-        for part in split_reply(reply.strip() or NO_REPLY):
+        *parts, last = split_reply(reply.strip() or NO_REPLY)
+        for part in parts:
             await self._sender.send_message(chat_id, part)
+        # The buttons go under the last part only: the reply is rated as a whole.
+        await self._sender.send_message(
+            chat_id, last, reply_markup=feedback_keyboard(done.message_id)
+        )
 
     async def _keep_up(self, draft: Draft) -> None:
         while True:
@@ -298,7 +460,8 @@ def build_application(settings: BotSettings) -> Application:
 
 def add_handlers(application: Application, curator: TelegramCurator) -> None:
     """Route private-chat updates to `curator`. Anything from a group, a channel or a message
-    without a sender matches no handler and is dropped."""
+    without a sender matches no handler and is dropped; a button press outside a private chat
+    is answered and nothing more."""
     private = filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE
 
     def command(
@@ -318,14 +481,52 @@ def add_handlers(application: Application, curator: TelegramCurator) -> None:
             update.effective_chat.id, update.effective_user.id, message.message_id, message.text
         )
 
+    async def location(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        point = update.effective_message.location
+        await curator.on_location(
+            update.effective_chat.id, update.effective_user.id, point.latitude, point.longitude
+        )
+
+    async def live_location(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        point = update.effective_message.location
+        await curator.on_live_location(update.effective_user.id, point.latitude, point.longitude)
+
+    def button(
+        handle: Callable[[str, int, int, int, str], Awaitable[None]],
+    ) -> Callable[[Update, ContextTypes.DEFAULT_TYPE], Awaitable[None]]:
+        """A PTB callback that hands `handle` a button press: the query, the chat, the presser,
+        the message the button is on, and its data."""
+
+        async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+            query = update.callback_query
+            message = query.message  # None for an inline message; an old one comes as inaccessible
+            if message is None or message.chat.type != ChatType.PRIVATE:
+                await query.answer()
+                return
+            await handle(
+                query.id, message.chat.id, query.from_user.id, message.message_id, query.data
+            )
+
+        callback.__name__ = handle.__name__
+        return callback
+
     application.add_handlers(
         [
             CommandHandler("start", command(curator.on_start), filters=private),
             CommandHandler("new", command(curator.on_new), filters=private),
             CommandHandler("profile", command(curator.on_profile), filters=private),
+            CommandHandler("forget", command(curator.on_forget), filters=private),
             MessageHandler(private & filters.TEXT & ~filters.COMMAND, text),
+            MessageHandler(private & filters.LOCATION, location),
+            # A live location's later positions arrive as edits of its first message.
+            MessageHandler(
+                filters.ChatType.PRIVATE & filters.UpdateType.EDITED_MESSAGE & filters.LOCATION,
+                live_location,
+            ),
             # /help and any command the bot does not know.
             MessageHandler(private & filters.COMMAND, command(curator.on_help)),
+            CallbackQueryHandler(button(curator.on_feedback), pattern=f"^{FEEDBACK_PREFIX}"),
+            CallbackQueryHandler(button(curator.on_forget_answer), pattern="^forget:"),
         ]
     )
 
