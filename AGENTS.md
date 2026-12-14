@@ -147,7 +147,7 @@ docker compose up -d                                # full stack incl. api + bot
 - **Bedrock access is partly blocked.** Opus 5 and every Mantle call are refused for this account. Nothing we can configure, so don't spend time on it. Switching back is `CHAT_MODEL` plus the Terraform `chat_model_id`.
 - **Opus 4.6 allows 5 requests a minute** on this account, and one turn can make 5 calls. The model-calling commands pace to `REQUESTS_PER_MINUTE`. Raising it is an AWS support case, not Terraform.
 - **`anthropic[bedrock]` is pinned `<2`:** 2.x sends an API version Bedrock refuses for Opus 4.6 and Haiku 4.5.
-- **Database tests** create and drop throwaway databases on the `DATABASE_URL` server and skip if it's unreachable; CI sets `REQUIRE_DB=1` so they fail instead. Several modules' database tests have only run in CI, because the sandbox blocks the local Postgres socket. The API image has not been built and the API has not run live.
+- **Database tests** create and drop throwaway databases on the `DATABASE_URL` server and skip if it's unreachable; CI sets `REQUIRE_DB=1` so they fail instead. Several modules' database tests have only run in CI, because the sandbox blocks the local Postgres socket. The API image has been built and the API has run live in Compose, with the bot, since 2026-12-14 (P4 PR 41).
 - **Event history** accrues only where `sync-graf` runs against a database that is kept; the `GRAF` workflow's is thrown away. Until P6 schedules it, run it locally to keep snapshots.
 - **`pricing.yaml`** holds Anthropic list prices, checked against the AWS Price List API but not yet against a bill.
 

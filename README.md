@@ -59,4 +59,4 @@ The bot is another client of the same API: each message you send it is one `POST
 
    Compose starts `bot` once `api` is `healthy`. To run it from the host instead, against the API on `127.0.0.1:8000`: `uv run python -m art_curator.clients.telegram_bot`.
 
-`/start` says hello, `/new` starts a new conversation and `/profile` shows what the curator remembers about you. Each exchange costs what one through `cli chat --api` does, and shows up in `llm_calls` the same way.
+`/start` says hello, `/new` starts a new conversation, `/profile` shows what the curator remembers about you and `/forget` deletes it and every conversation, after asking. 👍/👎 under a reply rates it; pressing the other one changes the rating. Sharing a location (📎 → Location) lets the curator search near you until the conversation ends, without a model call. A live location keeps the point up to date as you move. Each exchange costs what one through `cli chat --api` does, and shows up in `llm_calls` the same way.
