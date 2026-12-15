@@ -70,6 +70,7 @@ from art_curator.db.models import (
 )
 from art_curator.ingest.extraction import SITE_TIMEZONE
 from art_curator.ingest.graf import CATEGORIES
+from art_curator.ingest.graf import SOURCE as GRAF_SOURCE
 
 VENUES = Venue.__table__
 SEEDS = VenueSeed.__table__
@@ -473,6 +474,7 @@ async def graf_events(
         )
         .join(OCCURRENCES, OCCURRENCES.c.event_id == SNAPSHOTS.c.id)
         .outerjoin(VENUES, VENUES.c.id == SNAPSHOTS.c.venue_id)
+        .where(SNAPSHOTS.c.source == GRAF_SOURCE)
         .order_by(OCCURRENCES.c.starts_at, SNAPSHOTS.c.id, OCCURRENCES.c.id)
         .limit(limit)
     )
@@ -641,8 +643,13 @@ def _graf_live() -> list[ColumnElement[bool]]:
     """The occurrences GRAF still serves. The sync that last saw the event also saw this
     occurrence: one GRAF regenerated is left behind with stale dates (`models.EventOccurrence`).
     And that sync is the latest: an event that left the live window before it ended was taken
-    down. Every row one sync touches has the same `last_seen_at`, so both are equalities."""
-    latest_sync = select(func.max(SNAPSHOTS.c.last_seen_at)).scalar_subquery()
+    down. Every row one sync touches has the same `last_seen_at`, so both are equalities. The
+    latest sync is GRAF's own: another source's sync says nothing about GRAF's window (ADR 0001)."""
+    latest_sync = (
+        select(func.max(SNAPSHOTS.c.last_seen_at))
+        .where(SNAPSHOTS.c.source == GRAF_SOURCE)
+        .scalar_subquery()
+    )
     return [
         OCCURRENCES.c.last_seen_at == SNAPSHOTS.c.last_seen_at,
         SNAPSHOTS.c.last_seen_at == latest_sync,
@@ -651,11 +658,12 @@ def _graf_live() -> list[ColumnElement[bool]]:
 
 def _has_extracted_twin() -> ColumnElement[bool]:
     """The GRAF overlap rule (PLAN.md § 8, P3): extraction found the same show at a venue of the
-    same organisation (the same venue, or one sharing its `source_profile_id`), under the same
-    title and with dates that overlap. Exact, in SQL. The same title is GRAF's own or its English
-    one, whole or up to its first ". ": GRAF writes "Title. Artist", and a venue page the title
-    alone (the 2026-11-23 eval listed àngels' "Viaje al centro de la tierra" twice, once as
-    "Viaje al centro de la tierra. Carlos Casas"). A translated title is not caught."""
+    same organisation (the same venue, or one of the same source sharing its `source_profile_id`:
+    profile ids are unique only within a source, ADR 0001), under the same title and with dates
+    that overlap. Exact, in SQL. The same title is GRAF's own or its English one, whole or up to
+    its first ". ": GRAF writes "Title. Artist", and a venue page the title alone (the 2026-11-23
+    eval listed àngels' "Viaje al centro de la tierra" twice, once as "Viaje al centro de la
+    tierra. Carlos Casas"). A translated title is not caught."""
     twins = union_all(_exhibition_candidates(), _event_candidates()).subquery("twins")
     twin_venue = VENUES.alias("twin_venue")
     graf_titles = [SNAPSHOTS.c.title, SNAPSHOTS.c.title_en]
@@ -668,7 +676,10 @@ def _has_extracted_twin() -> ColumnElement[bool]:
         .where(
             or_(
                 twin_venue.c.id == SNAPSHOTS.c.venue_id,
-                twin_venue.c.source_profile_id == VENUES.c.source_profile_id,
+                and_(
+                    twin_venue.c.source == VENUES.c.source,
+                    twin_venue.c.source_profile_id == VENUES.c.source_profile_id,
+                ),
             ),
             _match_key(twins.c.title).in_(same_titles),
             _overlap(twins.c.first_day, twins.c.last_day, _graf_first_day(), _graf_last_day()),
@@ -701,7 +712,7 @@ def _graf_candidates() -> Select:
                 VENUES, VENUES.c.id == SNAPSHOTS.c.venue_id
             )
         )
-        .where(*_graf_live(), ~_has_extracted_twin())
+        .where(SNAPSHOTS.c.source == GRAF_SOURCE, *_graf_live(), ~_has_extracted_twin())
     )
 
 
@@ -1127,7 +1138,7 @@ def _graf_details(ids: list[int]) -> Select:
                 VENUES, VENUES.c.id == SNAPSHOTS.c.venue_id
             )
         )
-        .where(OCCURRENCES.c.id.in_(ids))
+        .where(SNAPSHOTS.c.source == GRAF_SOURCE, OCCURRENCES.c.id.in_(ids))
     )
 
 
@@ -1137,7 +1148,8 @@ _DETAILS = {"x": _exhibition_details, "a": _event_details, "g": _graf_details}
 async def get_events(session: AsyncSession, ids: Collection[str]) -> list[EventDetail]:
     """The items `ids` name (from `search_events`), in the order asked, at most MAX_HYDRATE.
     An id that names nothing is left out; one that is not an id at all raises ValueError.
-    Hydrating does not filter: a GRAF event `search_events` hides is still returned by id."""
+    Hydrating does not filter: a GRAF event `search_events` hides is still returned by id. A `g:`
+    id names a GRAF occurrence only, never another source's (ADR 0001)."""
     parsed = list(dict.fromkeys(map(parse_event_id, ids)))
     if len(parsed) > MAX_HYDRATE:
         raise ValueError(f"{len(parsed)} ids; at most {MAX_HYDRATE} at a time")
