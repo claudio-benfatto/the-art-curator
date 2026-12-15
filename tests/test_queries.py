@@ -346,13 +346,14 @@ def test_another_sources_rows_leave_grafs_alone(writable_corpus_db):
     """GRAF's rows are searched as if the other source were not there: its later sync does not
     take GRAF's events out of the window, and its Arxiu, under the same profile id in another
     source, is not g:7's twin. Its own event is not read as GRAF's: no source has candidates for
-    it yet, so it is in no list."""
+    it yet, so it is in no list, and its occurrence's id hydrates nothing."""
     run_sql(writable_corpus_db, *ANOTHER_SOURCE)
 
     result = _search(writable_corpus_db, **WEEKEND)
 
     assert _ids(result) == ["a:2", "g:4", "x:4", "x:10", "g:7", "x:1", "x:3"]
     assert "Altra Font" not in [row.title for row in _query(writable_corpus_db, q.graf_events)]
+    assert _query(writable_corpus_db, q.get_events, ids=["g:10"]) == []
 
 
 def test_a_radius_keeps_what_is_near_and_nothing_without_a_place(corpus_db):

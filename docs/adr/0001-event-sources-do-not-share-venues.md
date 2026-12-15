@@ -30,15 +30,16 @@ likely to break with each one. That is why it is checked on every sync, not trus
 - **Every query is scoped by `source`, not only venue comparisons.** The schema is ready: every
   fact table carries `source`, and external ids are unique only within it. So is the sync:
   `ingest/sync.py` filters every venue read and write on `SOURCE`. Until 2026-12-15 the query
-  layer was not: three places in `queries/events.py` assumed one source, and now filter on
-  `ingest.graf.SOURCE` (`test_another_sources_rows_leave_grafs_alone` covers all three):
+  layer was not: five functions in `queries/events.py` assumed one source, and now filter on
+  `ingest.graf.SOURCE` (`test_another_sources_rows_leave_grafs_alone` covers each):
   - `_graf_live` took the latest sync as `max(last_seen_at)` over every snapshot. A sync of a
     second source would hide every GRAF event from search, and the next GRAF sync would hide
     the other source's. The latest sync is now GRAF's own.
-  - `_graf_candidates` and `graf_events` read every snapshot, whatever its source: another
-    source's events would be listed as `g:` GRAF rows, with their category ids read through
-    GRAF's `CATEGORIES`. Both now read GRAF's rows only, so a second source's events are in
-    no list until it has candidates of its own.
+  - `_graf_candidates`, `graf_events` and `_graf_details` (`get_events` for a `g:` id) read
+    every snapshot, whatever its source: another source's events would be listed or hydrated
+    as `g:` GRAF rows, with their category ids read through GRAF's `CATEGORIES`. All three now
+    read GRAF's rows only, so a second source's events are in no list, and no id names them,
+    until it has candidates and details of its own.
   - `_has_extracted_twin` treated venues sharing a `source_profile_id` as one organisation, but
     those ids are unique only within a source. It now also needs the same `source`.
 

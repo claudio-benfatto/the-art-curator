@@ -1138,7 +1138,7 @@ def _graf_details(ids: list[int]) -> Select:
                 VENUES, VENUES.c.id == SNAPSHOTS.c.venue_id
             )
         )
-        .where(OCCURRENCES.c.id.in_(ids))
+        .where(SNAPSHOTS.c.source == GRAF_SOURCE, OCCURRENCES.c.id.in_(ids))
     )
 
 
@@ -1148,7 +1148,8 @@ _DETAILS = {"x": _exhibition_details, "a": _event_details, "g": _graf_details}
 async def get_events(session: AsyncSession, ids: Collection[str]) -> list[EventDetail]:
     """The items `ids` name (from `search_events`), in the order asked, at most MAX_HYDRATE.
     An id that names nothing is left out; one that is not an id at all raises ValueError.
-    Hydrating does not filter: a GRAF event `search_events` hides is still returned by id."""
+    Hydrating does not filter: a GRAF event `search_events` hides is still returned by id. A `g:`
+    id names a GRAF occurrence only, never another source's (ADR 0001)."""
     parsed = list(dict.fromkeys(map(parse_event_id, ids)))
     if len(parsed) > MAX_HYDRATE:
         raise ValueError(f"{len(parsed)} ids; at most {MAX_HYDRATE} at a time")
