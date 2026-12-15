@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from art_curator.db.models import EventOccurrence, EventSnapshot, Venue
 from art_curator.ingest.graf import (
+    SOURCE,
     Capture,
     Event,
     Profile,
@@ -46,8 +47,6 @@ from art_curator.ingest.graf import (
     parse_terms,
 )
 from art_curator.ingest.matching import MatchResult, classify_url, match_pilots, match_profiles
-
-SOURCE = "graf"
 
 VENUES = Venue.__table__
 EVENTS = EventSnapshot.__table__

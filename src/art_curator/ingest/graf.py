@@ -49,6 +49,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from art_curator.ingest.http import FetchError, PoliteClient
 
+# GRAF's rows' `source`. Its ids, category ids and syncs mean nothing to another source's rows, so
+# every read of GRAF's rows filters on it (docs/adr/0001-event-sources-do-not-share-venues.md).
+SOURCE = "graf"
+
 # Third-party prose, dropped before validation. Wider than `desc_*` on purpose: `description` is
 # on both users and venue terms, and events carry `content` and `excerpt`. `guid` and the yoast
 # keys are not prose but are pure noise that would otherwise end up in a recorded fixture.
