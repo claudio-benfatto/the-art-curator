@@ -62,14 +62,18 @@ transport. The loop stays ours (§ 7), cost stays `pricing.yaml`'s, tracing stay
    | `bedrock-invoke:` | `AnthropicModel` over `AsyncAnthropicBedrock` | `create_message` with a `global.` ID |
    | `bedrock-mantle:` | `AnthropicModel` over `AsyncAnthropicBedrockMantle` | `create_message` with an `anthropic.` ID |
    | `bedrock-converse:` | `BedrockConverseModel` over the `RUNTIME_CONFIG` boto3 client | `converse_message` |
-   | `bedrock-embed:` | `Embedder` over the same boto3 client | `embed` |
+   | `bedrock-embed:` | `Embedder` over the same boto3 client | `embed` (recorded as `bedrock-invoke` today) |
 
    A new provider (Anthropic API, Claude Platform on AWS, another vendor) is a new row and a
-   factory branch in `llm/client.py`, and nothing else. The prefixes are today's
-   `llm_calls.provider` values, so that column keeps its meaning. The bare ID is what
-   `pricing.yaml`, Terraform IAM, `llm_calls.model` and the extraction markers key on: **the
-   prefix is never stored**, or every page would look extracted by another model and be paid for
-   again.
+   factory branch in `llm/client.py`, and nothing else. The prefix is what `llm_calls.provider`
+   records. The first three are that column's values today. `bedrock-embed` is new: embeddings
+   go over InvokeModel and are recorded as `bedrock-invoke` today, beside chat. Embedding needs
+   its own prefix because it is built as an `Embedder`, not a `Model`. So embedding rows written
+   before step 4 carry `bedrock-invoke`, later ones `bedrock-embed`, and a query over embedding
+   cost selects on `purpose = 'embed'`, not on provider. The bare ID is what `pricing.yaml`,
+   Terraform IAM, `llm_calls.model` and the extraction markers key on: **the prefix never goes
+   into a model ID that is stored**, or every page would look extracted by another model and be
+   paid for again.
 
 3. **Recording stays in the client, from `ModelResponse`.** The pacer, the span, the row and the
    "unpriced model fails before spending" check are unchanged. What maps where:
@@ -174,9 +178,9 @@ Each step is one PR. Steps 2 to 5 run old and new methods side by side; step 6 d
 |---|---|---|
 | 0 | **Spike: wire capture.** Add the dependency; tests that drive Pydantic AI over the existing `tests/llm_stub.py` SDK/boto3 fakes and assert the request bodies. Answers: thinking signature replay, `tool_choice='none'`, schema rewriting/`strict`, unified `thinking` on Opus 4.6 (adaptive, `output_config.effort`, no `budget_tokens`), `instructions` → `system` with its breakpoint, Converse `provider_response_id`, the AWS request id, `Embedder` usage and `bedrock_client` injection | each answer recorded in this ADR; a blocker turns it to `rejected` |
 | 1 | **Spec and boundaries.** `ModelSpec` in `config.py`, prefixed defaults, `test_config.py` strips the prefix before comparing with `variables.tf`; `test_boundaries.py` bans the framework imports and allows the facade only in `llm/client.py` | CI green; `cli config` prints the specs |
-| 2 | **Client on Pydantic AI.** `request`, `stream` and `embed` built on the facade, with the recording table of decision 3; `instrument=False`; `smoke --via` takes `request`, `stream`, `embed` | `test_llm_client.py` covers each transport's row, error row and broken-stream row; Smoke green on all four prefixes (paid, minutes) |
+| 2 | **Client on Pydantic AI.** `request` and `stream` built on the facade, with the recording table of decision 3; `instrument=False`; `smoke --via` takes `request`, `stream`, `embed` | `test_llm_client.py` covers each transport's row, error row and broken-stream row; Smoke green on the three chat-model prefixes (paid, minutes) |
 | 3 | **Forced-tool callers.** `llm/tools.py`, `discover`, `extract`, `judge`, `curation_judge` on `request`; caller tests use `FunctionModel` behind a real `LlmClient`, so rows are still written | the extraction body for a fixture page matches step 0's capture, or `EXTRACT_VERSION` is bumped; `eval-extraction` on the gold set within noise of P2's numbers |
-| 4 | **Embeddings.** `embed` on `Embedder`, `ingest/embedding`, `agent/tools.query_embedder`, `eval/retrieval_runner` | a Titan and a Cohere vector for the same text match the old path's (cosine > 0.999) |
+| 4 | **Embeddings.** `embed` on `Embedder`, recorded as `bedrock-embed`; `ingest/embedding`, `agent/tools.query_embedder`, `eval/retrieval_runner`; `test_smoke.py` expects `bedrock-embed cohere.embed-v4:0` | a Titan and a Cohere vector for the same text match the old path's (cosine > 0.999); Smoke green on `bedrock-embed:` |
 | 5 | **Chat.** `agent/loop.py` on `stream`/`request` with `ModelMessage` history; `ToolResult.part`; `messages.format` and the migration that ends open conversations; `eval/curation.tool_uses`; `curation_runner` catches `ModelAPIError` | `test_agent.py`, `test_api.py` green; a live conversation past 4096 tokens reads the cache from turn two; `eval-curation` judged as sensible as the P3 sign-off |
 | 6 | **Cleanup and docs.** Old methods, `cached_tail`, `static_prefix`, the Converse dict helpers and the direct `anthropic`/`boto3` imports outside the client factory go; AGENTS.md §§ 2, 4, 5, 6, `.claude/rules/{bedrock,cache,claude-api}.md`, `claude-review.yml`; status → accepted | `grep -rn "from anthropic\|converse_message\|create_message" src tests` finds only the factory |
 
