@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from pydantic import Field, PlainSerializer, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from art_curator.llm.spec import CHAT_PROVIDERS, ModelSpec, ModelSpecError, Provider
+from art_curator.llm.spec import ModelSpec, ModelSpecError, Provider, chat_model_problem
 
 # Opus 4.6 takes low/medium/high/max: no xhigh (CLAUDE.md § 5).
 Effort = Literal["low", "medium", "high", "max"]
@@ -115,11 +115,8 @@ class Settings(BaseSettings):
     @field_validator("chat_model")
     @classmethod
     def _chat_is_claude_over_messages(cls, v: ModelSpec) -> ModelSpec:
-        if v.provider not in CHAT_PROVIDERS:
-            raise ValueError(
-                f"{v}: chat runs over the Messages API, so its provider is one of "
-                f"{', '.join(CHAT_PROVIDERS)} (CLAUDE.md § 4)"
-            )
+        if problem := chat_model_problem(v):
+            raise ValueError(problem)
         return v
 
     @field_validator("embed_model")

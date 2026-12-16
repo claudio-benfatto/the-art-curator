@@ -126,16 +126,19 @@ def test_smoke_fails_an_embedding_of_the_wrong_length(stub):
         ("converse", "bedrock-invoke:global.anthropic.claude-opus-4-6-v1"),
         ("messages", "bedrock-converse:global.anthropic.claude-haiku-4-5-20251001-v1:0"),
         ("embed", "bedrock-converse:cohere.embed-v4:0"),
+        # The Messages methods pick InvokeModel or Mantle from the ID, whatever the provider says.
+        ("messages", "bedrock-mantle:global.anthropic.claude-opus-4-6-v1"),
+        ("stream", "bedrock-invoke:anthropic.claude-opus-5"),
     ],
 )
 def test_smoke_refuses_a_model_its_method_cannot_reach(monkeypatch, via, model):
-    """Until the client routes on the spec, `--via` picks the transport: a spec naming another
-    is refused before any call, rather than sent some other way. No database needed."""
+    """Until the client routes on the spec, `--via` and the ID pick the transport: a spec naming
+    another is refused before any call, rather than sent some other way. No database needed."""
     monkeypatch.setattr(cli, "get_llm_client", lambda: pytest.fail("no call expected"))
     result = CliRunner().invoke(cli.app, ["smoke", "--via", via, "--model", model])
 
     assert result.exit_code == 1
-    assert f"not {model}" in result.output
+    assert f"FAIL: {model}" in result.output or f"not {model}" in result.output
 
 
 def test_smoke_refuses_a_bare_model_id():

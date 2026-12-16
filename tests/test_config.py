@@ -147,6 +147,10 @@ def test_a_bare_model_id_is_refused_with_the_line_to_write(monkeypatch):
     ("var", "value"),
     [
         ("CHAT_MODEL", "bedrock-converse:global.anthropic.claude-opus-4-6-v1"),  # § 4
+        # Until step 2 the client sends a profile ID over InvokeModel and any other to Mantle:
+        # a provider that says otherwise would be ignored.
+        ("CHAT_MODEL", "bedrock-mantle:global.anthropic.claude-opus-4-6-v1"),
+        ("CHAT_MODEL", "bedrock-invoke:anthropic.claude-opus-5"),
         ("CHAT_MODEL", "bedrock-embed:cohere.embed-v4:0"),
         ("EMBED_MODEL", "bedrock-invoke:cohere.embed-v4:0"),
         ("EXTRACT_MODEL", "bedrock-embed:cohere.embed-v4:0"),

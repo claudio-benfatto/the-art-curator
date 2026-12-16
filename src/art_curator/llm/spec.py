@@ -20,6 +20,14 @@ PROVIDERS: tuple[Provider, ...] = get_args(Provider)
 # Chat is Claude-only, over the Messages API (CLAUDE.md § 4).
 CHAT_PROVIDERS: tuple[Provider, ...] = ("bedrock-invoke", "bedrock-mantle")
 
+# Cross-region inference profile prefixes. A model ID carrying one is served by the runtime
+# endpoint (InvokeModel); a bare `anthropic.` ID is a Mantle ID.
+PROFILE_PREFIXES = ("global.", "us.", "eu.", "jp.", "apac.", "au.")
+
+
+def is_profile_model(model_id: str) -> bool:
+    return model_id.startswith(PROFILE_PREFIXES)
+
 
 class ModelSpecError(ValueError):
     """A model name that is not `provider:model_id` with a known provider."""
@@ -49,3 +57,30 @@ class ModelSpec:
 
     def __str__(self) -> str:
         return f"{self.provider}:{self.model_id}"
+
+
+def chat_model_problem(spec: ModelSpec) -> str | None:
+    """Why `spec` cannot be a chat model, or None when it can.
+
+    Chat is Claude over the Messages API (CLAUDE.md § 4). And until the client routes on the
+    provider (ADR 0002, step 2), it picks the Messages transport from the ID: a profile ID goes
+    over InvokeModel, any other over Mantle. A provider that disagrees would be ignored, and the
+    call recorded under the other one, so it is refused.
+    """
+    if spec.provider not in CHAT_PROVIDERS:
+        return (
+            f"{spec}: chat runs over the Messages API, so its provider is one of "
+            f"{', '.join(CHAT_PROVIDERS)} (CLAUDE.md § 4)"
+        )
+    profile = is_profile_model(spec.model_id)
+    if spec.provider == "bedrock-invoke" and not profile:
+        return (
+            f"{spec}: bedrock-invoke takes an inference-profile ID "
+            f"({', '.join(PROFILE_PREFIXES)}); any other ID is sent to Mantle"
+        )
+    if spec.provider == "bedrock-mantle" and profile:
+        return (
+            f"{spec}: an inference-profile ID is sent over InvokeModel, so write "
+            f"bedrock-invoke:{spec.model_id}"
+        )
+    return None

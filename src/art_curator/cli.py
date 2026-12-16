@@ -42,7 +42,13 @@ from art_curator.ingest.sync import (
 )
 from art_curator.llm.client import EMBED_DIMENSIONS, RequestPacer, db_history, get_llm_client
 from art_curator.llm.pricing import UnknownModelError, Usage, cost_usd, price_for
-from art_curator.llm.spec import CHAT_PROVIDERS, ModelSpec, ModelSpecError, Provider
+from art_curator.llm.spec import (
+    CHAT_PROVIDERS,
+    ModelSpec,
+    ModelSpecError,
+    Provider,
+    chat_model_problem,
+)
 from art_curator.obs import telemetry
 
 app = typer.Typer(no_args_is_help=True)
@@ -61,7 +67,8 @@ class SmokeVia(StrEnum):
 
 # The providers each client method can reach. Until the client routes on the spec (ADR 0002,
 # step 2), the method still chooses the transport, so a spec that names another is refused
-# rather than silently sent some other way.
+# rather than silently sent some other way. The Messages methods are also checked by
+# `chat_model_problem`: they pick InvokeModel or Mantle from the ID.
 SMOKE_PROVIDERS: dict[SmokeVia, tuple[Provider, ...]] = {
     SmokeVia.converse: ("bedrock-converse",),
     SmokeVia.messages: CHAT_PROVIDERS,
@@ -113,6 +120,9 @@ def smoke(
         typer.echo(
             f"FAIL: --via {via} reaches {' or '.join(SMOKE_PROVIDERS[via])} models, not {model}."
         )
+        raise typer.Exit(1)
+    if via in (SmokeVia.messages, SmokeVia.stream) and (problem := chat_model_problem(model)):
+        typer.echo(f"FAIL: {problem}.")
         raise typer.Exit(1)
     result = asyncio.run(_smoke(model.model_id, via=via))
     row, error = result.row, result.error
@@ -1061,11 +1071,8 @@ def eval_curation(
         typer.echo(f"FAIL: {exc}")
         raise typer.Exit(1) from exc
     chat = model or settings.chat_model
-    if chat.provider not in CHAT_PROVIDERS:
-        typer.echo(
-            f"FAIL: {chat}: chat runs over the Messages API, so its provider is one of "
-            f"{', '.join(CHAT_PROVIDERS)} (CLAUDE.md § 4)."
-        )
+    if problem := chat_model_problem(chat):
+        typer.echo(f"FAIL: {problem}.")
         raise typer.Exit(1)
     # The run is reported, and the stored vectors are matched, by the bare IDs.
     model_id = chat.model_id
