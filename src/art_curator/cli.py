@@ -9,10 +9,12 @@ from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 from pydantic import ValidationError
+from pydantic_ai.messages import ModelRequest, UserPromptPart
+from pydantic_ai.settings import ModelSettings
 from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,24 +59,26 @@ SMOKE_PROMPT = "Reply with the single word: ok"
 
 
 class SmokeVia(StrEnum):
-    """How `smoke` reaches the model: the client method each kind of call goes through."""
+    """How `smoke` reaches the model: the client method each kind of call goes through. The
+    spec's provider picks the transport."""
 
-    converse = "converse"  # Converse: extraction, discovery, judge
-    messages = "messages"  # Messages API: InvokeModel for a `global.` profile (chat), else Mantle
-    stream = "stream"  # Messages API streamed (/chat): InvokeModelWithResponseStream for a profile
+    request = "request"  # one call: chat on the Messages API, extraction and judge on Converse
+    stream = "stream"  # one streamed call (/chat): InvokeModelWithResponseStream for a profile
     embed = "embed"  # InvokeModel with an embedding model's own body
 
 
-# The providers each client method can reach. Until the client routes on the spec (ADR 0002,
-# step 2), the method still chooses the transport, so a spec that names another is refused
-# rather than silently sent some other way. The Messages methods are also checked by
-# `chat_model_problem`: they pick InvokeModel or Mantle from the ID.
+# The providers each client method can reach. Only the chat model is granted streaming, and
+# `embed` stays on its own method until ADR 0002 step 4.
 SMOKE_PROVIDERS: dict[SmokeVia, tuple[Provider, ...]] = {
-    SmokeVia.converse: ("bedrock-converse",),
-    SmokeVia.messages: CHAT_PROVIDERS,
+    SmokeVia.request: (*CHAT_PROVIDERS, "bedrock-converse"),
     SmokeVia.stream: CHAT_PROVIDERS,
     SmokeVia.embed: ("bedrock-embed",),
 }
+
+# A Messages-API model is asked the way chat asks it, with adaptive thinking and the cache
+# settings the client adds, so a green leg proves the endpoint takes chat's request shape. Haiku
+# 4.5 over Converse takes no adaptive thinking (CLAUDE.md § 5), so it is asked plainly.
+SMOKE_CHAT_SETTINGS: dict[str, Any] = {"thinking": "low"}
 
 
 def _model_option(text: str) -> ModelSpec:
@@ -108,7 +112,7 @@ def smoke(
     ] = None,
     via: Annotated[
         SmokeVia, typer.Option(help="The client method to call the model through.")
-    ] = SmokeVia.converse,
+    ] = SmokeVia.request,
 ) -> None:
     """Make one real, recorded model call and check its llm_calls row. Costs a fraction of a cent.
 
@@ -121,10 +125,7 @@ def smoke(
             f"FAIL: --via {via} reaches {' or '.join(SMOKE_PROVIDERS[via])} models, not {model}."
         )
         raise typer.Exit(1)
-    if via in (SmokeVia.messages, SmokeVia.stream) and (problem := chat_model_problem(model)):
-        typer.echo(f"FAIL: {problem}.")
-        raise typer.Exit(1)
-    result = asyncio.run(_smoke(model.model_id, via=via))
+    result = asyncio.run(_smoke(model, via=via))
     row, error = result.row, result.error
 
     if row is None:
@@ -183,40 +184,40 @@ class SmokeResult:
     dimensions: int | None = None  # an embedding's length; None for the other calls
 
 
-async def _smoke(model: str, *, via: SmokeVia) -> SmokeResult:
+async def _smoke(model: ModelSpec, *, via: SmokeVia) -> SmokeResult:
     client = get_llm_client()
     error: str | None = None
     dimensions: int | None = None
+    messages = [ModelRequest(parts=[UserPromptPart(SMOKE_PROMPT)])]
+    settings: dict[str, Any] = {"max_tokens": 16}
+    if model.provider in CHAT_PROVIDERS:
+        settings |= SMOKE_CHAT_SETTINGS
     try:
         with client.tracer.start_as_current_span("smoke") as span:
             trace_id, _ = telemetry.span_ids(span)
             try:
                 match via:
-                    case SmokeVia.converse:
-                        await client.converse_message(
+                    case SmokeVia.request:
+                        await client.request(
                             purpose="smoke",
                             model=model,
-                            messages=[{"role": "user", "content": [{"text": SMOKE_PROMPT}]}],
-                            inferenceConfig={"maxTokens": 16},
-                        )
-                    case SmokeVia.messages:
-                        await client.create_message(
-                            purpose="smoke",
-                            model=model,
-                            max_tokens=16,
-                            messages=[{"role": "user", "content": SMOKE_PROMPT}],
+                            messages=messages,
+                            settings=ModelSettings(**settings),
                         )
                     case SmokeVia.stream:
-                        async with client.stream_message(
+                        async with client.stream(
                             purpose="smoke",
                             model=model,
-                            max_tokens=16,
-                            messages=[{"role": "user", "content": SMOKE_PROMPT}],
-                        ) as stream:
-                            await stream.until_done()
+                            messages=messages,
+                            settings=ModelSettings(**settings),
+                        ):
+                            pass  # the client reads the stream to its end for the row
                     case SmokeVia.embed:
                         vector = await client.embed(
-                            purpose="smoke", model=model, text=SMOKE_PROMPT, input_type="query"
+                            purpose="smoke",
+                            model=model.model_id,
+                            text=SMOKE_PROMPT,
+                            input_type="query",
                         )
                         dimensions = len(vector)
             except Exception as exc:  # the client has already recorded it

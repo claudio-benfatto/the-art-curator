@@ -36,7 +36,7 @@ EMBED_MODEL=
 JUDGE_MODEL=
 ```
 
-Until the client routes on the provider (ADR 0002 step 2), the Messages methods still pick the transport from the ID: an inference-profile ID (`global.` …) goes to the runtime endpoint, a bare `anthropic.` ID to Mantle. Config refuses a chat spec whose provider disagrees. `pricing.yaml` and the Terraform IAM are keyed on the exact ID the client sends, and `tests/test_config.py` checks the defaults against `infra/terraform/variables.tf` — a mismatch surfaces only as an IAM denial at runtime.
+`request` and `stream` route on the spec's provider (ADR 0002 step 2). The older Messages methods, which chat still calls until step 5, pick the transport from the ID: an inference-profile ID (`global.` …) goes to the runtime endpoint, a bare `anthropic.` ID to Mantle. Config refuses a chat spec whose provider disagrees. `pricing.yaml` and the Terraform IAM are keyed on the exact ID the client sends, and `tests/test_config.py` checks the defaults against `infra/terraform/variables.tf` — a mismatch surfaces only as an IAM denial at runtime.
 
 Global endpoint by default. Regional (EU) endpoints cost **+10%** — only switch for a data-residency reason.
 

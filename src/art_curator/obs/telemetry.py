@@ -11,6 +11,7 @@ those are masked.
 """
 
 import base64
+import dataclasses
 import json
 from collections.abc import Mapping
 from decimal import Decimal
@@ -23,6 +24,7 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import Span
+from pydantic_core import to_jsonable_python
 
 from art_curator.config import Settings, get_settings
 
@@ -32,6 +34,15 @@ SERVICE_NAME = "art-curator"
 # Allowlist, not denylist: a new purpose stays masked until someone decides otherwise.
 BODY_PURPOSES = frozenset({"chat", "smoke"})
 BODY_KEYS = ("langfuse.observation.input", "langfuse.observation.output")
+
+# OpenTelemetry's `gen_ai.system` for each provider a model spec names (`llm/spec.py`). A provider
+# missing here is reported under its own name.
+GEN_AI_SYSTEMS = {
+    "bedrock-invoke": "aws.bedrock",
+    "bedrock-mantle": "aws.bedrock",
+    "bedrock-converse": "aws.bedrock",
+    "bedrock-embed": "aws.bedrock",
+}
 
 
 def langfuse_exporter(settings: Settings) -> OTLPSpanExporter:
@@ -72,7 +83,7 @@ def request_attributes(*, provider: str, model: str, purpose: str) -> dict[str, 
     return {
         "art_curator.purpose": purpose,
         "art_curator.provider": provider,
-        "gen_ai.system": "aws.bedrock",
+        "gen_ai.system": GEN_AI_SYSTEMS.get(provider, provider),
         "gen_ai.request.model": model,
         "langfuse.observation.type": "generation",
         "langfuse.observation.model.name": model,
@@ -119,6 +130,9 @@ def _to_json(value: Any) -> str:
 
 
 def _json_default(value: Any) -> Any:
+    # Pydantic AI's messages and parts are dataclasses (`request` and `stream` bodies).
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return to_jsonable_python(value)
     # SDK content blocks (pydantic) appear in histories that echo `response.content` back.
     if hasattr(value, "model_dump"):
         return value.model_dump(mode="json")

@@ -8,6 +8,20 @@ from typing import Any
 import pytest
 from anthropic import APIStatusError, BadRequestError, PermissionDeniedError
 from anthropic.types import Message
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    PartDeltaEvent,
+    PartStartEvent,
+    TextPart,
+    UserPromptPart,
+)
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.usage import RequestUsage
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from art_curator.db.models import LLM_PURPOSES
@@ -27,6 +41,7 @@ from art_curator.llm.client import (
     static_prefix,
 )
 from art_curator.llm.pricing import UnknownModelError
+from art_curator.llm.spec import ModelSpec
 from tests.db import run_sql
 from tests.llm_stub import StubLlm
 
@@ -661,3 +676,373 @@ def test_a_paced_client_waits_before_the_call_and_records_every_call():
     assert time.slept == [RequestPacer.WINDOW_SECONDS]
     # The wait is before the clock starts: no row carries a minute of latency.
     assert all(row.latency_ms < 1000 * RequestPacer.WINDOW_SECONDS for row in stub.calls)
+
+
+# --- request and stream, on Pydantic AI's model layer (ADR 0002, step 2) -------------------------
+
+INVOKE = ModelSpec("bedrock-invoke", CHAT)
+MANTLE = ModelSpec("bedrock-mantle", OPUS)
+CONVERSE = ModelSpec("bedrock-converse", "global.anthropic.claude-haiku-4-5-20251001-v1:0")
+HISTORY = [ModelRequest(parts=[UserPromptPart("hi")])]
+LIMIT: ModelSettings = {"max_tokens": 64}
+
+
+def request(stub: StubLlm, model: ModelSpec = INVOKE, **kwargs: Any) -> ModelResponse:
+    kwargs = {"purpose": "chat", "messages": HISTORY, "settings": LIMIT, **kwargs}
+    return asyncio.run(stub.client.request(model=model, **kwargs))
+
+
+def stream_request(stub: StubLlm, model: ModelSpec = INVOKE) -> tuple[list[Any], ModelResponse]:
+    """Read one `stream` to the end: its events and its response."""
+
+    async def main() -> tuple[list[Any], ModelResponse]:
+        async with stub.client.stream(
+            purpose="chat", model=model, messages=HISTORY, settings=LIMIT
+        ) as s:
+            events = [event async for event in s]
+            return events, s.get()
+
+    return asyncio.run(main())
+
+
+def converse_reply(stub: StubLlm, **usage: int) -> None:
+    stub.converse_stub.add_response(
+        "converse",
+        {
+            "output": {"message": {"role": "assistant", "content": [{"text": "ok"}]}},
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0, **usage},
+            "metrics": {"latencyMs": 10},
+            "ResponseMetadata": {"RequestId": "aws-req-converse"},
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "request_id"),
+    [
+        # InvokeModel's id is AWS's header, which the SDK does not read: the client's hook does.
+        (INVOKE, "req_messages"),
+        (MANTLE, "req_messages"),
+        (CONVERSE, "aws-req-converse"),
+    ],
+    ids=["invoke", "mantle", "converse"],
+)
+def test_a_request_is_one_row_under_its_spec(model, request_id):
+    stub = StubLlm()
+    if model is CONVERSE:
+        converse_reply(stub, inputTokens=3300, outputTokens=600, totalTokens=3900)
+    else:
+        stub.reply("ok", model=model.model_id, request_id=request_id, output_tokens=5)
+    response = request(stub, model, purpose="judge" if model is CONVERSE else "chat")
+
+    assert response.parts == [TextPart("ok")]
+    [row] = stub.calls
+    # The prefix is the provider; the ID pricing.yaml and IAM key on is stored bare.
+    assert (row.provider, row.model) == (model.provider, model.model_id)
+    assert (row.request_id, row.stop_reason, row.error_type) == (request_id, "end_turn", None)
+    if model is CONVERSE:
+        assert row.cost_usd == Decimal("0.006300")  # as converse_message records it
+
+
+def test_cache_tokens_are_not_counted_twice():
+    """Pydantic AI counts cache reads and writes inside its input tokens; the row does not."""
+    stub = StubLlm()
+    stub.reply(
+        model=CHAT,
+        input_tokens=300,
+        cache_read_input_tokens=600,
+        cache_creation_input_tokens=100,
+        output_tokens=10,
+    )
+    response = request(stub)
+
+    assert response.usage.input_tokens == 1000
+    [row] = stub.calls
+    assert (row.input_tokens, row.cache_read_input_tokens, row.cache_creation_input_tokens) == (
+        300,
+        600,
+        100,
+    )
+    # Opus 4.6: 300 × 5 + 600 × 0.5 + 100 × 6.25 + 10 × 25 = 2675 µ$
+    assert row.cost_usd == Decimal("0.002675")
+
+
+def test_converse_cache_tokens_are_not_counted_twice():
+    stub = StubLlm()
+    converse_reply(stub, inputTokens=30, cacheReadInputTokens=5, cacheWriteInputTokens=3)
+    request(stub, CONVERSE, purpose="extract")
+
+    [row] = stub.calls
+    assert (row.input_tokens, row.cache_read_input_tokens, row.cache_creation_input_tokens) == (
+        30,
+        5,
+        3,
+    )
+
+
+def test_one_hour_cache_writes_are_priced_as_one_hour():
+    stub = StubLlm()
+    stub.reply(
+        model=CHAT,
+        cache_creation_input_tokens=3000,
+        cache_creation={"ephemeral_5m_input_tokens": 2000, "ephemeral_1h_input_tokens": 1000},
+    )
+    request(stub)
+
+    [row] = stub.calls
+    assert row.cache_creation_input_tokens == 3000
+    assert row.cost_usd == Decimal("0.022500")  # as test_cache_writes_are_priced_by_ttl
+
+
+def test_a_refused_request_is_a_row_with_the_request_id_from_its_headers():
+    stub = StubLlm()
+    stub.fail(403, request_id="req_denied")
+    with pytest.raises(ModelHTTPError) as raised:
+        request(stub)
+
+    [row] = stub.calls
+    assert row.error_type == type(raised.value).__name__
+    assert (row.request_id, row.input_tokens, row.cost_usd) == ("req_denied", 0, Decimal(0))
+
+
+def test_a_refused_converse_request_is_a_row_with_the_aws_request_id():
+    stub = StubLlm()
+    stub.converse_stub.add_client_error(
+        "converse",
+        service_error_code="AccessDeniedException",
+        service_message="not available for this account",
+        http_status_code=403,
+        response_meta={"RequestId": "aws-denied"},
+    )
+    with pytest.raises(ModelHTTPError):
+        request(stub, CONVERSE, purpose="extract")
+
+    [row] = stub.calls
+    assert (row.request_id, row.cost_usd) == ("aws-denied", Decimal(0))
+
+
+def test_a_response_without_a_token_count_is_an_error_row():
+    """A call that cannot be priced is recorded as failed, never as free."""
+    stub = StubLlm()
+
+    def unmeasured(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[TextPart("x")], usage=RequestUsage(unmeasured_requests=1))
+
+    stub.client._models[INVOKE] = FunctionModel(unmeasured)
+    with pytest.raises(MissingUsageError):
+        request(stub)
+    [row] = stub.calls
+    assert (row.error_type, row.input_tokens) == ("MissingUsageError", 0)
+
+
+@pytest.mark.parametrize("model", [INVOKE, MANTLE], ids=["invoke", "mantle"])
+def test_a_stream_is_one_row_costed_as_the_same_request(model):
+    streamed = StubLlm()
+    streamed.stream_reply(REPLY, model=model.model_id, request_id="req_s", **USAGE)
+    events, response = stream_request(streamed, model)
+
+    unstreamed = StubLlm()
+    unstreamed.reply(REPLY, model=model.model_id, **USAGE)
+    request(unstreamed, model)
+
+    deltas = [e.delta.content_delta for e in events if isinstance(e, PartDeltaEvent)]
+    starts = [e.part.content for e in events if isinstance(e, PartStartEvent)]
+    assert len(deltas) > 1 and "".join(starts + deltas) == REPLY
+    assert response.parts == [TextPart(REPLY)]
+    [row], [same] = streamed.calls, unstreamed.calls
+    assert (row.provider, row.request_id, row.stop_reason) == (model.provider, "req_s", "end_turn")
+    tokens = (
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    )
+    assert [getattr(row, t) for t in tokens] == [getattr(same, t) for t in tokens]
+    assert row.cost_usd == same.cost_usd > 0
+    if model is INVOKE:
+        # The bodies are byte-identical (InvokeModel moves `stream` into the URL), so either path
+        # reads the cache the other wrote.
+        assert streamed.requests == unstreamed.requests
+
+
+def test_stream_broken_partway_is_a_row_with_the_tokens_it_reported():
+    stub = StubLlm()
+    stub.stream_reply(REPLY, model=CHAT, request_id="req_broken", break_after=4, **USAGE)
+    with pytest.raises(ModelAPIError):
+        stream_request(stub)
+
+    [row] = stub.calls
+    assert row.error_type is not None
+    # The start's input and cache tokens are billed; the output count never arrived.
+    assert (row.input_tokens, row.cache_read_input_tokens, row.output_tokens) == (120, 4000, 0)
+    assert row.request_id == "req_broken"
+    assert row.cost_usd > 0
+
+
+def test_stream_refused_before_it_starts_is_a_row():
+    stub = StubLlm()
+    stub.fail(403, request_id="req_denied")
+    with pytest.raises(ModelHTTPError):
+        stream_request(stub)
+
+    [row] = stub.calls
+    assert (row.request_id, row.cost_usd) == ("req_denied", Decimal(0))
+    assert row.error_type is not None
+
+
+def test_stream_the_caller_abandons_is_a_row():
+    # What a client disconnecting mid-reply does to /chat.
+    stub = StubLlm()
+    stub.stream_reply(REPLY, model=CHAT, **USAGE)
+
+    async def words() -> AsyncIterator[str]:
+        async with stub.client.stream(
+            purpose="chat", model=INVOKE, messages=HISTORY, settings=LIMIT
+        ) as s:
+            async for event in s:
+                if isinstance(event, PartDeltaEvent):
+                    yield event.delta.content_delta
+
+    async def main() -> str:
+        reader = words()
+        first = await anext(reader)
+        await reader.aclose()
+        return first
+
+    # "Three " came in the part's start event, before the first delta.
+    assert asyncio.run(main()) == "shows "
+    [row] = stub.calls
+    assert row.error_type == "GeneratorExit"
+    assert row.input_tokens == 120
+
+
+def test_stream_left_unread_is_read_to_the_end_for_its_row():
+    stub = StubLlm()
+    stub.stream_reply(REPLY, model=CHAT, **USAGE)
+
+    async def main() -> None:
+        async with stub.client.stream(
+            purpose="chat", model=INVOKE, messages=HISTORY, settings=LIMIT
+        ):
+            pass
+
+    asyncio.run(main())
+    [row] = stub.calls
+    assert (row.error_type, row.output_tokens, row.stop_reason) == (None, 45, "end_turn")
+
+
+@pytest.mark.parametrize(
+    ("model", "settings", "match"),
+    [
+        (ModelSpec("bedrock-invoke", "global.anthropic.claude-unpriced"), LIMIT, "unpriced"),
+        (CONVERSE, LIMIT, "Claude over the Messages API"),
+        (ModelSpec("bedrock-embed", "cohere.embed-v4:0"), LIMIT, "Claude over the Messages API"),
+        (INVOKE, {"max_tokens": 8, "anthropic_cache": True}, "anthropic_cache"),
+        (INVOKE, {"max_tokens": 8, "bedrock_cache_messages": True}, "bedrock_cache_messages"),
+        (INVOKE, {"max_tokens": 8, "cache": True}, "cache"),
+        (INVOKE, {}, "max_tokens"),
+    ],
+    ids=[
+        "unpriced",
+        "chat-on-converse",
+        "chat-on-embed",
+        "anthropic-key",
+        "bedrock-key",
+        "cache",
+        "no-limit",
+    ],
+)
+def test_a_call_the_client_refuses_spends_nothing(model, settings, match):
+    for call in (request, stream_request):
+        stub = StubLlm()
+        with pytest.raises((ValueError, UnknownModelError), match=match):
+            if call is request:
+                request(stub, model, settings=settings)
+            else:
+                asyncio.run(_open_stream(stub, model, settings))
+        assert stub.requests == [] and stub.converse_requests == [] and stub.calls == []
+
+
+async def _open_stream(stub: StubLlm, model: ModelSpec, settings: ModelSettings) -> None:
+    async with stub.client.stream(purpose="chat", model=model, messages=HISTORY, settings=settings):
+        pass
+
+
+def test_an_embedding_model_cannot_be_requested():
+    stub = StubLlm()
+    with pytest.raises(ValueError, match="not a model"):
+        request(stub, ModelSpec("bedrock-embed", "cohere.embed-v4:0"), purpose="smoke")
+    assert stub.calls == []
+
+
+def test_the_chat_request_carries_the_cache_layout_and_chats_settings():
+    """§ 5 and § 6 on the wire: adaptive thinking at the asked effort, a breakpoint on the system
+    prompt and on the last block of the last message only, none at the top level, and the
+    system prompt sent without entering the caller's history."""
+    history = [
+        ModelRequest(parts=[UserPromptPart("first")]),
+        ModelResponse(parts=[TextPart("reply")]),
+        ModelRequest(parts=[UserPromptPart("context"), UserPromptPart("second")]),
+    ]
+    tool = ToolDefinition(
+        name="search_events",
+        description="Search.",
+        parameters_json_schema={"type": "object", "properties": {"q": {"type": "string"}}},
+    )
+    stub = StubLlm()
+    stub.reply(model=CHAT)
+    request(
+        stub,
+        messages=history,
+        system="persona",
+        tools=[tool],
+        settings={"max_tokens": 64, "thinking": "medium", "tool_choice": "none"},
+    )
+
+    [body] = stub.requests
+    assert "cache_control" not in body
+    assert body["thinking"]["type"] == "adaptive" and "budget_tokens" not in body["thinking"]
+    assert body["output_config"] == {"effort": "medium"}
+    assert body["system"] == [
+        {"type": "text", "text": "persona", "cache_control": {"type": "ephemeral", "ttl": "5m"}}
+    ]
+    marked = [
+        (m, b)
+        for m, message in enumerate(body["messages"])
+        for b, block in enumerate(message["content"])
+        if "cache_control" in block
+    ]
+    last = len(body["messages"]) - 1
+    assert marked == [(last, len(body["messages"][last]["content"]) - 1)]
+    # The capped final call keeps its tools, so the prefix it shares with the turn is unchanged.
+    assert body["tool_choice"] == {"type": "none"}
+    assert [t["name"] for t in body["tools"]] == ["search_events"]
+    assert all(m.instructions is None for m in history if isinstance(m, ModelRequest))
+    assert stub.paths == [f"/model/{CHAT}/invoke"]  # Messages, not a beta path
+
+
+def test_a_converse_request_carries_no_cache_settings():
+    stub = StubLlm()
+    converse_reply(stub)
+    request(stub, CONVERSE, purpose="extract", system="rules", settings={"max_tokens": 8})
+
+    [sent] = stub.converse_requests
+    assert sent["system"] == [{"text": "rules"}]
+    assert sent["inferenceConfig"] == {"maxTokens": 8}
+    assert all("cachePoint" not in block for m in sent["messages"] for block in m["content"])
+
+
+def test_each_request_is_one_span_of_ours():
+    """Pydantic AI's instrumentation is off: its spans would carry venue text (§ 1)."""
+    stub = StubLlm()
+    stub.reply(model=CHAT)
+    stub.stream_reply(model=CHAT)
+    request(stub, purpose="smoke")
+    stream_request(stub)
+
+    assert [s.name for s in stub.spans] == ["llm.smoke", "llm.chat"]
+    assert {s.attributes["gen_ai.system"] for s in stub.spans} == {"aws.bedrock"}
+    assert {s.attributes["art_curator.provider"] for s in stub.spans} == {"bedrock-invoke"}
+    # Chat and Smoke carry their bodies; Pydantic AI's parts serialise.
+    assert '"hi"' in stub.spans[0].attributes["langfuse.observation.input"]

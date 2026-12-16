@@ -1,6 +1,15 @@
 """The only place a model is called (CLAUDE.md § 2). Every call — success or failure — writes one
 `llm_calls` row with tokens, cost and latency before control returns to the caller.
 
+`request` and `stream` are the provider-neutral surface (ADR 0002): callers pass Pydantic AI
+messages, tool definitions and unified settings, and name the model as a `ModelSpec`, whose
+provider picks the transport. Pydantic AI's model layer builds each provider's request over the
+SDK clients this module holds; nothing else in the code base touches it. Its instrumentation is
+off (ADR 0002, decision 4): the `llm.{purpose}` span here is the only one.
+
+The methods below them (`create_message`, `stream_message`, `converse_message`) are the older
+surface, which callers leave one by one (ADR 0002, steps 3 to 5) before it goes in step 6.
+
 Three transports, all Bedrock. `create_message` picks between the first two by model ID, so
 callers name a model and nothing else changes:
 - **Mantle** (`anthropic.claude-*`) — the Messages-API endpoint. Blocked for this account today
@@ -22,11 +31,13 @@ processes made in the last minute, as their `llm_calls` rows show.
 """
 
 import asyncio
+import dataclasses
 import json
 import time
 from collections import defaultdict, deque
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import lru_cache
@@ -34,11 +45,22 @@ from typing import Any, Literal, get_args
 
 import boto3
 import httpx2
-from anthropic import AsyncAnthropicBedrock, AsyncAnthropicBedrockMantle
+from anthropic import AsyncAnthropicBedrock, AsyncAnthropicBedrockMantle, DefaultAsyncHttpxClient
 from anthropic.lib.streaming import AsyncMessageStream
 from anthropic.types import Message, TextBlockParam
 from botocore.config import Config as BotoConfig
 from opentelemetry import trace
+from pydantic_ai.direct import model_request, model_request_stream
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse
+from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
+from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.models.bedrock import BedrockConverseModel
+from pydantic_ai.providers.anthropic import AnthropicProvider
+from pydantic_ai.providers.bedrock import BedrockProvider
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.usage import RequestUsage
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -46,7 +68,7 @@ from art_curator.config import get_settings
 from art_curator.db.models import EMBED_DIMENSIONS, LlmCall
 from art_curator.db.session import get_sessionmaker
 from art_curator.llm.pricing import Usage, cost_usd, price_for
-from art_curator.llm.spec import is_profile_model
+from art_curator.llm.spec import CHAT_PROVIDERS, ModelSpec, is_profile_model
 from art_curator.obs import telemetry
 
 Purpose = Literal["chat", "discover", "extract", "embed", "judge", "smoke"]
@@ -78,6 +100,21 @@ EmbedInput = Literal["document", "query"]
 # Bedrock counts InvokeModel's input tokens in a response header. botocore does not model it, so
 # it stays in ResponseMetadata, lower-cased like every header there.
 INPUT_TOKENS_HEADER = "x-amzn-bedrock-input-token-count"
+
+
+# The settings a caller may not pass to `request` or `stream`. Provider keys would tie the caller
+# to one provider (ADR 0002, decision 5), and the cache layout is this module's to set (§ 6).
+PROVIDER_SETTING_PREFIXES = ("anthropic_", "bedrock_")
+CLIENT_OWNED_SETTINGS = frozenset({"cache"})
+
+# Added to every request to a model reached through the Messages API, the chat path (§ 6): a
+# breakpoint on the last block of the last message, moved every turn, and one on the system
+# prompt. Never `anthropic_cache`, the top-level breakpoint InvokeModel refuses. They are added
+# whatever the purpose, so Smoke sends what chat sends.
+MESSAGES_CACHE_SETTINGS: dict[str, Any] = {
+    "anthropic_cache_messages": True,
+    "anthropic_cache_instructions": True,
+}
 
 
 class MissingUsageError(RuntimeError):
@@ -121,6 +158,38 @@ def cached_tail(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         blocks[-1]["cache_control"] = dict(EPHEMERAL)
         last["content"] = blocks
     return out
+
+
+@dataclass
+class _ResponseIds:
+    """The request id of the response the current call received, kept by `_keep_request_id`."""
+
+    request_id: str | None = None
+
+
+# Set afresh by each `request` and `stream` call, in its own task's context. It is not reset
+# afterwards: a stream's block may be closed from another context, where a reset would fail, and
+# the next call sets its own anyway.
+_RESPONSE_IDS: ContextVar[_ResponseIds | None] = ContextVar("_RESPONSE_IDS", default=None)
+
+
+async def _keep_request_id(response: httpx2.Response) -> None:
+    if (ids := _RESPONSE_IDS.get()) is not None:
+        ids.request_id = _request_id(response.headers)
+
+
+def http_client(**kwargs: Any) -> httpx2.AsyncClient:
+    """The HTTP client for the Messages SDK clients: the SDK's default, with a hook that keeps
+    each response's request id for the call that received it. Pydantic AI hands back only the
+    message id (`msg_bdrk_…`), and the id AWS support asks for is InvokeModel's
+    `x-amzn-requestid` header (ADR 0002, decision 3). `kwargs` go to the SDK's default client."""
+    return DefaultAsyncHttpxClient(event_hooks={"response": [_keep_request_id]}, **kwargs)
+
+
+def _capture_request_id() -> _ResponseIds:
+    ids = _ResponseIds()
+    _RESPONSE_IDS.set(ids)
+    return ids
 
 
 def db_recorder(sessionmaker: async_sessionmaker[AsyncSession]) -> Recorder:
@@ -226,6 +295,18 @@ class _Outcome:
     output: Any  # completion body, for the span (masked per purpose)
 
 
+@dataclass(frozen=True)
+class _Prepared:
+    """A `request` or `stream` call, ready to send: what Pydantic AI is given, and the request as
+    the span shows it."""
+
+    model: Model
+    messages: list[ModelMessage]
+    settings: ModelSettings
+    parameters: ModelRequestParameters
+    span_body: dict[str, Any]
+
+
 @dataclass
 class _Recording:
     """What a call hands back to `_recording`: its outcome once it has one. A stream that breaks
@@ -257,6 +338,160 @@ class LlmClient:
         # None: calls go out as soon as they are made. A caller that must stay under a quota
         # (`eval-curation`) sets one.
         self.pacer = pacer
+        self._models: dict[ModelSpec, Model] = {}
+
+    async def request(
+        self,
+        *,
+        purpose: Purpose,
+        model: ModelSpec,
+        messages: Sequence[ModelMessage],
+        system: str | None = None,
+        tools: Sequence[ToolDefinition] = (),
+        settings: ModelSettings | None = None,
+    ) -> ModelResponse:
+        """One model call, over the transport `model.provider` names (ADR 0002, decision 1).
+
+        `system` is sent as the instructions of a copy of the last `ModelRequest`, so it is never
+        part of the history a caller stores. `settings` take Pydantic AI's unified keys only
+        (`max_tokens`, `temperature`, `tool_choice`, `thinking`, ...): the provider's own keys,
+        the cache layout's among them, are this method's to add.
+        """
+        prepared = self._prepare(purpose, model, messages, system, tools, settings)
+
+        async def call() -> tuple[ModelResponse, _Outcome]:
+            ids = _capture_request_id()
+            response = await model_request(
+                prepared.model,
+                prepared.messages,
+                model_settings=prepared.settings,
+                model_request_parameters=prepared.parameters,
+                instrument=False,
+            )
+            return response, _outcome_from_response(response, ids)
+
+        return await self._recorded(
+            model.provider, purpose, model.model_id, prepared.span_body, call
+        )
+
+    @asynccontextmanager
+    async def stream(
+        self,
+        *,
+        purpose: Purpose,
+        model: ModelSpec,
+        messages: Sequence[ModelMessage],
+        system: str | None = None,
+        tools: Sequence[ToolDefinition] = (),
+        settings: ModelSettings | None = None,
+    ) -> AsyncIterator[StreamedResponse]:
+        """`request`, streamed: the same arguments and one `llm_calls` row, written when the
+        block exits. On an inference profile it authorizes as
+        `bedrock:InvokeModelWithResponseStream`, which only the chat model is granted.
+
+            async with llm.stream(purpose="chat", model=spec, messages=...) as stream:
+                async for event in stream:
+                    ...
+                response = stream.get()
+
+        A block that exits normally reads whatever it left unread, so the row has the final
+        usage. One that exits on an exception (a broken stream, or the caller giving up on it: a
+        cancelled task, a closed generator) records the usage the stream had reported by then:
+        the input and cache tokens of its start, and output tokens only if they arrived. That
+        undercounts output, but never records the call as free.
+        """
+        prepared = self._prepare(purpose, model, messages, system, tools, settings)
+        async with self._recording(
+            model.provider, purpose, model.model_id, prepared.span_body
+        ) as recording:
+            ids = _capture_request_id()
+            async with model_request_stream(
+                prepared.model,
+                prepared.messages,
+                model_settings=prepared.settings,
+                model_request_parameters=prepared.parameters,
+                instrument=False,
+            ) as stream:
+                try:
+                    yield stream
+                    async for _ in stream:  # what the block left unread
+                        pass
+                except BaseException:
+                    recording.outcome = _Outcome(
+                        usage=_usage_from(stream.usage),
+                        request_id=ids.request_id or stream.provider_response_id,
+                        stop_reason=None,
+                        output=None,
+                    )
+                    raise
+                recording.outcome = _outcome_from_response(stream.get(), ids)
+
+    def _prepare(
+        self,
+        purpose: Purpose,
+        model: ModelSpec,
+        messages: Sequence[ModelMessage],
+        system: str | None,
+        tools: Sequence[ToolDefinition],
+        settings: ModelSettings | None,
+    ) -> _Prepared:
+        """Check a `request` or `stream` call before anything is spent, and build what is sent."""
+        if purpose == "chat" and model.provider not in CHAT_PROVIDERS:
+            raise ValueError(
+                f"chat is Claude over the Messages API, so not {model} (CLAUDE.md § 4)"
+            )
+        settings = settings or {}
+        if refused := sorted(
+            key
+            for key in settings
+            if key.startswith(PROVIDER_SETTING_PREFIXES) or key in CLIENT_OWNED_SETTINGS
+        ):
+            raise ValueError(
+                f"{', '.join(refused)}: callers pass unified settings only; the provider's own "
+                "keys and the cache layout are llm/client.py's to set (ADR 0002, decision 5)"
+            )
+        if "max_tokens" not in settings:
+            # Pydantic AI would ask for the model's whole output instead, and stream a request
+            # that large even through `request`: on an inference profile that needs the
+            # streaming grant, which only chat has.
+            raise ValueError("set max_tokens: every model call names its own limit")
+        sent_settings: dict[str, Any] = dict(settings)
+        if model.provider in CHAT_PROVIDERS:
+            sent_settings |= MESSAGES_CACHE_SETTINGS
+        return _Prepared(
+            model=self._model_for(model),
+            messages=_with_instructions(messages, system),
+            settings=ModelSettings(**sent_settings),
+            parameters=ModelRequestParameters(function_tools=list(tools), allow_text_output=True),
+            span_body={
+                "system": system,
+                "messages": list(messages),
+                "tools": [tool.name for tool in tools],
+                "settings": dict(settings),
+            },
+        )
+
+    def _model_for(self, spec: ModelSpec) -> Model:
+        """Pydantic AI's model for `spec`, built once over the SDK clients this client holds, so
+        their timeouts and retries are the ones they had before (ADR 0002, decision 2)."""
+        if spec not in self._models:
+            match spec.provider:
+                case "bedrock-invoke":
+                    model: Model = AnthropicModel(
+                        spec.model_id, provider=AnthropicProvider(anthropic_client=self._invoke)
+                    )
+                case "bedrock-mantle":
+                    model = AnthropicModel(
+                        spec.model_id, provider=AnthropicProvider(anthropic_client=self._mantle)
+                    )
+                case "bedrock-converse":
+                    model = BedrockConverseModel(
+                        spec.model_id, provider=BedrockProvider(bedrock_client=self._runtime)
+                    )
+                case _:
+                    raise ValueError(f"{spec} is not a model `request` or `stream` can call")
+            self._models[spec] = model
+        return self._models[spec]
 
     async def create_message(self, *, purpose: Purpose, model: str, **params: Any) -> Message:
         """Messages API. Routed by model ID: an inference-profile ID (`global.` …) goes to the
@@ -467,7 +702,49 @@ def _elapsed_ms(start: float) -> int:
     return round((time.perf_counter() - start) * 1000)
 
 
-def _request_id(headers: httpx2.Headers) -> str | None:
+def _with_instructions(messages: Sequence[ModelMessage], system: str | None) -> list[ModelMessage]:
+    """A copy of `messages` whose last `ModelRequest` carries `system` as its instructions, which
+    Pydantic AI sends as the system prompt. The caller's history is left as it was."""
+    out = list(messages)
+    if system is None:
+        return out
+    for index in range(len(out) - 1, -1, -1):
+        if isinstance(message := out[index], ModelRequest):
+            out[index] = dataclasses.replace(message, instructions=system)
+            return out
+    raise ValueError("a system prompt needs a ModelRequest to go with")
+
+
+def _usage_from(usage: RequestUsage) -> Usage:
+    """Pydantic AI counts cache reads and writes inside `input_tokens`; `Usage`, like the
+    `llm_calls` row and the APIs, outside them (ADR 0002, decision 3)."""
+    written = usage.cache_write_tokens
+    return Usage(
+        input_tokens=usage.input_tokens - usage.cache_read_tokens - written,
+        output_tokens=usage.output_tokens,
+        cache_write_5m_tokens=written - usage.cache_write_1h_tokens,
+        cache_write_1h_tokens=usage.cache_write_1h_tokens,
+        cache_read_tokens=usage.cache_read_tokens,
+    )
+
+
+def _outcome_from_response(response: ModelResponse, ids: _ResponseIds) -> _Outcome:
+    """The row's values from a response. The stop reason is the provider's own (`tool_use`,
+    `max_tokens`), not Pydantic AI's normalised `finish_reason`. The request id is AWS's: the
+    header the hook kept on the Messages paths, the response metadata's on Converse, which
+    Pydantic AI hands back as `provider_response_id`."""
+    if response.usage.unmeasured_requests:
+        raise MissingUsageError(f"{response.model_name} answered without a token count")
+    details = response.provider_details or {}
+    return _Outcome(
+        usage=_usage_from(response.usage),
+        request_id=ids.request_id or response.provider_response_id,
+        stop_reason=details.get("finish_reason"),
+        output=response.parts,
+    )
+
+
+def _request_id(headers: Mapping[str, str]) -> str | None:
     """The request id a Messages endpoint sent: Mantle in Anthropic's `request-id` header, the
     runtime InvokeModel endpoint in AWS's `x-amzn-requestid` (the one to quote to AWS)."""
     return headers.get("request-id") or headers.get("x-amzn-requestid")
@@ -570,14 +847,19 @@ def _outcome_from_embedding(
     )
 
 
-def _request_id_from_error(exc: Exception) -> str | None:
-    # anthropic.APIStatusError carries the HTTP response; botocore ClientError a dict with
-    # ResponseMetadata.
+def _request_id_from_error(exc: BaseException) -> str | None:
+    # Pydantic AI's ModelHTTPError carries the response headers when the SDK had them (the
+    # Messages paths); otherwise the SDK's own error is its cause. anthropic.APIStatusError
+    # carries the HTTP response; botocore ClientError a dict with ResponseMetadata.
+    if isinstance(exc, ModelHTTPError) and exc.headers and (found := _request_id(exc.headers)):
+        return found
     response = getattr(exc, "response", None)
     if isinstance(response, httpx2.Response):
         return _request_id(response.headers)
     if isinstance(response, dict):
         return response.get("ResponseMetadata", {}).get("RequestId")
+    if isinstance(exc, ModelAPIError) and exc.__cause__ is not None:
+        return _request_id_from_error(exc.__cause__)
     return None
 
 
@@ -586,8 +868,10 @@ def get_llm_client() -> LlmClient:
     settings = get_settings()
     telemetry.setup_telemetry()
     return LlmClient(
-        mantle=AsyncAnthropicBedrockMantle(aws_region=settings.aws_region),
-        invoke=AsyncAnthropicBedrock(aws_region=settings.aws_region),
+        mantle=AsyncAnthropicBedrockMantle(
+            aws_region=settings.aws_region, http_client=http_client()
+        ),
+        invoke=AsyncAnthropicBedrock(aws_region=settings.aws_region, http_client=http_client()),
         runtime=boto3.client(
             "bedrock-runtime", region_name=settings.aws_region, config=RUNTIME_CONFIG
         ),

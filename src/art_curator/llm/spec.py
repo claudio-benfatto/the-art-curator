@@ -62,10 +62,10 @@ class ModelSpec:
 def chat_model_problem(spec: ModelSpec) -> str | None:
     """Why `spec` cannot be a chat model, or None when it can.
 
-    Chat is Claude over the Messages API (CLAUDE.md § 4). And until the client routes on the
-    provider (ADR 0002, step 2), it picks the Messages transport from the ID: a profile ID goes
-    over InvokeModel, any other over Mantle. A provider that disagrees would be ignored, and the
-    call recorded under the other one, so it is refused.
+    Chat is Claude over the Messages API (CLAUDE.md § 4). And until chat moves to the client's
+    `request` and `stream` (ADR 0002, step 5), it calls the older Messages methods, which pick the
+    transport from the ID: a profile ID goes over InvokeModel, any other over Mantle. A provider
+    that disagrees would be ignored, and the call recorded under the other one, so it is refused.
     """
     if spec.provider not in CHAT_PROVIDERS:
         return (

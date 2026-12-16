@@ -8,7 +8,8 @@ dependencies = [
     "alembic>=1.20.0",
     # Below 2: 2.0.0 sends API version 2026-10-21, which Bedrock accepts only for Claude 4.7+, so
     # chat on Opus 4.6 would break on a routine lock upgrade. Lift it with a move to a 4.7+ model.
-    "anthropic[bedrock]>=1.7.0,<2",
+    # 1.15 is the lowest Pydantic AI's model layer takes (ADR 0002).
+    "anthropic[bedrock]>=1.15.0,<2",
     "asyncpg>=0.31.0",
     "boto3>=1.43.99",
     "fastapi>=0.135",
@@ -19,6 +20,10 @@ dependencies = [
     "opentelemetry-exporter-otlp-proto-http>=1.44.0",
     "opentelemetry-sdk>=1.44.0",
     "pgvector>=0.4",
+    # The model layer under `llm/client.py` (ADR 0002). Pinned exactly: the chat cache depends on
+    # it turning the same history into the same bytes, so an upgrade is its own PR that reruns
+    # the wire tests and the live cache check (ADR 0002, decision 8).
+    "pydantic-ai-slim[anthropic,bedrock]==2.81.0",
     "pydantic-settings>=2.4",
     # The Telegram bot (`clients/telegram_bot.py`) only. It brings `httpx` beside `httpx2`: the
     # second HTTP stack the note above avoids, accepted here because PTB is built on it.
