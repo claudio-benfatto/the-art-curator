@@ -167,7 +167,8 @@ def test_cli_eval_retrieval_embeds_in_memory_and_drafts(
     draft = tmp_path / "draft.yaml"
 
     result = CliRunner().invoke(
-        cli.app, ["eval-retrieval", "--model", EMBEDDED_BY, "--draft", str(draft)]
+        cli.app,
+        ["eval-retrieval", "--model", f"bedrock-embed:{EMBEDDED_BY}", "--draft", str(draft)],
     )
 
     assert result.exit_code == 0, result.output

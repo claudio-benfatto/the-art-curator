@@ -23,17 +23,20 @@ Three transports, all behind `llm/client.py`. `create_message` routes on the mod
 | Converse (boto3) | any profile ID | extraction, judge |
 | InvokeModel (boto3, `embed`) | foundation-model ID, in-region | embeddings: Converse does not serve them, and each family has its own body |
 
-Env-driven:
+Env-driven. Each model is `provider:model_id` (`llm/spec.py`, ADR 0002): `bedrock-invoke`, `bedrock-mantle`, `bedrock-converse` or `bedrock-embed`. A bare ID is refused at startup. Keep comments on their own lines in `.env`: dotenv reads `EMBED_MODEL=   # note` as the value `# note`.
 
 ```
 AWS_REGION=eu-west-1
-CHAT_MODEL=global.anthropic.claude-opus-4-6-v1                 # InvokeModel; Opus 5 + Mantle blocked
-EXTRACT_MODEL=global.anthropic.claude-haiku-4-5-20251001-v1:0  # Converse
-EMBED_MODEL=                                                   # blank: no semantic ranking (left off at P3); cohere.embed-v4:0 if turned on
-JUDGE_MODEL=                                                   # blank: CHAT_MODEL (eval-extraction --judge)
+# InvokeModel; Opus 5 + Mantle blocked
+CHAT_MODEL=bedrock-invoke:global.anthropic.claude-opus-4-6-v1
+EXTRACT_MODEL=bedrock-converse:global.anthropic.claude-haiku-4-5-20251001-v1:0
+# Blank: no semantic ranking (left off at P3); bedrock-embed:cohere.embed-v4:0 if turned on
+EMBED_MODEL=
+# Blank: the chat model's ID over Converse (eval-extraction --judge, eval-curation)
+JUDGE_MODEL=
 ```
 
-An inference-profile ID (`global.` …) selects the runtime endpoint; a bare `anthropic.` ID selects Mantle. `pricing.yaml` and the Terraform IAM are keyed on the exact ID the client sends, and `tests/test_config.py` checks the defaults against `infra/terraform/variables.tf` — a mismatch surfaces only as an IAM denial at runtime.
+Until the client routes on the provider (ADR 0002 step 2), the Messages methods still pick the transport from the ID: an inference-profile ID (`global.` …) goes to the runtime endpoint, a bare `anthropic.` ID to Mantle. Config refuses a chat spec whose provider disagrees. `pricing.yaml` and the Terraform IAM are keyed on the exact ID the client sends, and `tests/test_config.py` checks the defaults against `infra/terraform/variables.tf` — a mismatch surfaces only as an IAM denial at runtime.
 
 Global endpoint by default. Regional (EU) endpoints cost **+10%** — only switch for a data-residency reason.
 

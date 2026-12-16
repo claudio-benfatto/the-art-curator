@@ -973,8 +973,14 @@ def test_cli_eval_curation_refuses_what_it_cannot_run_before_calling_a_model(mon
         return CliRunner().invoke(cli.app, ["eval-curation", *args])
 
     unknown = run("--scenario", "nope")
-    unpriced = run("--model", "global.anthropic.claude-unpriced-v1")
+    unpriced = run("--model", "bedrock-invoke:global.anthropic.claude-unpriced-v1")
+    bare = run("--model", "global.anthropic.claude-opus-4-6-v1")
+    not_messages = run("--model", "bedrock-converse:global.anthropic.claude-opus-4-6-v1")
+    not_mantle = run("--model", "bedrock-mantle:global.anthropic.claude-opus-4-6-v1")
 
     assert unknown.exit_code == 1 and "no scenario called ['nope']" in unknown.output
     assert unpriced.exit_code == 1 and "no price in pricing.yaml" in unpriced.output
+    assert bare.exit_code == 2  # Typer's usage error: the message is test_smoke's to check
+    assert not_messages.exit_code == 1 and "CLAUDE.md § 4" in not_messages.output
+    assert not_mantle.exit_code == 1 and "write bedrock-invoke:" in not_mantle.output
     assert stub.requests == []

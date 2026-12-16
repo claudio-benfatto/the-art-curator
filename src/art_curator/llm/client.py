@@ -46,6 +46,7 @@ from art_curator.config import get_settings
 from art_curator.db.models import EMBED_DIMENSIONS, LlmCall
 from art_curator.db.session import get_sessionmaker
 from art_curator.llm.pricing import Usage, cost_usd, price_for
+from art_curator.llm.spec import is_profile_model
 from art_curator.obs import telemetry
 
 Purpose = Literal["chat", "discover", "extract", "embed", "judge", "smoke"]
@@ -54,10 +55,6 @@ PURPOSES: tuple[str, ...] = get_args(Purpose)
 PROVIDER_MANTLE = "bedrock-mantle"
 PROVIDER_INVOKE = "bedrock-invoke"
 PROVIDER_CONVERSE = "bedrock-converse"
-
-# Cross-region inference profile prefixes. A model ID carrying one is served by the runtime
-# endpoint; a bare `anthropic.` ID is a Mantle ID.
-PROFILE_PREFIXES = ("global.", "us.", "eu.", "jp.", "apac.", "au.")
 
 # The Converse client. botocore's own retries would resend a request without a row, and a read
 # that timed out has already been generated and billed, so there are none: one attempt, one row.
@@ -86,10 +83,6 @@ INPUT_TOKENS_HEADER = "x-amzn-bedrock-input-token-count"
 class MissingUsageError(RuntimeError):
     """A response carried no token count, so the call cannot be priced. Recorded as an error
     rather than as a free call."""
-
-
-def is_profile_model(model: str) -> bool:
-    return model.startswith(PROFILE_PREFIXES)
 
 
 def static_prefix(*texts: str) -> list[TextBlockParam]:
