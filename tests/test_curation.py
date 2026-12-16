@@ -980,7 +980,7 @@ def test_cli_eval_curation_refuses_what_it_cannot_run_before_calling_a_model(mon
 
     assert unknown.exit_code == 1 and "no scenario called ['nope']" in unknown.output
     assert unpriced.exit_code == 1 and "no price in pricing.yaml" in unpriced.output
-    assert bare.exit_code == 2 and "--model" in bare.output  # Typer's usage error
+    assert bare.exit_code == 2  # Typer's usage error: the message is test_smoke's to check
     assert not_messages.exit_code == 1 and "CLAUDE.md § 4" in not_messages.output
     assert not_mantle.exit_code == 1 and "write bedrock-invoke:" in not_mantle.output
     assert stub.requests == []

@@ -1,6 +1,7 @@
 """`cli smoke` end to end: stubbed model, real database, row checked by trace id."""
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from art_curator import cli
@@ -141,8 +142,16 @@ def test_smoke_refuses_a_model_its_method_cannot_reach(monkeypatch, via, model):
     assert f"FAIL: {model}" in result.output or f"not {model}" in result.output
 
 
-def test_smoke_refuses_a_bare_model_id():
+def test_smoke_refuses_a_bare_model_id(monkeypatch):
+    monkeypatch.setattr(cli, "get_llm_client", lambda: pytest.fail("no call expected"))
     result = CliRunner().invoke(cli.app, ["smoke", "--model", "cohere.embed-v4:0"])
 
-    assert result.exit_code == 2  # Typer's usage error, before any call
-    assert "--model" in result.output
+    # Typer's usage error. Its text is not checked here: Rich colours and wraps it on CI.
+    assert result.exit_code == 2
+
+
+def test_the_model_option_names_the_missing_provider():
+    """What `--model` says to a bare ID, read from its parser rather than Typer's styled box."""
+    with pytest.raises(typer.BadParameter, match="names no provider"):
+        cli._model_option("cohere.embed-v4:0")
+    assert cli._model_option("bedrock-embed:cohere.embed-v4:0").model_id == "cohere.embed-v4:0"
