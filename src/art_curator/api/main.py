@@ -165,7 +165,7 @@ class Health(BaseModel):
     # The migration the database is at. Migrations run from the host, not the image, so a
     # database left behind the code shows here first.
     database_revision: str
-    chat_model: str
+    chat_model: str  # provider:model_id, as CHAT_MODEL names it
     requests_per_minute: int  # what the API paces its model calls to
 
 
@@ -189,7 +189,7 @@ async def health(
     return Health(
         status="ok",
         database_revision=revision,
-        chat_model=settings.chat_model,
+        chat_model=str(settings.chat_model),
         requests_per_minute=settings.requests_per_minute,
     )
 
@@ -210,9 +210,9 @@ async def chat(
             llm,
             sessions,
             user_id,
-            model=settings.chat_model,
+            model=settings.chat_model.model_id,
             effort=settings.chat_effort,
-            embed_model=settings.embed_model,
+            embed_model=settings.embed_model.model_id if settings.embed_model else None,
         )
         async for event in curator.events(stored.conversation, request.text, notes=stored.notes):
             match event:

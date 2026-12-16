@@ -42,6 +42,7 @@ from art_curator.ingest.sync import (
 )
 from art_curator.llm.client import EMBED_DIMENSIONS, RequestPacer, db_history, get_llm_client
 from art_curator.llm.pricing import UnknownModelError, Usage, cost_usd, price_for
+from art_curator.llm.spec import CHAT_PROVIDERS, ModelSpec, ModelSpecError, Provider
 from art_curator.obs import telemetry
 
 app = typer.Typer(no_args_is_help=True)
@@ -58,6 +59,25 @@ class SmokeVia(StrEnum):
     embed = "embed"  # InvokeModel with an embedding model's own body
 
 
+# The providers each client method can reach. Until the client routes on the spec (ADR 0002,
+# step 2), the method still chooses the transport, so a spec that names another is refused
+# rather than silently sent some other way.
+SMOKE_PROVIDERS: dict[SmokeVia, tuple[Provider, ...]] = {
+    SmokeVia.converse: ("bedrock-converse",),
+    SmokeVia.messages: CHAT_PROVIDERS,
+    SmokeVia.stream: CHAT_PROVIDERS,
+    SmokeVia.embed: ("bedrock-embed",),
+}
+
+
+def _model_option(text: str) -> ModelSpec:
+    """`--model`'s parser: a spec, `provider:model_id`, as the *_MODEL settings take."""
+    try:
+        return ModelSpec.parse(text)
+    except ModelSpecError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
 @app.command()
 def config() -> None:
     """Print the effective configuration."""
@@ -71,7 +91,14 @@ def config() -> None:
 
 @app.command()
 def smoke(
-    model: Annotated[str | None, typer.Option(help="Model ID. Defaults to EXTRACT_MODEL.")] = None,
+    model: Annotated[
+        ModelSpec | None,
+        typer.Option(
+            parser=_model_option,
+            metavar="PROVIDER:MODEL_ID",
+            help="The model, as the *_MODEL settings name one. Defaults to EXTRACT_MODEL.",
+        ),
+    ] = None,
     via: Annotated[
         SmokeVia, typer.Option(help="The client method to call the model through.")
     ] = SmokeVia.converse,
@@ -82,7 +109,12 @@ def smoke(
     matches pricing.yaml for the recorded tokens; an embedding must also be EMBED_DIMENSIONS long.
     """
     model = model or get_settings().extract_model
-    result = asyncio.run(_smoke(model, via=via))
+    if model.provider not in SMOKE_PROVIDERS[via]:
+        typer.echo(
+            f"FAIL: --via {via} reaches {' or '.join(SMOKE_PROVIDERS[via])} models, not {model}."
+        )
+        raise typer.Exit(1)
+    result = asyncio.run(_smoke(model.model_id, via=via))
     row, error = result.row, result.error
 
     if row is None:
@@ -355,7 +387,7 @@ class _DiscoverRun:
 async def _discover(
     overrides: seeds.SeedOverrides, venue: str | None, *, dry_run: bool
 ) -> _DiscoverRun | None:
-    model = get_settings().extract_model
+    model = get_settings().extract_model.model_id
     llm = get_llm_client()
     try:
         # Three short transactions rather than one held open across minutes of fetching.
@@ -539,7 +571,7 @@ class _ExtractRun:
 
 
 async def _extract(venue: str | None, limit: int | None, *, dry_run: bool) -> _ExtractRun | None:
-    model = get_settings().extract_model
+    model = get_settings().extract_model.model_id
     llm = get_llm_client()
     try:
         # Short transactions rather than one held open across minutes of model calls.
@@ -612,10 +644,11 @@ def embed(per_minute: PerMinute = None) -> None:
     embedded by another model, is sent. A call the endpoint refuses exits 1 *after* committing
     what was embedded before it.
     """
-    model = get_settings().embed_model
-    if model is None:
+    spec = get_settings().embed_model
+    if spec is None:
         typer.echo("FAIL: EMBED_MODEL is not set. eval-retrieval is what chooses it.")
         raise typer.Exit(1)
+    model = spec.model_id
     try:
         price_for(model)
     except UnknownModelError as exc:
@@ -660,8 +693,10 @@ async def _embed(
 @app.command("eval-retrieval")
 def eval_retrieval(
     model: Annotated[
-        list[str] | None,
+        list[ModelSpec] | None,
         typer.Option(
+            parser=_model_option,
+            metavar="bedrock-embed:MODEL_ID",
             help="Only this embedding model; repeat it for more than one. Default: every "
             "candidate the app role may call.",
         ),
@@ -689,7 +724,11 @@ def eval_retrieval(
     except ValidationError as exc:
         typer.echo(f"FAIL: eval/gold/retrieval.yaml is invalid.\n{exc}")
         raise typer.Exit(1) from exc
-    models = model or list(retrieval.CANDIDATES)
+    specs = model or [ModelSpec("bedrock-embed", candidate) for candidate in retrieval.CANDIDATES]
+    if wrong := [str(spec) for spec in specs if spec.provider != "bedrock-embed"]:
+        typer.echo(f"FAIL: {', '.join(wrong)}: an embedding model's provider is bedrock-embed.")
+        raise typer.Exit(1)
+    models = [spec.model_id for spec in specs]  # the vectors are compared under the bare ID
     for candidate in models:
         try:
             price_for(candidate)
@@ -835,14 +874,16 @@ async def _eval(gold: evaluation.GoldSet, venue: str | None, judge: bool) -> _Ev
                     client, RobotsPolicy(client), gold.pages, stored, today
                 )
             extracted = await eval_runner.extract_all(
-                llm, settings.extract_model, [text for _, text in ready]
+                llm, settings.extract_model.model_id, [text for _, text in ready]
             )
             stopped = extracted.stopped
             judged = None
             # A run the endpoint stopped is run again anyway: judging half of it is money spent
             # twice.
             if judge and not stopped:
-                judging = await eval_runner.judge_all(llm, settings.judge_model, extracted.results)
+                judging = await eval_runner.judge_all(
+                    llm, settings.judge_model.model_id, extracted.results
+                )
                 judged, stopped = judging.pages, judging.stopped
 
         # `zip` stops where the run did: the pages after a refused call are not scored.
@@ -875,7 +916,7 @@ def _eval_draft(gold: evaluation.GoldSet, venue: str | None, path: Path) -> None
     if path.exists():
         typer.echo(f"FAIL: {path} exists. Draft to a new file: a half-checked draft is work.")
         raise typer.Exit(1)
-    model = get_settings().extract_model
+    model = get_settings().extract_model.model_id
     run = asyncio.run(_draft(gold, venue, model))
     if not run.results and not run.stopped:
         typer.echo("FAIL: no crawled page with text is left to label. Run crawl --pilot first.")
@@ -946,10 +987,12 @@ def eval_curation(
         typer.Option(help="Only this scenario, by id. Repeat it for more than one."),
     ] = None,
     model: Annotated[
-        str | None,
+        ModelSpec | None,
         typer.Option(
-            help="The chat model to run instead of CHAT_MODEL. It needs a price in pricing.yaml "
-            "and a grant in the app role's IAM.",
+            parser=_model_option,
+            metavar="PROVIDER:MODEL_ID",
+            help="The chat model to run instead of CHAT_MODEL, named as CHAT_MODEL is. It needs a "
+            "price in pricing.yaml and a grant in the app role's IAM.",
         ),
     ] = None,
     effort: Annotated[
@@ -1017,16 +1060,24 @@ def eval_curation(
     except ValueError as exc:
         typer.echo(f"FAIL: {exc}")
         raise typer.Exit(1) from exc
-    model = model or settings.chat_model
-    judge_model = settings.judge_model if judge else None
+    chat = model or settings.chat_model
+    if chat.provider not in CHAT_PROVIDERS:
+        typer.echo(
+            f"FAIL: {chat}: chat runs over the Messages API, so its provider is one of "
+            f"{', '.join(CHAT_PROVIDERS)} (CLAUDE.md § 4)."
+        )
+        raise typer.Exit(1)
+    # The run is reported, and the stored vectors are matched, by the bare IDs.
+    model_id = chat.model_id
+    judge_model = settings.judge_model.model_id if judge else None
     if semantic is None:
         semantic = settings.embed_model is not None
     if semantic and settings.embed_model is None:
         typer.echo("FAIL: --semantic needs EMBED_MODEL, and the summaries embedded with it.")
         raise typer.Exit(1)
-    embed_model = settings.embed_model if semantic else None
+    embed_model = settings.embed_model.model_id if semantic and settings.embed_model else None
     arm = arm or ("semantic" if semantic else "filters")
-    for priced in filter(None, (model, judge_model)):
+    for priced in filter(None, (model_id, judge_model)):
         try:
             price_for(priced)
         except UnknownModelError as exc:
@@ -1038,7 +1089,7 @@ def eval_curation(
         per_minute = settings.requests_per_minute
     info = curation.RunInfo(
         day,
-        model,
+        model_id,
         effort or settings.chat_effort,
         arm,
         judge_model,
@@ -1203,9 +1254,9 @@ def chat(
                 get_llm_client(),
                 get_sessionmaker(),
                 user_id,
-                model=settings.chat_model,
+                model=settings.chat_model.model_id,
                 effort=settings.chat_effort,
-                embed_model=settings.embed_model,
+                embed_model=settings.embed_model.model_id if settings.embed_model else None,
             )
             if at is not None:
                 runner.run(store.share_location(user_id, day, at))

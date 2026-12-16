@@ -1,13 +1,28 @@
 """All configuration comes from the environment (or `.env`). Nothing else reads env vars."""
 
 from functools import lru_cache
-from typing import Literal, Self
+from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, PlainSerializer, SecretStr, ValidationInfo, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from art_curator.llm.spec import CHAT_PROVIDERS, ModelSpec, ModelSpecError, Provider
 
 # Opus 4.6 takes low/medium/high/max: no xhigh (CLAUDE.md § 5).
 Effort = Literal["low", "medium", "high", "max"]
+
+# A model setting: `provider:model_id` in the environment, a `ModelSpec` here, the same text again
+# in `model_dump()`. NoDecode: the text is parsed by `_parse_model`, not read as JSON.
+ModelName = Annotated[ModelSpec, NoDecode, PlainSerializer(str, return_type=str)]
+
+# The provider each model setting used before specs named one (ADR 0002). Only the refusal of a
+# bare ID uses it, to say what to write: nothing is routed on it.
+_USUAL_PROVIDER: dict[str, Provider] = {
+    "chat_model": "bedrock-invoke",
+    "extract_model": "bedrock-converse",
+    "embed_model": "bedrock-embed",
+    "judge_model": "bedrock-converse",
+}
 
 
 class Settings(BaseSettings):
@@ -15,24 +30,30 @@ class Settings(BaseSettings):
 
     aws_region: str = "eu-west-1"
 
-    # Bedrock model IDs. Chat is Claude-only; the others may be any Bedrock model.
-    # Chat runs on Opus 4.6 through a global inference profile: Mantle (and Opus 5 everywhere)
-    # is blocked for this account (CLAUDE.md, Current state). `llm/client.py` routes on the
-    # `global.` prefix, so restoring Opus 5 here is a one-line change.
-    chat_model: str = "global.anthropic.claude-opus-4-6-v1"
+    # Models, each `provider:model_id` (`llm/spec.py`): the provider names the transport, the ID
+    # is what Bedrock is sent, and what pricing.yaml and the Terraform IAM are keyed on.
+    # Chat is Claude over the Messages API (bedrock-invoke or bedrock-mantle, CLAUDE.md § 4); the
+    # others may be any Bedrock model. Chat runs on Opus 4.6 through a global inference profile:
+    # Mantle (and Opus 5 everywhere) is blocked for this account (CLAUDE.md, Current state), so
+    # restoring Opus 5 here is a one-line change.
+    chat_model: ModelName = ModelSpec("bedrock-invoke", "global.anthropic.claude-opus-4-6-v1")
     # Fixed per deployment: changing it mid-conversation invalidates the messages cache.
     # `eval-curation --effort` sweeps it.
     chat_effort: Effort = "medium"
     # A global inference profile, called via Bedrock Converse: Mantle refuses every model
-    # for this account until AWS resolves it (CLAUDE.md, Current state). Must match Terraform's
-    # extract_model_id with a `global.` prefix, or the app role's IAM denies it.
-    extract_model: str = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
-    # Semantic ranking (`search_events` takes a `query`) and `cli embed`. Unset: no ranking, and
-    # the curator is sent the tools without `query`. `eval-retrieval` chooses it.
-    embed_model: str | None = None
-    # The summary-faithfulness judge (`eval-extraction --judge`). Blank means the chat model,
-    # which is already in the app role's IAM and in pricing.yaml; any other ID needs both.
-    judge_model: str = ""
+    # for this account until AWS resolves it (CLAUDE.md, Current state). The ID must match
+    # Terraform's extract_model_id with a `global.` prefix, or the app role's IAM denies it.
+    extract_model: ModelName = ModelSpec(
+        "bedrock-converse", "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+    )
+    # Semantic ranking (`search_events` takes a `query`) and `cli embed`: a bedrock-embed model.
+    # Unset: no ranking, and the curator is sent the tools without `query`. `eval-retrieval`
+    # chooses it.
+    embed_model: ModelName | None = None
+    # The judges (`eval-extraction --judge`, `eval-curation`). Blank means the chat model's ID
+    # over Converse, the judges' transport: that ID is already in the app role's IAM and in
+    # pricing.yaml, and any other needs both.
+    judge_model: ModelName = Field(default=None, validate_default=True)  # type: ignore[assignment]
     # Bedrock's requests-per-minute quota for one model, which the API, `eval-curation`, `embed`
     # and `eval-retrieval` pace their calls to rather than be refused (`llm/client.RequestPacer`).
     # 5 for Opus 4.6 on this account (2026-11-23), below AWS's default; an increase is a support
@@ -63,16 +84,57 @@ class Settings(BaseSettings):
     # refuses to start: there is no unauthenticated mode, even on localhost.
     api_token: SecretStr | None = None
 
-    @field_validator("embed_model", "api_token", mode="before")
+    @field_validator("api_token", mode="before")
     @classmethod
     def _blank_is_unset(cls, v: str | None) -> str | None:
         return v or None
 
-    @model_validator(mode="after")
-    def _judge_defaults_to_chat(self) -> Self:
-        if not self.judge_model:
-            self.judge_model = self.chat_model
-        return self
+    @field_validator("chat_model", "extract_model", "embed_model", "judge_model", mode="before")
+    @classmethod
+    def _parse_model(cls, v: object, info: ValidationInfo) -> object:
+        """Text from the environment becomes a `ModelSpec`. Blank leaves EMBED_MODEL unset and
+        makes JUDGE_MODEL the chat model over Converse. A bare ID is refused with the line to
+        write instead: guessing its transport is what the prefix replaced."""
+        if not isinstance(v, str | None):
+            return v  # a ModelSpec default, or not text at all: pydantic's own error says so
+        text = (v or "").strip()
+        if not text and info.field_name == "embed_model":
+            return None
+        if not text and info.field_name == "judge_model":
+            chat = info.data.get("chat_model")
+            if chat is None:
+                raise ValueError("blank means the chat model, and CHAT_MODEL is invalid")
+            return ModelSpec("bedrock-converse", chat.model_id)
+        try:
+            return ModelSpec.parse(text)
+        except ModelSpecError as exc:
+            name = info.field_name or ""  # always set for a field validator
+            usual = _USUAL_PROVIDER[name]
+            raise ValueError(f"{exc} Most likely: {name.upper()}={usual}:{text}") from exc
+
+    @field_validator("chat_model")
+    @classmethod
+    def _chat_is_claude_over_messages(cls, v: ModelSpec) -> ModelSpec:
+        if v.provider not in CHAT_PROVIDERS:
+            raise ValueError(
+                f"{v}: chat runs over the Messages API, so its provider is one of "
+                f"{', '.join(CHAT_PROVIDERS)} (CLAUDE.md § 4)"
+            )
+        return v
+
+    @field_validator("embed_model")
+    @classmethod
+    def _embed_is_an_embedding_model(cls, v: ModelSpec | None) -> ModelSpec | None:
+        if v is not None and v.provider != "bedrock-embed":
+            raise ValueError(f"{v}: an embedding model's provider is bedrock-embed")
+        return v
+
+    @field_validator("extract_model", "judge_model")
+    @classmethod
+    def _writes_text(cls, v: ModelSpec) -> ModelSpec:
+        if v.provider == "bedrock-embed":
+            raise ValueError(f"{v}: bedrock-embed models return vectors, not text")
+        return v
 
 
 @lru_cache

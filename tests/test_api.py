@@ -407,7 +407,7 @@ def test_health_is_503_until_the_database_is_migrated(api, fresh_database, monke
     assert migrated.json() == {
         "status": "ok",
         "database_revision": head,
-        "chat_model": settings.chat_model,
+        "chat_model": str(settings.chat_model),  # provider:model_id
         "requests_per_minute": settings.requests_per_minute,
     }
 

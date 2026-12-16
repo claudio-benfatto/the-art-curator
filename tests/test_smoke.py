@@ -78,7 +78,9 @@ def test_smoke_fails_and_still_records_a_refused_call(stub, migrated_db):
 )
 def test_smoke_via_messages(stub, model, provider):
     stub.reply(input_tokens=12, output_tokens=3, model=model)
-    result = CliRunner().invoke(cli.app, ["smoke", "--via", "messages", "--model", model])
+    result = CliRunner().invoke(
+        cli.app, ["smoke", "--via", "messages", "--model", f"{provider}:{model}"]
+    )
 
     assert result.exit_code == 0, result.output
     assert f"{provider} {model}" in result.output
@@ -87,7 +89,9 @@ def test_smoke_via_messages(stub, model, provider):
 def test_smoke_via_stream(stub, migrated_db):
     model = "global.anthropic.claude-opus-4-6-v1"
     stub.stream_reply(input_tokens=12, output_tokens=3, model=model)
-    result = CliRunner().invoke(cli.app, ["smoke", "--via", "stream", "--model", model])
+    result = CliRunner().invoke(
+        cli.app, ["smoke", "--via", "stream", "--model", f"bedrock-invoke:{model}"]
+    )
 
     assert result.exit_code == 0, result.output
     assert f"bedrock-invoke {model}" in result.output
@@ -98,7 +102,7 @@ def test_smoke_via_stream(stub, migrated_db):
 def test_smoke_via_embed(stub, migrated_db):
     stub.embed_reply({"embeddings": [[0.1] * EMBED_DIMENSIONS]}, input_tokens=10)
     result = CliRunner().invoke(
-        cli.app, ["smoke", "--via", "embed", "--model", "cohere.embed-v4:0"]
+        cli.app, ["smoke", "--via", "embed", "--model", "bedrock-embed:cohere.embed-v4:0"]
     )
 
     assert result.exit_code == 0, result.output
@@ -109,8 +113,33 @@ def test_smoke_via_embed(stub, migrated_db):
 def test_smoke_fails_an_embedding_of_the_wrong_length(stub):
     stub.embed_reply({"embeddings": [[0.1] * 1536]}, input_tokens=10)
     result = CliRunner().invoke(
-        cli.app, ["smoke", "--via", "embed", "--model", "cohere.embed-v4:0"]
+        cli.app, ["smoke", "--via", "embed", "--model", "bedrock-embed:cohere.embed-v4:0"]
     )
 
     assert result.exit_code == 1
     assert f"embedding has 1536 dimensions, not {EMBED_DIMENSIONS}" in result.output
+
+
+@pytest.mark.parametrize(
+    ("via", "model"),
+    [
+        ("converse", "bedrock-invoke:global.anthropic.claude-opus-4-6-v1"),
+        ("messages", "bedrock-converse:global.anthropic.claude-haiku-4-5-20251001-v1:0"),
+        ("embed", "bedrock-converse:cohere.embed-v4:0"),
+    ],
+)
+def test_smoke_refuses_a_model_its_method_cannot_reach(monkeypatch, via, model):
+    """Until the client routes on the spec, `--via` picks the transport: a spec naming another
+    is refused before any call, rather than sent some other way. No database needed."""
+    monkeypatch.setattr(cli, "get_llm_client", lambda: pytest.fail("no call expected"))
+    result = CliRunner().invoke(cli.app, ["smoke", "--via", via, "--model", model])
+
+    assert result.exit_code == 1
+    assert f"not {model}" in result.output
+
+
+def test_smoke_refuses_a_bare_model_id():
+    result = CliRunner().invoke(cli.app, ["smoke", "--model", "cohere.embed-v4:0"])
+
+    assert result.exit_code == 2  # Typer's usage error, before any call
+    assert "--model" in result.output

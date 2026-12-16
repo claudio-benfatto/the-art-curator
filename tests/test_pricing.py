@@ -63,8 +63,8 @@ def test_price_table_rejects_unknown_fields():
 def test_configured_default_models_are_priced():
     table = load_prices()
     settings = Settings(_env_file=None)
-    for model in (settings.chat_model, settings.extract_model):
-        assert model in table.models, f"{model} missing from pricing.yaml"
+    for spec in (settings.chat_model, settings.extract_model, settings.judge_model):
+        assert spec.model_id in table.models, f"{spec.model_id} missing from pricing.yaml"
 
 
 def test_claude_cache_prices_follow_the_multipliers():

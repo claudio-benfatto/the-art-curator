@@ -65,7 +65,7 @@ def test_items_are_embedded_as_documents_and_a_refusal_stops_the_run():
 def embed_cli(writable_corpus_db, monkeypatch):
     """`cli embed` over a corpus of its own, the model stubbed and every call recorded there."""
     monkeypatch.setenv("DATABASE_URL", writable_corpus_db.render_as_string(hide_password=False))
-    monkeypatch.setenv("EMBED_MODEL", EMBEDDED_BY)
+    monkeypatch.setenv("EMBED_MODEL", f"bedrock-embed:{EMBEDDED_BY}")
     monkeypatch.delenv("LANGFUSE_ENABLED", raising=False)
     _clear_caches()
     stub = StubLlm(record=db_recorder(get_sessionmaker()))
