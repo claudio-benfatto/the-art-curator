@@ -168,7 +168,46 @@ transport. The loop stays ours (§ 7), cost stays `pricing.yaml`'s, tracing stay
   (`provider_details`, or an `httpx2` response hook on the client we build); errors carry it in
   `ModelHTTPError.headers` either way.
 - **Weight.** The slim package still installs `pydantic-graph`, `genai-prices` and `griffelib`.
-  Unused, and the boundary test keeps it that way.
+  We use `pydantic-graph` and `griffelib` nowhere, and the boundary test keeps it that way.
+  `genai-prices` is not unused: Pydantic AI reads every response's token counts through its
+  provider data (below). Its prices never reach a row.
+
+## Spike results
+
+Step 0 was not run as a PR of its own. Step 2 adds the pin (`pydantic-ai-slim==2.81.0`, which
+lifts `anthropic` from 1.7.0 to 1.17.0) and answers the questions the client depends on with wire
+tests over `tests/llm_stub.py` (`tests/test_llm_client.py`). The other questions go to the step
+that depends on them, with the same "if the answer is bad" column as the plan.
+
+| # | Answer | Step |
+|---|---|---|
+| Q2 | `tool_choice='none'` sends `{"type": "none"}` and keeps `tools`: the capped call's prefix is unchanged | 2 |
+| Q4 | Unified `thinking="medium"` on Opus 4.6 sends `thinking: {type: adaptive, display: summarized}` and `output_config.effort: medium`, no `budget_tokens`. `display` is new on our wire. It is Opus 4.6's default, and Smoke's chat legs now send `thinking="low"`, so the paid run proves InvokeModel takes it | 2 |
+| Q5 | `instructions` become `system`. `anthropic_cache_instructions` marks it, and `anthropic_cache_messages` marks the last block of the last message and nothing else. No top-level `cache_control`. Each breakpoint is written `{"type": "ephemeral", "ttl": "5m"}`, where `cached_tail` wrote no `ttl`: the same 5-minute TTL, and Smoke proves InvokeModel accepts it | 2 |
+| Q6 | `AnthropicModel` calls `beta.messages.create` with no `anthropic_beta` in the body. On InvokeModel the path is `/model/{id}/invoke`, as before. Smoke settles whether the endpoint agrees | 2 |
+| Q7 | `provider_response_id` is the message id on the Messages paths and AWS's `RequestId` on Converse. The client reads AWS's header with an `httpx2` response hook on the SDK clients it builds (`llm/client.http_client`). Errors carry the header in `ModelHTTPError.headers`; on Converse the botocore `ClientError` is the error's `__cause__` | 2 |
+| Q11 | A stream broken after its start raises `ModelAPIError`, and `stream.usage` still holds the input and cache tokens | 2 |
+| Q1, Q9 | Thinking replay, argument order, several user parts in one request | 5 |
+| Q3, Q8 | Schema rewriting and `strict`; the retry part. `RetryPromptPart` is deprecated in 2.81 in favour of `RetryFeedbackPart`, so step 3 uses the latter | 3 |
+| Q10 | `Embedder` over our boto3 client | 4 |
+
+Found on the way, and handled in the client:
+
+- **A request without `max_tokens` is streamed.** Pydantic AI fills in the model's maximum output,
+  the SDK refuses to send that unstreamed, and Pydantic AI then streams it. On an inference profile
+  that needs `InvokeModelWithResponseStream`, which only chat is granted. `request` and `stream`
+  refuse a call without `max_tokens`.
+- **`error_type` names Pydantic AI's classes**: a 403 is `ModelAuthenticationError` on every
+  transport, where it was `PermissionDeniedError` or `AccessDeniedException`. A query over
+  refusals must match both until the old methods go.
+- **Token counts are read through `genai-prices`.** `RequestUsage.extract` finds the provider in
+  `genai-prices`' data and reads the counts with it, on the Messages and the Converse paths alike.
+  When it cannot, because the data has no such provider or the extraction fails, it returns
+  every count at 0, with at most a warning. The client treats a response with no input and no
+  output tokens as a `MissingUsageError` row, as decision 3 does for missing usage. A
+  `genai-prices` bump in the lock therefore reruns the client tests, like a Pydantic AI upgrade.
+- Pydantic AI's version check runs only in its CLI. Its cost calculation (`genai-prices`'
+  prices) runs only in its `Agent` and its instrumentation, neither of which we use.
 
 ## Plan
 

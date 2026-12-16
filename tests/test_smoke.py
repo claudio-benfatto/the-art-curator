@@ -65,9 +65,11 @@ def test_smoke_fails_and_still_records_a_refused_call(stub, migrated_db):
     )
     result = CliRunner().invoke(cli.app, ["smoke"])
 
+    # Pydantic AI's error class for the refusal; botocore's AccessDeniedException is its cause.
     assert result.exit_code == 1
-    assert "FAIL: call raised AccessDeniedException" in result.output
-    assert any(e == "AccessDeniedException" for _, _, e in _smoke_rows(migrated_db))
+    assert "FAIL: call raised ModelAuthenticationError" in result.output
+    assert "AccessDeniedException" in result.output
+    assert any(e == "ModelAuthenticationError" for _, _, e in _smoke_rows(migrated_db))
 
 
 @pytest.mark.parametrize(
@@ -77,14 +79,19 @@ def test_smoke_fails_and_still_records_a_refused_call(stub, migrated_db):
         ("global.anthropic.claude-sonnet-4-6", "bedrock-invoke"),
     ],
 )
-def test_smoke_via_messages(stub, model, provider):
+def test_smoke_via_request_on_the_messages_api(stub, model, provider):
     stub.reply(input_tokens=12, output_tokens=3, model=model)
     result = CliRunner().invoke(
-        cli.app, ["smoke", "--via", "messages", "--model", f"{provider}:{model}"]
+        cli.app, ["smoke", "--via", "request", "--model", f"{provider}:{model}"]
     )
 
     assert result.exit_code == 0, result.output
     assert f"{provider} {model}" in result.output
+    # Asked as chat asks: adaptive thinking at an effort, and the client's cache breakpoints.
+    [body] = stub.requests
+    assert body["thinking"]["type"] == "adaptive"
+    assert body["output_config"] == {"effort": "low"}
+    assert body["messages"][-1]["content"][-1]["cache_control"]["type"] == "ephemeral"
 
 
 def test_smoke_via_stream(stub, migrated_db):
@@ -124,22 +131,20 @@ def test_smoke_fails_an_embedding_of_the_wrong_length(stub):
 @pytest.mark.parametrize(
     ("via", "model"),
     [
-        ("converse", "bedrock-invoke:global.anthropic.claude-opus-4-6-v1"),
-        ("messages", "bedrock-converse:global.anthropic.claude-haiku-4-5-20251001-v1:0"),
+        ("request", "bedrock-embed:cohere.embed-v4:0"),
+        # Only the chat model is granted streaming.
+        ("stream", "bedrock-converse:global.anthropic.claude-haiku-4-5-20251001-v1:0"),
         ("embed", "bedrock-converse:cohere.embed-v4:0"),
-        # The Messages methods pick InvokeModel or Mantle from the ID, whatever the provider says.
-        ("messages", "bedrock-mantle:global.anthropic.claude-opus-4-6-v1"),
-        ("stream", "bedrock-invoke:anthropic.claude-opus-5"),
     ],
 )
 def test_smoke_refuses_a_model_its_method_cannot_reach(monkeypatch, via, model):
-    """Until the client routes on the spec, `--via` and the ID pick the transport: a spec naming
-    another is refused before any call, rather than sent some other way. No database needed."""
+    """The spec picks the transport, and a method that cannot reach it is refused before any
+    call. No database needed."""
     monkeypatch.setattr(cli, "get_llm_client", lambda: pytest.fail("no call expected"))
     result = CliRunner().invoke(cli.app, ["smoke", "--via", via, "--model", model])
 
     assert result.exit_code == 1
-    assert f"FAIL: {model}" in result.output or f"not {model}" in result.output
+    assert f"not {model}" in result.output
 
 
 def test_smoke_refuses_a_bare_model_id(monkeypatch):

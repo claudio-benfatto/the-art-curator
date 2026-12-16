@@ -1,8 +1,9 @@
 """A model-free `LlmClient` for tests. CI never calls a model (CLAUDE.md § 10).
 
 The real `LlmClient` runs unchanged; only the wire is fake:
-- Both Messages transports (Mantle and InvokeModel) share an httpx2 `MockTransport`, so the
-  SDK's own request building and response parsing run as in production. Queue responses with
+- Both Messages transports (Mantle and InvokeModel) share an httpx2 `MockTransport`, under the
+  HTTP client production uses (`llm.client.http_client`), so the SDK's own request building and
+  response parsing, and Pydantic AI's over them, run as in production. Queue responses with
   `StubLlm.reply` / `StubLlm.fail`, and streams with `StubLlm.stream_reply`: InvokeModel's as
   AWS event-stream frames, Mantle's as server-sent events, the encodings each endpoint sends.
 - Converse gets a botocore `Stubber` on a real (credential-less) boto3 client, so request
@@ -35,7 +36,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from art_curator.db.models import LlmCall
-from art_curator.llm.client import INPUT_TOKENS_HEADER, LlmClient, Recorder
+from art_curator.llm.client import INPUT_TOKENS_HEADER, LlmClient, Recorder, http_client
 
 REGION = "eu-west-1"
 STRING_HEADER = b"\x07"  # an event-stream header's value type: string
@@ -57,7 +58,7 @@ class StubLlm:
             aws_region=REGION,
             skip_auth=True,
             max_retries=0,
-            http_client=httpx2.AsyncClient(transport=transport),
+            http_client=http_client(transport=transport),
         )
         # The InvokeModel path (chat on an inference profile). A bearer token keeps the SDK from
         # reaching for AWS credentials; the request never leaves the mock transport.
@@ -65,7 +66,7 @@ class StubLlm:
             aws_region=REGION,
             api_key="test",
             max_retries=0,
-            http_client=httpx2.AsyncClient(transport=transport),
+            http_client=http_client(transport=transport),
         )
         runtime = boto3.client(
             "bedrock-runtime",

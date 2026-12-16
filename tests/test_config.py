@@ -100,11 +100,11 @@ def test_smoke_workflow_calls_every_granted_model():
     """A grant the smoke run skips is unproven; a call to a model without one is a red run."""
     chat = "global." + _tf_default("chat_model_id")
     granted = {
-        (ModelSpec("bedrock-converse", "global." + _tf_default("extract_model_id")), "converse"),
-        (ModelSpec("bedrock-invoke", chat), "messages"),
+        (ModelSpec("bedrock-converse", "global." + _tf_default("extract_model_id")), "request"),
+        (ModelSpec("bedrock-invoke", chat), "request"),
         (ModelSpec("bedrock-invoke", chat), "stream"),  # InvokeModelWithResponseStream
         *(
-            (ModelSpec("bedrock-invoke", "global." + m), "messages")
+            (ModelSpec("bedrock-invoke", "global." + m), "request")
             for m in _tf_list_default("chat_candidate_model_ids")
         ),
         *(
