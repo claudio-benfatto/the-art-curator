@@ -732,8 +732,14 @@ def _outcome_from_response(response: ModelResponse, ids: _ResponseIds) -> _Outco
     """The row's values from a response. The stop reason is the provider's own (`tool_use`,
     `max_tokens`), not Pydantic AI's normalised `finish_reason`. The request id is AWS's: the
     header the hook kept on the Messages paths, the response metadata's on Converse, which
-    Pydantic AI hands back as `provider_response_id`."""
-    if response.usage.unmeasured_requests:
+    Pydantic AI hands back as `provider_response_id`.
+
+    Pydantic AI reads the counts through genai-prices' provider data, and when it cannot (a
+    provider that data does not know, or an extraction that fails) it returns every count at 0,
+    with at most a warning. Every real call has input tokens, so no tokens at all means the count
+    was lost: an error row, never a free call."""
+    usage = response.usage
+    if usage.unmeasured_requests or not (usage.input_tokens or usage.output_tokens):
         raise MissingUsageError(f"{response.model_name} answered without a token count")
     details = response.provider_details or {}
     return _Outcome(

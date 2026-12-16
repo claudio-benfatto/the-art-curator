@@ -168,7 +168,9 @@ transport. The loop stays ours (§ 7), cost stays `pricing.yaml`'s, tracing stay
   (`provider_details`, or an `httpx2` response hook on the client we build); errors carry it in
   `ModelHTTPError.headers` either way.
 - **Weight.** The slim package still installs `pydantic-graph`, `genai-prices` and `griffelib`.
-  Unused, and the boundary test keeps it that way.
+  We use `pydantic-graph` and `griffelib` nowhere, and the boundary test keeps it that way.
+  `genai-prices` is not unused: Pydantic AI reads every response's token counts through its
+  provider data (below). Its prices never reach a row.
 
 ## Spike results
 
@@ -198,8 +200,14 @@ Found on the way, and handled in the client:
 - **`error_type` names Pydantic AI's classes**: a 403 is `ModelAuthenticationError` on every
   transport, where it was `PermissionDeniedError` or `AccessDeniedException`. A query over
   refusals must match both until the old methods go.
-- Pydantic AI's version check and `genai-prices` run only in its CLI and its `Agent`, never on
-  the direct path.
+- **Token counts are read through `genai-prices`.** `RequestUsage.extract` finds the provider in
+  `genai-prices`' data and reads the counts with it, on the Messages and the Converse paths alike.
+  When it cannot, because the data has no such provider or the extraction fails, it returns
+  every count at 0, with at most a warning. The client treats a response with no input and no
+  output tokens as a `MissingUsageError` row, as decision 3 does for missing usage. A
+  `genai-prices` bump in the lock therefore reruns the client tests, like a Pydantic AI upgrade.
+- Pydantic AI's version check runs only in its CLI. Its cost calculation (`genai-prices`'
+  prices) runs only in its `Agent` and its instrumentation, neither of which we use.
 
 ## Plan
 

@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from decimal import Decimal
 from typing import Any
 
+import pydantic_ai.usage
 import pytest
 from anthropic import APIStatusError, BadRequestError, PermissionDeniedError
 from anthropic.types import Message
@@ -836,6 +837,33 @@ def test_a_response_without_a_token_count_is_an_error_row():
     assert (row.error_type, row.input_tokens) == ("MissingUsageError", 0)
 
 
+class _NoProviderData:
+    """genai-prices' data with no entry for any provider: what Pydantic AI reads counts through."""
+
+    def find_provider(self, *args: Any, **kwargs: Any) -> Any:
+        raise LookupError("no such provider")
+
+
+@pytest.mark.parametrize("call", ["invoke", "stream", "converse"])
+def test_counts_pydantic_ai_could_not_read_are_an_error_row(monkeypatch, call):
+    """When genai-prices cannot read the counts, Pydantic AI returns them all at 0, without an
+    error: the client records that as a lost count, never as a free call."""
+    monkeypatch.setattr(pydantic_ai.usage, "get_snapshot", _NoProviderData)
+    stub = StubLlm()
+    with pytest.raises(MissingUsageError):
+        if call == "converse":
+            converse_reply(stub, inputTokens=30, outputTokens=5)
+            request(stub, CONVERSE, purpose="extract")
+        elif call == "stream":
+            stub.stream_reply(model=CHAT, input_tokens=100, output_tokens=5)
+            stream_request(stub)
+        else:
+            stub.reply(model=CHAT, input_tokens=100, output_tokens=5)
+            request(stub)
+    [row] = stub.calls
+    assert (row.error_type, row.cost_usd) == ("MissingUsageError", Decimal(0))
+
+
 @pytest.mark.parametrize("model", [INVOKE, MANTLE], ids=["invoke", "mantle"])
 def test_a_stream_is_one_row_costed_as_the_same_request(model):
     streamed = StubLlm()
@@ -991,7 +1019,7 @@ def test_the_chat_request_carries_the_cache_layout_and_chats_settings():
         parameters_json_schema={"type": "object", "properties": {"q": {"type": "string"}}},
     )
     stub = StubLlm()
-    stub.reply(model=CHAT)
+    stub.reply(model=CHAT, input_tokens=10)
     request(
         stub,
         messages=history,
@@ -1024,7 +1052,7 @@ def test_the_chat_request_carries_the_cache_layout_and_chats_settings():
 
 def test_a_converse_request_carries_no_cache_settings():
     stub = StubLlm()
-    converse_reply(stub)
+    converse_reply(stub, inputTokens=10)
     request(stub, CONVERSE, purpose="extract", system="rules", settings={"max_tokens": 8})
 
     [sent] = stub.converse_requests
@@ -1036,8 +1064,8 @@ def test_a_converse_request_carries_no_cache_settings():
 def test_each_request_is_one_span_of_ours():
     """Pydantic AI's instrumentation is off: its spans would carry venue text (§ 1)."""
     stub = StubLlm()
-    stub.reply(model=CHAT)
-    stub.stream_reply(model=CHAT)
+    stub.reply(model=CHAT, input_tokens=10)
+    stub.stream_reply(model=CHAT, input_tokens=10)
     request(stub, purpose="smoke")
     stream_request(stub)
 
