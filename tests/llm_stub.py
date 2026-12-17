@@ -11,6 +11,8 @@ The real `LlmClient` runs unchanged; only the wire is fake:
   `StubLlm.tool_reply`; what was sent is in `StubLlm.converse_requests`.
 - Embeddings (InvokeModel on the same boto3 client) share that `Stubber`. Queue a response
   with `StubLlm.embed_reply`; the request bodies sent are in `StubLlm.embed_requests`.
+- `StubLlm.function` puts a Pydantic AI `FunctionModel` behind `request` and `stream` instead of
+  the wire, for tests about what a caller does with a response rather than what is sent.
 
 Rows go to `StubLlm.calls` instead of the database, unless a recorder is passed. Spans go to an
 in-memory exporter (`StubLlm.spans`) — exactly what Langfuse would receive.
@@ -34,6 +36,7 @@ from botocore.stub import Stubber
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from pydantic_ai.models.function import FunctionDef, FunctionModel, StreamFunctionDef
 
 from art_curator.db.models import LlmCall
 from art_curator.llm.client import INPUT_TOKENS_HEADER, LlmClient, Recorder, http_client
@@ -235,6 +238,16 @@ class StubLlm:
             },
         )
 
+    def function(
+        self, handler: FunctionDef | None = None, *, stream: StreamFunctionDef | None = None
+    ) -> None:
+        """Answer every `request` and `stream` call with Pydantic AI's `FunctionModel` over
+        `handler` (and `stream`, for streamed calls), whatever spec it names, instead of over the
+        wire. The real client still runs around it: each call is checked, paced, traced and
+        written as a row, priced under the spec it named."""
+        model = FunctionModel(function=handler, stream_function=stream)
+        self.client._model_for = lambda spec: model  # type: ignore[method-assign]
+
 
 def _message(
     text: str,
@@ -333,3 +346,19 @@ def _frame(headers: dict[str, str], payload: bytes) -> bytes:
     lengths = struct.pack(">II", 12 + len(encoded) + len(payload) + 4, len(encoded))
     message = lengths + struct.pack(">I", binascii.crc32(lengths)) + encoded + payload
     return message + struct.pack(">I", binascii.crc32(message))
+
+
+# What `ChatStub` puts in a Messages response that names no token count.
+COUNTED = {"input_tokens": 10, "output_tokens": 5}
+
+
+class ChatStub(StubLlm):
+    """A `StubLlm` whose Messages responses count tokens unless a test says otherwise. `request`
+    and `stream` record a response with no input and no output tokens as a `MissingUsageError`
+    (ADR 0002, decision 3), so a chat test that is not about usage needs some."""
+
+    def reply(self, text: str = "ok", **kwargs: Any) -> None:
+        super().reply(text, **{**COUNTED, **kwargs})
+
+    def stream_reply(self, text: str = "ok", **kwargs: Any) -> None:
+        super().stream_reply(text, **{**COUNTED, **kwargs})

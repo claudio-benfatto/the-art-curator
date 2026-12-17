@@ -1111,7 +1111,7 @@ def eval_curation(
         )
 
     typer.echo("Eval curation")
-    runs, problems = asyncio.run(_eval_curation(scenarios, info))
+    runs, problems = asyncio.run(_eval_curation(scenarios, chat, info))
     if problems:
         typer.echo("FAIL: the scenarios cannot be run as asked.")
         for problem in problems:
@@ -1126,10 +1126,11 @@ def eval_curation(
 
 
 async def _eval_curation(
-    scenarios: list[curation.Scenario], info: curation.RunInfo
+    scenarios: list[curation.Scenario], chat: ModelSpec, info: curation.RunInfo
 ) -> tuple[list[curation.ScenarioRun], list[str]]:
-    """Every scenario's run, or none and why not: a place the scenarios name that cannot be
-    checked, or a semantic arm with nothing embedded by its model to rank."""
+    """Every scenario's run with the curator on `chat`, or none and why not: a place the
+    scenarios name that cannot be checked, or a semantic arm with nothing embedded by its model
+    to rank."""
     llm = get_llm_client()
     sessions = get_sessionmaker()
     if info.per_minute is not None:
@@ -1155,7 +1156,7 @@ async def _eval_curation(
                 sessions,
                 scenario,
                 today=info.today,
-                model=info.model,
+                model=chat,
                 effort=info.effort,
                 embed_model=info.embed_model,
                 judge_model=info.judge_model,
@@ -1262,7 +1263,7 @@ def chat(
                 get_llm_client(),
                 get_sessionmaker(),
                 user_id,
-                model=settings.chat_model.model_id,
+                model=settings.chat_model,
                 effort=settings.chat_effort,
                 embed_model=settings.embed_model.model_id if settings.embed_model else None,
             )

@@ -31,6 +31,8 @@ from typing import Annotated, Any, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic_ai.messages import ToolCallPart, ToolReturnPart
+from pydantic_ai.tools import ToolDefinition
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -195,12 +197,14 @@ class Tool:
     run: Callable[[AsyncSession, ToolContext, Any], Awaitable[dict[str, Any]]]
     writes: bool = False
 
-    def definition(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "description": self.description,
-            "input_schema": flat_schema(self.input),
-        }
+    def definition(self) -> ToolDefinition:
+        """The tool as the model is sent it. `strict` is left unset, so it is not sent: Bedrock's
+        Messages endpoint has none (CLAUDE.md § 5), and the input is validated here instead."""
+        return ToolDefinition(
+            name=self.name,
+            description=self.description,
+            parameters_json_schema=flat_schema(self.input),
+        )
 
 
 SEARCH_DESCRIPTION = (
@@ -249,16 +253,18 @@ class ToolResult:
     content: str  # JSON on success, a sentence the model can act on when `is_error`
     is_error: bool = False
 
-    def block(self, tool_use_id: str) -> dict[str, Any]:
-        """The `tool_result` block that answers the call `tool_use_id`."""
-        block: dict[str, Any] = {
-            "type": "tool_result",
-            "tool_use_id": tool_use_id,
-            "content": self.content,
-        }
-        if self.is_error:
-            block["is_error"] = True
-        return block
+    def part(self, call: ToolCallPart) -> ToolReturnPart:
+        """The part that answers `call`. An error is `outcome='retried'`, as the forced-tool
+        retries send theirs (`llm/tools.py`): Pydantic AI sends it as a `tool_result` with
+        `is_error: true` and our sentence unchanged (ADR 0002, Q8). `RetryFeedbackPart` cannot
+        stand in: it answers no tool call, and the Messages API refuses a `tool_use` left
+        without its `tool_result`."""
+        return ToolReturnPart(
+            tool_name=call.tool_name,
+            content=self.content,
+            tool_call_id=call.tool_call_id,
+            outcome="retried" if self.is_error else "success",
+        )
 
 
 def to_json(value: Any) -> str:

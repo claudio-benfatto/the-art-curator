@@ -622,7 +622,7 @@ WRITE_ONLY_TOOLS = {"remember"}
 
 
 def test_every_agent_tool_is_scanned():
-    assert {tool["name"] for tool in TOOL_DEFINITIONS} == set(AGENT_CALLS) | WRITE_ONLY_TOOLS
+    assert {tool.name for tool in TOOL_DEFINITIONS} == set(AGENT_CALLS) | WRITE_ONLY_TOOLS
 
 
 def test_no_agent_tool_returns_page_text(corpus_db):

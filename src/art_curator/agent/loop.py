@@ -1,16 +1,19 @@
 """The curator's turn: a manual tool loop, capped at MAX_TOOL_ROUNDS (CLAUDE.md § 7).
 
-Each call sends the whole conversation with one cache breakpoint on its last block
-(`cached_tail`, CLAUDE.md § 6), adaptive thinking and a fixed effort. After the last permitted
-round, one more call with `tool_choice: none` makes the model answer with what it has, so the cap
-bounds cost without leaving the user unanswered.
+Each call goes through `LlmClient.request` or `stream` with the whole conversation, as Pydantic AI
+messages (ADR 0002). The client puts one cache breakpoint on the last block of the last message
+and one on the system prompt (CLAUDE.md § 6); the loop asks for thinking at a fixed effort. After
+the last permitted round, one more call with `tool_choice: none` makes the model answer with what
+it has, so the cap bounds cost without leaving the user unanswered.
 
-History is append-only and replayed exactly as the API returned it, thinking blocks and their
-signatures included: Opus 4.5+ keeps earlier thinking in context, and any edit to an earlier block
-breaks the cache from that block on. A turn that fails leaves the conversation as it was.
+History is append-only and replayed exactly as the model returned it: each `ModelResponse` is
+appended as it is, thinking parts and their signatures included. Opus 4.5+ keeps earlier thinking
+in context, and any edit to an earlier block breaks the cache from that block on. A turn that
+fails leaves the conversation as it was.
 
 A turn may open with `notes`: fixed sentences from the server ahead of the user's text, such as
-`prompt.LOCATION_SHARED`. They are text blocks of the user turn, stored and replayed with it.
+`prompt.LOCATION_SHARED`. Each is a `UserPromptPart` of the user turn, so a block of its own on the
+wire, stored and replayed with it.
 
 `iteration_count` (tool rounds) goes on the turn's span and the returned `Turn`; it is the
 evidence for whether the loop is needed at all.
@@ -26,15 +29,29 @@ without the streaming grant.
 """
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from anthropic.types import Message
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    ModelResponseStreamEvent,
+    PartDeltaEvent,
+    PartStartEvent,
+    TextPart,
+    TextPartDelta,
+    ToolCallPart,
+    UserPromptPart,
+)
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.tools import ToolDefinition
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from art_curator.agent.prompt import SYSTEM_PROMPT
 from art_curator.agent.tools import TOOL_DEFINITIONS, CuratorTools, ToolResult, query_embedder
-from art_curator.llm.client import LlmClient, cached_tail, static_prefix
+from art_curator.llm.client import LlmClient
+from art_curator.llm.spec import ModelSpec
 from art_curator.obs import telemetry
 
 MAX_TOOL_ROUNDS = 4
@@ -51,21 +68,21 @@ RunTool = Callable[[str, dict[str, Any]], Awaitable[ToolResult]]
 class Conversation:
     """One conversation, in memory: its opening context and every message as sent."""
 
-    context: str  # frozen at the start: the first block of the first user turn
-    messages: list[dict[str, Any]] = field(default_factory=list)
+    context: str  # frozen at the start: the first part of the first user turn
+    messages: list[ModelMessage] = field(default_factory=list)
 
-    def with_user_text(self, text: str, notes: Sequence[str] = ()) -> list[dict[str, Any]]:
-        """The messages plus `text` as the user's next turn, each of `notes` a block before it.
-        Nothing earlier changes: a turn cut off after its tool results already ends with a user
-        message, and the new blocks join it."""
-        blocks = [{"type": "text", "text": block} for block in (*notes, text)]
+    def with_user_text(self, text: str, notes: Sequence[str] = ()) -> list[ModelMessage]:
+        """The messages plus `text` as the user's next turn, each of `notes` a part before it.
+        Nothing earlier changes: a turn cut off after its tool results already ends with a
+        `ModelRequest`, and the new parts join it, after its tool results (ADR 0002, Q9: they
+        go out as blocks of one user message, in order)."""
+        parts = [UserPromptPart(block) for block in (*notes, text)]
         if not self.messages:
-            context = {"type": "text", "text": self.context}
-            return [{"role": "user", "content": [context, *blocks]}]
+            return [ModelRequest(parts=[UserPromptPart(self.context), *parts])]
         last = self.messages[-1]
-        if last["role"] == "user":
-            return [*self.messages[:-1], {"role": "user", "content": [*last["content"], *blocks]}]
-        return [*self.messages, {"role": "user", "content": blocks}]
+        if isinstance(last, ModelRequest):
+            return [*self.messages[:-1], replace(last, parts=[*last.parts, *parts])]
+        return [*self.messages, ModelRequest(parts=parts)]
 
 
 @dataclass(frozen=True)
@@ -116,9 +133,9 @@ class Curator:
         llm: LlmClient,
         run_tool: RunTool,
         *,
-        model: str,
+        model: ModelSpec,
         effort: str,
-        tool_definitions: list[dict[str, Any]] = TOOL_DEFINITIONS,
+        tool_definitions: Sequence[ToolDefinition] = TOOL_DEFINITIONS,
     ) -> None:
         """`tool_definitions` are what the model is sent; they must match what `run_tool` runs
         (`CuratorTools.definitions`)."""
@@ -153,32 +170,32 @@ class Curator:
         appended just before `TurnDone`: a turn that fails, or that the reader stops reading,
         leaves the conversation as it was, and its model calls are recorded all the same."""
         messages = conversation.with_user_text(text, notes)
-        texts: list[str] = []  # every response's text blocks, in order: the reply
+        texts: list[str] = []  # every response's text parts, in order: the reply
         tool_calls: list[ToolCall] = []
         rounds = 0
         with self._llm.tracer.start_as_current_span("chat.turn") as span:
             trace_id, _ = telemetry.span_ids(span)
             while True:
                 final = rounds == MAX_TOOL_ROUNDS
-                params = self._params(messages, final=final)
+                request = {
+                    "purpose": "chat",
+                    "model": self._model,
+                    "messages": messages,
+                    "system": SYSTEM_PROMPT,
+                    "tools": self._tool_definitions,
+                    "settings": self._settings(final=final),
+                }
                 if stream:
-                    async with self._llm.stream_message(
-                        purpose="chat", model=self._model, **params
-                    ) as response_stream:
+                    async with self._llm.stream(**request) as response_stream:
                         async for event in response_stream:
-                            if (
-                                event.type == "content_block_delta"
-                                and event.delta.type == "text_delta"
-                            ):
-                                yield TextDelta(event.delta.text)
-                        response = await response_stream.get_final_message()
+                            if delta := _text_delta(event):
+                                yield TextDelta(delta)
+                        response = response_stream.get()
                 else:
-                    response = await self._llm.create_message(
-                        purpose="chat", model=self._model, **params
-                    )
-                messages.append({"role": "assistant", "content": _replayable(response)})
-                texts += [block.text for block in response.content if block.type == "text"]
-                calls = [block for block in response.content if block.type == "tool_use"]
+                    response = await self._llm.request(**request)
+                messages.append(response)
+                texts += [part.content for part in response.parts if isinstance(part, TextPart)]
+                calls = [part for part in response.parts if isinstance(part, ToolCallPart)]
                 if not calls:
                     break
                 # Every call is answered, or the next request is refused. A call made despite
@@ -188,41 +205,39 @@ class Curator:
                     if final:
                         result = ToolResult(CAPPED, True)
                     else:
-                        yield ToolRunning(call.name)
+                        yield ToolRunning(call.tool_name)
                         result = await self._run(call)
-                    tool_calls.append(ToolCall(call.name, call.input, result.is_error))
-                    results.append(result.block(call.id))
-                messages.append({"role": "user", "content": results})
+                    tool_calls.append(
+                        ToolCall(call.tool_name, call.args_as_dict(), result.is_error)
+                    )
+                    results.append(result.part(call))
+                messages.append(ModelRequest(parts=results))
                 if final:
                     break
                 rounds += 1
-                if response.stop_reason != "tool_use":  # cut off (max_tokens) after the calls
+                if stop_reason(response) != "tool_use":  # cut off (max_tokens) after the calls
                     break
             span.set_attributes(
                 {
                     "art_curator.iteration_count": rounds,
-                    "art_curator.stop_reason": response.stop_reason or "",
+                    "art_curator.stop_reason": stop_reason(response) or "",
                 }
             )
         conversation.messages = messages
-        yield TurnDone(Turn("\n\n".join(texts), rounds, response.stop_reason, trace_id, tool_calls))
+        turn = Turn("\n\n".join(texts), rounds, stop_reason(response), trace_id, tool_calls)
+        yield TurnDone(turn)
 
-    def _params(self, messages: list[dict[str, Any]], *, final: bool) -> dict[str, Any]:
-        params: dict[str, Any] = {
-            "system": static_prefix(SYSTEM_PROMPT),
-            "tools": self._tool_definitions,
-            "thinking": {"type": "adaptive"},
-            "output_config": {"effort": self._effort},
-            "max_tokens": MAX_TOKENS,
-            "messages": cached_tail(messages),
-        }
+    def _settings(self, *, final: bool) -> ModelSettings:
+        """Unified settings only: the client turns `thinking` into adaptive thinking at that
+        effort on Opus 4.6, and adds the cache breakpoints (ADR 0002, decision 5)."""
+        settings: dict[str, Any] = {"thinking": self._effort, "max_tokens": MAX_TOKENS}
         if final:
-            params["tool_choice"] = {"type": "none"}
-        return params
+            settings["tool_choice"] = "none"
+        return ModelSettings(**settings)
 
-    async def _run(self, call: Any) -> ToolResult:
-        with self._llm.tracer.start_as_current_span(f"tool.{call.name}") as span:
-            result = await self._run_tool(call.name, call.input)
+    async def _run(self, call: ToolCallPart) -> ToolResult:
+        with self._llm.tracer.start_as_current_span(f"tool.{call.tool_name}") as span:
+            result = await self._run_tool(call.tool_name, call.args_as_dict())
             span.set_attribute("art_curator.tool.is_error", result.is_error)
             return result
 
@@ -232,7 +247,7 @@ def curator_for(
     sessions: async_sessionmaker[AsyncSession],
     user_id: int,
     *,
-    model: str,
+    model: ModelSpec,
     effort: str,
     embed_model: str | None,
 ) -> Curator:
@@ -242,7 +257,17 @@ def curator_for(
     return Curator(llm, tools, model=model, effort=effort, tool_definitions=tools.definitions)
 
 
-def _replayable(response: Message) -> list[dict[str, Any]]:
-    """The response's content blocks as request params, as the API returned them: a thinking
-    block keeps its text and signature, a tool call its id and input."""
-    return [block.to_dict(mode="json", exclude_none=True) for block in response.content]
+def stop_reason(response: ModelResponse) -> str | None:
+    """Why the model stopped, in the provider's own words (`tool_use`, `max_tokens`, `end_turn`),
+    as the `llm_calls` row records it: not Pydantic AI's normalised `finish_reason`."""
+    return (response.provider_details or {}).get("finish_reason")
+
+
+def _text_delta(event: ModelResponseStreamEvent) -> str:
+    """The text `event` adds to the reply, or "" if none. A text part's first piece arrives
+    with the part's start, the rest as deltas."""
+    if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
+        return event.part.content
+    if isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
+        return event.delta.content_delta
+    return ""

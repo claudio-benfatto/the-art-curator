@@ -4,6 +4,11 @@ A turn is: `current` loads the user's open conversation (or opens one), `Curator
 it, and `save` appends what the turn added. The history comes back exactly as it was stored, so
 turn n+1's request starts with turn n's, byte for byte, and the cache holds (CLAUDE.md § 6).
 
+Each row holds one Pydantic AI `ModelMessage`, serialised with `ModelMessagesTypeAdapter`, and
+says so in `format` (ADR 0002). Rows written before, in the Messages API's own shape, say
+`anthropic`: migration 0013 ended every conversation that held them, and `current` refuses to
+replay one, since the loop cannot send them.
+
 A conversation ends after `IDLE` without a turn, or once its day is over in SITE_TIMEZONE: its
 context block holds a calendar, and a calendar cannot outlive its day (PLAN.md § 8, Dates). The
 next turn then opens a new one, and what carries over is the profile: the facts `remember` kept,
@@ -22,8 +27,9 @@ first on `(conversation_id, position)` and fails, leaving the first's.
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -36,6 +42,8 @@ from art_curator.db.models import Conversation as ConversationRow
 from art_curator.db.models import Feedback, Message, User
 
 IDLE = timedelta(hours=6)
+# How `messages.content` is written now: one serialised Pydantic AI message a row.
+FORMAT = "pydantic-ai"
 # What ending a conversation leaves of its point: nothing.
 NO_LOCATION = {"location": None, "located_at": None}
 
@@ -123,25 +131,26 @@ class ConversationStore:
         names it by."""
         messages = stored.conversation.messages
         new = messages[stored.saved :]
-        last_reply = max(i for i, message in enumerate(new) if message["role"] == "assistant")
+        last_reply = max(i for i, message in enumerate(new) if message.kind == "response")
         async with self._sessions() as session, session.begin():
-            if stored.saved and messages[stored.saved - 1]["role"] == "user":
+            if stored.saved and isinstance(messages[stored.saved - 1], ModelRequest):
                 # The last turn was cut off after its tool results, and this turn's text joined
-                # that message (`Conversation.with_user_text`): it grew by one block at its end.
+                # that request (`Conversation.with_user_text`): it grew by parts at its end.
                 await session.execute(
                     update(Message)
                     .where(
                         Message.conversation_id == stored.id,
                         Message.position == stored.saved - 1,
                     )
-                    .values(content=messages[stored.saved - 1]["content"])
+                    .values(content=_serialised(messages[stored.saved - 1]))
                 )
             rows = [
                 Message(
                     conversation_id=stored.id,
                     position=stored.saved + i,
-                    role=message["role"],
-                    content=message["content"],
+                    role=_role(message),
+                    format=FORMAT,
+                    content=_serialised(message),
                     trace_id=turn.trace_id,
                     iteration_count=turn.iteration_count if i == last_reply else None,
                 )
@@ -238,10 +247,17 @@ async def _replay(session: AsyncSession, row: ConversationRow) -> StoredConversa
     """`row` as the loop holds a conversation: its context and every message, in order, as
     stored; and, as the turn's notes, `LOCATION_SHARED` if a point was shared since the last
     saved turn began, or before any."""
-    stored = await session.scalars(
-        select(Message).where(Message.conversation_id == row.id).order_by(Message.position)
-    )
-    messages = [{"role": message.role, "content": message.content} for message in stored]
+    stored = (
+        await session.scalars(
+            select(Message).where(Message.conversation_id == row.id).order_by(Message.position)
+        )
+    ).all()
+    if other := {message.format for message in stored} - {FORMAT}:
+        raise ValueError(
+            f"conversation {row.id} holds {', '.join(sorted(other))} messages, which the loop "
+            f"cannot replay; migration 0013 ends such conversations"
+        )
+    messages = ModelMessagesTypeAdapter.validate_python([message.content for message in stored])
     shared_since = row.located_at is not None and (
         not messages or row.located_at > row.last_turn_at
     )
@@ -252,3 +268,14 @@ async def _replay(session: AsyncSession, row: ConversationRow) -> StoredConversa
         started_at=await session.scalar(select(func.now())),
         notes=(LOCATION_SHARED,) if shared_since else (),
     )
+
+
+def _role(message: ModelMessage) -> str:
+    """`user` for what we send (a `ModelRequest`), `assistant` for what the model returned."""
+    return "user" if isinstance(message, ModelRequest) else "assistant"
+
+
+def _serialised(message: ModelMessage) -> dict[str, Any]:
+    """`message` as JSON-ready data, every part kept, in the order the model wrote it."""
+    [data] = ModelMessagesTypeAdapter.dump_python([message], mode="json")
+    return data
