@@ -15,6 +15,8 @@ The real `LlmClient` runs unchanged; only the wire is fake:
   forced-tool answers (ADR 0002, step 3); what each call was sent is in `StubLlm.sent`.
 - Embeddings (InvokeModel on the same boto3 client) share that `Stubber`. Queue a response
   with `StubLlm.embed_reply`; the request bodies sent are in `StubLlm.embed_requests`.
+- `StubLlm.function` puts a Pydantic AI `FunctionModel` behind `request` and `stream` instead of
+  the wire, for tests about what a caller does with a response rather than what is sent.
 
 Rows go to `StubLlm.calls` instead of the database, unless a recorder is passed. Spans go to an
 in-memory exporter (`StubLlm.spans`) — exactly what Langfuse would receive.
@@ -49,6 +51,7 @@ from pydantic_ai.messages import (
     ToolCallPart,
     UserPromptPart,
 )
+from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionDef, FunctionModel, StreamFunctionDef
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition
@@ -56,6 +59,7 @@ from pydantic_ai.usage import RequestUsage
 
 from art_curator.db.models import LlmCall
 from art_curator.llm.client import LlmClient, Recorder, http_client
+from art_curator.llm.spec import ModelSpec
 
 REGION = "eu-west-1"
 STRING_HEADER = b"\x07"  # an event-stream header's value type: string
@@ -249,6 +253,7 @@ class StubLlm:
         output_tokens: int = 1,
         stop_reason: str | None = None,
         more_calls: Sequence[dict[str, Any]] = (),
+        spec: ModelSpec | None = None,
     ) -> None:
         """Script the next `request` to answer with a call of tool `name` with `tool_input`, as
         Pydantic AI reads a Converse response. `None` answers in plain text instead: the model
@@ -257,7 +262,8 @@ class StubLlm:
         same tool in the same reply, with ids `<tool_use_id>_2`, … The tokens default to one
         each, not none: the client refuses a response without a count. Never 0 and 0 either,
         which would have the FunctionModel estimate them from the prompt's length, so a cost
-        would move whenever a prompt does."""
+        would move whenever a prompt does. With `spec`, only that model's calls are answered
+        here (`function`)."""
         if tool_input is None:
             parts: list[TextPart | ToolCallPart] = [TextPart("stub")]
         else:
@@ -274,16 +280,19 @@ class StubLlm:
                 finish_reason=FINISH_REASONS[stop_reason],
                 provider_response_id=request_id,
                 provider_details={"finish_reason": stop_reason},
-            )
+            ),
+            spec,
         )
 
-    def refuse(self, status: int = 429, code: str = "ThrottlingException") -> None:
+    def refuse(
+        self, status: int = 429, code: str = "ThrottlingException", *, spec: ModelSpec | None = None
+    ) -> None:
         """Script the next `request` to be refused by the endpoint, as Pydantic AI reports it."""
         body = {"Error": {"Code": code, "Message": "stub"}}
-        self._queue(ModelHTTPError(status, "stub", body))
+        self._queue(ModelHTTPError(status, "stub", body), spec)
 
-    def _queue(self, answer: ModelResponse | Exception) -> None:
-        self.function(self._answer)
+    def _queue(self, answer: ModelResponse | Exception, spec: ModelSpec | None) -> None:
+        self.function(self._answer, spec=spec)
         self._script.append(answer)
 
     def _answer(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -314,13 +323,28 @@ class StubLlm:
         )
 
     def function(
-        self, handler: FunctionDef | None = None, *, stream: StreamFunctionDef | None = None
+        self,
+        handler: FunctionDef | None = None,
+        *,
+        stream: StreamFunctionDef | None = None,
+        spec: ModelSpec | None = None,
     ) -> None:
         """Answer every `request` (with `handler`) and `stream` (with `stream`) from now on with
         a Pydantic AI `FunctionModel`, whatever the spec. Only the model is replaced: the real
-        client still checks the call, writes the row and prices it under the spec."""
-        model = FunctionModel(function=handler, stream_function=stream)
-        self.client._model_for = lambda spec: model  # type: ignore[method-assign]
+        client still checks the call, writes the row and prices it under the spec.
+
+        With `spec`, only that model's calls are answered here, and every other spec keeps its
+        real model over the wire stubs: a test can script the curator over the wire and its
+        judge here. The last call's choice holds."""
+        scripted = FunctionModel(function=handler, stream_function=stream)
+        client = self.client
+
+        def model_for(asked: ModelSpec) -> Model:
+            if spec is None or asked == spec:
+                return scripted
+            return LlmClient._model_for(client, asked)
+
+        client._model_for = model_for  # type: ignore[method-assign]
 
 
 def _message(
@@ -420,3 +444,19 @@ def _frame(headers: dict[str, str], payload: bytes) -> bytes:
     lengths = struct.pack(">II", 12 + len(encoded) + len(payload) + 4, len(encoded))
     message = lengths + struct.pack(">I", binascii.crc32(lengths)) + encoded + payload
     return message + struct.pack(">I", binascii.crc32(message))
+
+
+# What `ChatStub` puts in a Messages response that names no token count.
+COUNTED = {"input_tokens": 10, "output_tokens": 5}
+
+
+class ChatStub(StubLlm):
+    """A `StubLlm` whose Messages responses count tokens unless a test says otherwise. `request`
+    and `stream` record a response with no input and no output tokens as a `MissingUsageError`
+    (ADR 0002, decision 3), so a chat test that is not about usage needs some."""
+
+    def reply(self, text: str = "ok", **kwargs: Any) -> None:
+        super().reply(text, **{**COUNTED, **kwargs})
+
+    def stream_reply(self, text: str = "ok", **kwargs: Any) -> None:
+        super().stream_reply(text, **{**COUNTED, **kwargs})

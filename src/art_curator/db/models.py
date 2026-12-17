@@ -69,6 +69,9 @@ EMBED_DIMENSIONS = 1024
 PLACE_KINDS = ("barri", "district", "municipality")
 
 MESSAGE_ROLES = ("user", "assistant")
+# The shape `messages.content` is in: `anthropic`, a list of the Messages API's content blocks
+# (rows written before migration 0013); `pydantic-ai`, one serialised Pydantic AI message.
+MESSAGE_FORMATS = ("anthropic", "pydantic-ai")
 FEEDBACK_RATINGS = ("good", "bad")
 # What a remembered fact is about (`agent/profile.py`); the `remember` tool offers these and no
 # others, so a new topic needs a migration.
@@ -464,9 +467,13 @@ class Conversation(Base):
 
 
 class Message(Base):
-    """One API message of a conversation, `content` exactly as sent and received: thinking blocks
+    """One message of a conversation, `content` exactly as sent and received: thinking parts
     with their signatures, tool calls, tool results. The loop replays them unchanged, since any
     edit to history breaks the cache from that point on (CLAUDE.md § 6).
+
+    `format` says what `content` holds (MESSAGE_FORMATS). New rows are one serialised Pydantic AI
+    `ModelMessage` (ADR 0002): `role` is `user` for a `ModelRequest`, `assistant` for a
+    `ModelResponse`. It has no default, so every writer names it.
 
     `content` is `json`, not `jsonb`: `jsonb` reorders an object's keys, so a tool call's input
     would come back in another order than the model wrote it, and the replayed request would no
@@ -481,7 +488,9 @@ class Message(Base):
     conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
     position: Mapped[int]  # 0, 1, 2… within the conversation
     role: Mapped[str]  # one of MESSAGE_ROLES
-    content: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    format: Mapped[str]  # one of MESSAGE_FORMATS
+    # A list of content blocks (`anthropic`) or one message's object (`pydantic-ai`).
+    content: Mapped[Any] = mapped_column(JSON)
     trace_id: Mapped[str | None]
     iteration_count: Mapped[int | None]
     created_at: Mapped[datetime] = _created_at()
@@ -489,6 +498,7 @@ class Message(Base):
     __table_args__ = (
         UniqueConstraint("conversation_id", "position"),
         CheckConstraint(_one_of("role", MESSAGE_ROLES), name="role"),
+        CheckConstraint(_one_of("format", MESSAGE_FORMATS), name="format"),
         CheckConstraint(
             "iteration_count IS NULL OR role = 'assistant'", name="iteration_count_on_reply"
         ),

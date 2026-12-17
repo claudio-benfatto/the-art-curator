@@ -67,6 +67,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_ai.messages import ERROR_OUTCOMES, ModelMessage, ToolCallPart, ToolReturnPart
 
 from art_curator.agent.prompt import WEEKDAYS
 from art_curator.db.models import PROFILE_TOPICS
@@ -376,22 +377,24 @@ def load_scenarios(text: str | None = None) -> Scenarios:
 # --- what a turn did -----------------------------------------------------------------------------
 
 
-def tool_uses(messages: Iterable[Mapping[str, Any]]) -> list[ToolUse]:
-    """Every tool call in `messages`, paired with the result that answered it, in order."""
-    calls: dict[str, dict[str, Any]] = {}
-    results: dict[str, dict[str, Any]] = {}
+def tool_uses(messages: Iterable[ModelMessage]) -> list[ToolUse]:
+    """Every tool call in `messages`, paired with the result that answered it, in order. A call
+    is paired by its `tool_call_id`; an error is a result whose outcome reached the model as one
+    (`failed`, or `retried`)."""
+    calls: dict[str, ToolCallPart] = {}
+    results: dict[str, ToolReturnPart] = {}
     for message in messages:
-        for block in message["content"]:
-            if block.get("type") == "tool_use":
-                calls[block["id"]] = block
-            elif block.get("type") == "tool_result":
-                results[block["tool_use_id"]] = block
+        for part in message.parts:
+            if isinstance(part, ToolCallPart):
+                calls[part.tool_call_id] = part
+            elif isinstance(part, ToolReturnPart):
+                results[part.tool_call_id] = part
     return [
         ToolUse(
-            name=call["name"],
-            input=call["input"],
-            result=results[call_id]["content"],
-            is_error=results[call_id].get("is_error", False),
+            name=call.tool_name,
+            input=call.args_as_dict(),
+            result=results[call_id].model_response_str(wrap_if_error=False),
+            is_error=results[call_id].outcome in ERROR_OUTCOMES,
         )
         for call_id, call in calls.items()
         if call_id in results

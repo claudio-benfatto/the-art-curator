@@ -1,4 +1,6 @@
+import pytest
 from alembic import command
+from sqlalchemy.exc import IntegrityError
 
 from art_curator.db.models import Base
 from tests.db import alembic_config, run_sql
@@ -43,3 +45,46 @@ def test_geography_distance_is_in_metres(migrated_db):
         "  ST_GeogFromText('SRID=4326;POINT(2.1600 41.3685)'))",
     )
     assert 1_500 < metres < 2_500
+
+
+def test_message_format_marks_old_rows_and_ends_open_conversations(fresh_database):
+    """0013: the rows already there say `anthropic`, every open conversation is ended with its
+    point dropped, and a new row must name its format."""
+    with fresh_database() as url:
+        cfg = alembic_config(url)
+        command.upgrade(cfg, "0012")
+        run_sql(
+            url,
+            "INSERT INTO users (client, external_id) VALUES ('test', 'u')",
+            "INSERT INTO conversations (user_id, context, day, location, located_at) "
+            "SELECT id, 'ctx', DATE '2026-12-17', "
+            "ST_GeogFromText('SRID=4326;POINT(2.17 41.38)'), now() FROM users",
+            "INSERT INTO conversations (user_id, context, day, ended_at) "
+            "SELECT id, 'ctx', DATE '2026-12-16', TIMESTAMPTZ '2026-12-16 20:00+01' FROM users",
+            "INSERT INTO messages (conversation_id, position, role, content) "
+            """SELECT id, 0, 'user', '[{"type": "text", "text": "Hola"}]' FROM conversations""",
+        )
+
+        command.upgrade(cfg, "0013")
+
+        [conversations, formats] = run_sql(
+            url,
+            "SELECT ended_at IS NOT NULL, ended_at = TIMESTAMPTZ '2026-12-16 20:00+01', "
+            "location IS NULL, located_at IS NULL FROM conversations ORDER BY id",
+            "SELECT DISTINCT format FROM messages",
+        )
+        # The open one is ended now and loses its point; the ended one keeps its end.
+        assert conversations == [(True, False, True, True), (True, True, True, True)]
+        assert formats == [("anthropic",)]
+        with pytest.raises(IntegrityError):
+            run_sql(
+                url,
+                "INSERT INTO messages (conversation_id, position, role, content) "
+                "SELECT id, 1, 'user', '{}' FROM conversations LIMIT 1",
+            )
+        with pytest.raises(IntegrityError):
+            run_sql(
+                url,
+                "INSERT INTO messages (conversation_id, position, role, format, content) "
+                "SELECT id, 1, 'user', 'openai', '{}' FROM conversations LIMIT 1",
+            )

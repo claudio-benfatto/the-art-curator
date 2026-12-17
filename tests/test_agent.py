@@ -28,9 +28,11 @@ from datetime import date, timedelta
 from itertools import pairwise
 from typing import Any
 
+import pydantic_core
 import pytest
 from alembic import command
-from anthropic import APIStatusError
+from pydantic_ai.exceptions import ModelAPIError
+from pydantic_ai.messages import ModelRequest, ModelResponse, ToolReturnPart
 from sqlalchemy import text as sql_text
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -74,9 +76,10 @@ from art_curator.llm.spec import ModelSpec
 from art_curator.queries import events as q
 from tests.corpus import EMBEDDED_BY, vector
 from tests.db import alembic_config, run_sql
-from tests.llm_stub import StubLlm
+from tests.llm_stub import ChatStub, StubLlm
 
 CHAT = "global.anthropic.claude-opus-4-6-v1"
+CHAT_SPEC = ModelSpec("bedrock-invoke", CHAT)
 TODAY = date(2026, 11, 11)  # a Wednesday
 SEARCH = {"date_from": "2026-11-14", "date_to": "2026-11-15", "near": "Poblenou"}
 NOBODY = 0  # the user a read-only tool runs for: it reads nothing of theirs
@@ -119,7 +122,7 @@ class NoDatabase:
 
 def turns(stub: StubLlm, tools: Any, *texts: str) -> tuple[Conversation, list[Turn]]:
     """Run `texts` as consecutive user turns of one conversation, in one event loop."""
-    curator = Curator(stub.client, tools, model=CHAT, effort="medium")
+    curator = Curator(stub.client, tools, model=CHAT_SPEC, effort="medium")
     conversation = Conversation(conversation_context(TODAY))
 
     async def main() -> list[Turn]:
@@ -136,6 +139,15 @@ def cache_marks(request: dict[str, Any]) -> list[tuple[int, int]]:
         for b, block in enumerate(message["content"])
         if "cache_control" in block
     ]
+
+
+def without_titles(schema: Any) -> Any:
+    """`schema` without pydantic's `title` keywords (no property here is called `title`)."""
+    if isinstance(schema, list):
+        return [without_titles(item) for item in schema]
+    if isinstance(schema, dict):
+        return {k: without_titles(v) for k, v in schema.items() if k != "title"}
+    return schema
 
 
 def without_marks(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -155,7 +167,7 @@ def without_marks(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def test_cap_holds_and_the_last_call_may_not_use_tools():
-    stub = StubLlm()
+    stub = ChatStub()
     for n in range(MAX_TOOL_ROUNDS):
         stub.reply(content=[tool_use(f"call_{n}")], stop_reason="tool_use")
     stub.reply(content=[text("Here is what I found.")])
@@ -165,13 +177,13 @@ def test_cap_holds_and_the_last_call_may_not_use_tools():
 
     assert len(tools.calls) == MAX_TOOL_ROUNDS == turn.iteration_count
     assert len(stub.requests) == MAX_TOOL_ROUNDS + 1
-    assert all("tool_choice" not in r for r in stub.requests[:-1])
+    assert all(r["tool_choice"] == {"type": "auto"} for r in stub.requests[:-1])
     assert stub.requests[-1]["tool_choice"] == {"type": "none"}
     assert turn.reply == "Here is what I found."
 
 
 def test_a_call_made_after_the_cap_is_answered_but_not_run():
-    stub = StubLlm()
+    stub = ChatStub()
     for n in range(MAX_TOOL_ROUNDS + 1):  # the last one despite tool_choice: none
         stub.reply(content=[tool_use(f"call_{n}")], stop_reason="tool_use")
     tools = FakeTools()
@@ -179,17 +191,17 @@ def test_a_call_made_after_the_cap_is_answered_but_not_run():
     conversation, [turn] = turns(stub, tools, "Saturday?")
 
     assert len(tools.calls) == MAX_TOOL_ROUNDS == turn.iteration_count
-    [result] = conversation.messages[-1]["content"]
-    assert result == {
-        "type": "tool_result",
-        "tool_use_id": f"call_{MAX_TOOL_ROUNDS}",
-        "content": CAPPED,
-        "is_error": True,
-    }
+    [result] = conversation.messages[-1].parts
+    assert isinstance(result, ToolReturnPart)
+    assert (result.tool_call_id, result.content, result.outcome) == (
+        f"call_{MAX_TOOL_ROUNDS}",
+        CAPPED,
+        "retried",
+    )
 
 
 def test_a_reply_without_tools_is_one_call_and_no_rounds():
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(content=[thinking(), text("Where will you be on Saturday?")])
 
     _, [turn] = turns(stub, FakeTools(), "Anything good on?")
@@ -199,7 +211,7 @@ def test_a_reply_without_tools_is_one_call_and_no_rounds():
 
 
 def test_parallel_calls_are_one_round_answered_in_one_message():
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(
         content=[tool_use("a"), tool_use("b", "get_events", ids=["x:1"])], stop_reason="tool_use"
     )
@@ -208,13 +220,13 @@ def test_parallel_calls_are_one_round_answered_in_one_message():
     conversation, [turn] = turns(stub, FakeTools(), "Saturday?")
 
     assert turn.iteration_count == 1
-    results = conversation.messages[2]["content"]
-    assert [r["tool_use_id"] for r in results] == ["a", "b"]
+    results = conversation.messages[2].parts
+    assert [r.tool_call_id for r in results] == ["a", "b"]
     assert [c.name for c in turn.tool_calls] == ["search_events", "get_events"]
 
 
 def test_a_reply_cut_off_after_its_calls_ends_the_turn_and_the_next_text_joins_it():
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(content=[tool_use("a")], stop_reason="max_tokens")
     stub.reply(content=[text("Sorry, again:")])
 
@@ -224,13 +236,13 @@ def test_a_reply_cut_off_after_its_calls_ends_the_turn_and_the_next_text_joins_i
     # The tool result and the next text are one user turn: roles still alternate.
     user = stub.requests[1]["messages"][2]
     assert [b["type"] for b in user["content"]] == ["tool_result", "text"]
-    assert [m["role"] for m in conversation.messages] == ["user", "assistant", "user", "assistant"]
+    assert [m.kind for m in conversation.messages] == ["request", "response", "request", "response"]
 
 
 def test_an_answer_given_alongside_a_tool_call_is_the_reply():
     """The model answers and remembers in one response, then ends with nothing more: the user
     was answered, and the reply says so (eval-curation, 2026-11-23)."""
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(
         content=[thinking(), text("Neither record says."), tool_use("a", "remember")],
         stop_reason="tool_use",
@@ -243,11 +255,37 @@ def test_an_answer_given_alongside_a_tool_call_is_the_reply():
     assert (turn.iteration_count, turn.stop_reason) == (1, "end_turn")
 
 
+def test_a_refusal_ends_the_turn_with_no_reply_and_is_kept():
+    """A `FunctionModel` behind the real client: what the loop does with a response, whatever
+    the wire. The refusal is the turn's stop reason, and its row is still written and priced."""
+    stub = StubLlm()
+    sent: list[list[str]] = []
+
+    def refuse(messages: list[Any], info: Any) -> ModelResponse:
+        sent.append([tool.name for tool in info.function_tools])
+        return ModelResponse(parts=[], provider_details={"finish_reason": "refusal"})
+
+    stub.function(refuse)
+
+    conversation, [turn] = turns(stub, FakeTools(), "Something it will not answer")
+
+    assert (turn.reply, turn.iteration_count, turn.stop_reason) == ("", 0, "refusal")
+    assert sent == [["search_events", "get_events", "remember"]]
+    assert [m.kind for m in conversation.messages] == ["request", "response"]
+    [row] = stub.calls
+    assert (row.purpose, row.model, row.stop_reason, row.error_type) == (
+        "chat",
+        CHAT,
+        "refusal",
+        None,
+    )
+
+
 # --- bad input → is_error ------------------------------------------------------------------------
 
 
 def test_bad_input_goes_back_to_the_model_as_an_error():
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(
         content=[tool_use("a", date_from="Saturday", date_to="2026-11-15")],
         stop_reason="tool_use",
@@ -258,7 +296,8 @@ def test_bad_input_goes_back_to_the_model_as_an_error():
 
     [result] = stub.requests[1]["messages"][2]["content"]
     assert result["is_error"] is True and result["tool_use_id"] == "a"
-    assert result["content"].startswith("Invalid input: date_from")
+    [sent] = result["content"]  # our sentence, unwrapped (ADR 0002, Q8)
+    assert sent["text"].startswith("Invalid input: date_from")
     assert turn.tool_calls[0].is_error
     assert turn.reply == "Which Saturday?"
 
@@ -292,7 +331,7 @@ def test_invalid_calls_never_reach_the_database(name, tool_input, expected):
 
 
 def test_every_call_has_one_breakpoint_on_its_last_block():
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(content=[thinking(), tool_use("a")], stop_reason="tool_use")
     stub.reply(content=[text("Two picks.")])
     stub.reply(content=[text("The second one is free.")])
@@ -303,14 +342,16 @@ def test_every_call_has_one_breakpoint_on_its_last_block():
     for request in stub.requests:
         last = len(request["messages"]) - 1
         assert cache_marks(request) == [(last, len(request["messages"][last]["content"]) - 1)]
-        assert request["system"][-1]["cache_control"] == {"type": "ephemeral"}
-    # The breakpoint moves; it is never left behind in the conversation itself.
-    assert cache_marks({"messages": conversation.messages}) == []
+        assert request["system"][-1]["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
+        assert "cache_control" not in request  # InvokeModel refuses the top-level one
+    # The client adds the breakpoint as it sends; the conversation holds no `CachePoint`.
+    requests = [m for m in conversation.messages if isinstance(m, ModelRequest)]
+    assert all(isinstance(part.content, str) for m in requests for part in m.parts)
 
 
 def test_each_request_starts_with_the_previous_one():
     """Caching is a prefix match: call n+1 must repeat call n byte for byte, breakpoint aside."""
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(content=[thinking(), tool_use("a")], stop_reason="tool_use")
     stub.reply(content=[thinking("Two fit.", "sig-2"), text("Two picks.")])
     stub.reply(content=[text("The second one.")])
@@ -325,7 +366,8 @@ def test_each_request_starts_with_the_previous_one():
 
 def test_the_static_prefix_holds_no_date():
     assert TODAY.isoformat() not in SYSTEM_PROMPT
-    assert "2026" not in SYSTEM_PROMPT and "2026" not in json.dumps(TOOL_DEFINITIONS)
+    assert "2026" not in SYSTEM_PROMPT
+    assert b"2026" not in pydantic_core.to_json(TOOL_DEFINITIONS)
 
 
 # --- thinking, effort and history ----------------------------------------------------------------
@@ -333,7 +375,7 @@ def test_the_static_prefix_holds_no_date():
 
 def test_thinking_blocks_are_replayed_unchanged():
     first = [thinking("Poblenou first, then the Born.", "sig-abc=="), tool_use("a")]
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(content=first, stop_reason="tool_use")
     stub.reply(content=[text("Two picks.")])
 
@@ -344,20 +386,20 @@ def test_thinking_blocks_are_replayed_unchanged():
 
 
 def test_every_call_asks_for_adaptive_thinking_and_the_configured_effort():
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(content=[tool_use("a")], stop_reason="tool_use")
     stub.reply(content=[text("Done.")])
 
     turns(stub, FakeTools(), "Saturday?")
 
     for request in stub.requests:
-        assert request["thinking"] == {"type": "adaptive"}
+        assert request["thinking"]["type"] == "adaptive"
         assert request["output_config"] == {"effort": "medium"}
         assert "budget_tokens" not in json.dumps(request)
 
 
 def test_the_conversation_opens_with_its_context_then_the_user_text():
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(content=[text("Hello.")])
 
     turns(stub, FakeTools(), "Hola")
@@ -367,11 +409,11 @@ def test_the_conversation_opens_with_its_context_then_the_user_text():
 
 
 def test_a_failed_call_leaves_the_conversation_as_it_was():
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(content=[text("Hello.")])
     stub.fail(500)
     stub.reply(content=[text("Back.")])
-    curator = Curator(stub.client, FakeTools(), model=CHAT, effort="medium")
+    curator = Curator(stub.client, FakeTools(), model=CHAT_SPEC, effort="medium")
     conversation = Conversation(conversation_context(TODAY))
 
     async def main() -> Turn:
@@ -387,7 +429,7 @@ def test_a_failed_call_leaves_the_conversation_as_it_was():
 
 
 def test_a_turn_is_one_trace_with_its_iteration_count():
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(content=[tool_use("a")], stop_reason="tool_use")
     stub.reply(content=[tool_use("b", "get_events", ids=["x:1"])], stop_reason="tool_use")
     stub.reply(content=[text("Done.")])
@@ -412,7 +454,7 @@ ANSWER = "Two shows near Poblenou on Saturday."
 
 def streamed_turn(stub: StubLlm, *texts: str) -> tuple[Conversation, list[list[TurnEvent]]]:
     """`turns`, streamed: each turn's events, as `/chat` reads them."""
-    curator = Curator(stub.client, FakeTools(), model=CHAT, effort="medium")
+    curator = Curator(stub.client, FakeTools(), model=CHAT_SPEC, effort="medium")
     conversation = Conversation(conversation_context(TODAY))
 
     async def main() -> list[list[TurnEvent]]:
@@ -422,13 +464,14 @@ def streamed_turn(stub: StubLlm, *texts: str) -> tuple[Conversation, list[list[T
 
 
 def test_a_streamed_turn_yields_tools_as_they_run_and_text_as_it_comes():
-    streamed, unstreamed = StubLlm(), StubLlm()
+    streamed, unstreamed = ChatStub(), ChatStub()
     for queue in (streamed.stream_reply, unstreamed.reply):
         queue(content=LOOKING, stop_reason="tool_use", model=CHAT)
         queue(ANSWER, model=CHAT)
+        queue("Sunday too.", model=CHAT)
 
-    conversation, [events] = streamed_turn(streamed, "Saturday near Poblenou?")
-    same, [turn] = turns(unstreamed, FakeTools(), "Saturday near Poblenou?")
+    _, [events, _] = streamed_turn(streamed, "Saturday near Poblenou?", "And Sunday?")
+    _, [turn, _] = turns(unstreamed, FakeTools(), "Saturday near Poblenou?", "And Sunday?")
 
     running = events.index(ToolRunning("search_events"))
     before, after = events[:running], events[running + 1 : -1]
@@ -440,19 +483,19 @@ def test_a_streamed_turn_yields_tools_as_they_run_and_text_as_it_comes():
     done = events[-1]
     assert isinstance(done, TurnDone)
     assert replace(done.turn, trace_id=None) == replace(turn, trace_id=None)
-    # The same requests, and the same history kept, as the turn unstreamed.
+    # The same requests as the turn unstreamed, the next turn's included: the history kept is
+    # sent the same, though a streamed tool call holds its arguments as JSON text, not a dict.
     assert streamed.requests == unstreamed.requests
-    assert conversation.messages == same.messages
     assert all(p.endswith("/invoke-with-response-stream") for p in streamed.paths)
-    assert [row.error_type for row in streamed.calls] == [None, None]
+    assert [row.error_type for row in streamed.calls] == [None, None, None]
 
 
 def test_a_streamed_turn_the_reader_abandons_keeps_nothing_and_records_its_calls():
     # A client that disconnects mid-reply: /chat stops reading and closes the generator.
-    stub = StubLlm()
+    stub = ChatStub()
     stub.stream_reply(content=LOOKING, stop_reason="tool_use", model=CHAT, input_tokens=50)
     stub.stream_reply(ANSWER, model=CHAT, input_tokens=70)
-    curator = Curator(stub.client, FakeTools(), model=CHAT, effort="medium")
+    curator = Curator(stub.client, FakeTools(), model=CHAT_SPEC, effort="medium")
     conversation = Conversation(conversation_context(TODAY))
 
     async def main() -> None:
@@ -472,10 +515,10 @@ def test_a_streamed_turn_the_reader_abandons_keeps_nothing_and_records_its_calls
 
 
 def test_a_stream_that_breaks_fails_the_turn_and_keeps_nothing():
-    stub = StubLlm()
+    stub = ChatStub()
     stub.stream_reply(ANSWER, model=CHAT, break_after=3, input_tokens=70)
 
-    with pytest.raises(APIStatusError):
+    with pytest.raises(ModelAPIError):
         streamed_turn(stub, "Saturday?")
     [row] = stub.calls
     assert (row.input_tokens, row.error_type is not None) == (70, True)
@@ -495,15 +538,15 @@ def test_the_calendar_names_each_day_from_today():
 
 
 def test_tool_definitions_are_self_contained_and_match_the_queries():
-    by_name = {tool["name"]: tool for tool in TOOL_DEFINITIONS}
+    by_name = {tool.name: tool.parameters_json_schema for tool in TOOL_DEFINITIONS}
 
     assert list(by_name) == ["search_events", "get_events", "remember"]
-    assert "$ref" not in json.dumps(TOOL_DEFINITIONS)
-    search = by_name["search_events"]["input_schema"]
+    assert b"$ref" not in pydantic_core.to_json(TOOL_DEFINITIONS)
+    search = by_name["search_events"]
     assert search["required"] == ["date_from", "date_to"]
     assert search["properties"]["kinds"]["anyOf"][0]["items"]["enum"] == list(q.KINDS)
-    assert by_name["get_events"]["input_schema"]["properties"]["ids"]["maxItems"] == q.MAX_HYDRATE
-    remember = by_name["remember"]["input_schema"]
+    assert by_name["get_events"]["properties"]["ids"]["maxItems"] == q.MAX_HYDRATE
+    remember = by_name["remember"]
     assert remember["required"] == ["topic", "fact"]
     assert remember["properties"]["topic"]["enum"] == list(PROFILE_TOPICS)
 
@@ -565,20 +608,18 @@ def test_dates_the_wrong_way_round_are_an_error(corpus_db):
 
 
 def test_with_an_embedder_search_takes_a_query_and_nothing_else_changes():
-    plain = {tool["name"]: tool for tool in TOOL_DEFINITIONS}
-    ranked = {tool["name"]: tool for tool in RANKED_TOOL_DEFINITIONS}
+    plain = {tool.name: tool for tool in TOOL_DEFINITIONS}
+    ranked = {tool.name: tool for tool in RANKED_TOOL_DEFINITIONS}
 
     assert list(ranked) == list(plain)
     assert {name: ranked[name] for name in ("get_events", "remember")} == {
         name: plain[name] for name in ("get_events", "remember")
     }
-    search, plain_search = ranked["search_events"], plain["search_events"]
-    assert set(search["input_schema"]["properties"]) == {
-        *plain_search["input_schema"]["properties"],
-        "query",
-    }
-    assert search["input_schema"]["required"] == plain_search["input_schema"]["required"]
-    assert "query" not in json.dumps(TOOL_DEFINITIONS)
+    search = ranked["search_events"].parameters_json_schema
+    plain_search = plain["search_events"].parameters_json_schema
+    assert set(search["properties"]) == {*plain_search["properties"], "query"}
+    assert search["required"] == plain_search["required"]
+    assert b"query" not in pydantic_core.to_json(TOOL_DEFINITIONS)
 
 
 def test_without_an_embedder_a_query_is_invalid_input():
@@ -595,19 +636,28 @@ def test_without_an_embedder_a_query_is_invalid_input():
     ids=["filters", "semantic"],
 )
 def test_the_curator_is_sent_the_tools_it_runs(embed_model, sent):
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(content=[text("Hello.")])
     curator = curator_for(
-        stub.client, NoDatabase(), NOBODY, model=CHAT, effort="medium", embed_model=embed_model
+        stub.client, NoDatabase(), NOBODY, model=CHAT_SPEC, effort="medium", embed_model=embed_model
     )
 
     asyncio.run(curator.turn(Conversation(conversation_context(TODAY)), "Hi"))
 
-    assert stub.requests[0]["tools"] == sent
+    # In the same order, with no `strict` (CLAUDE.md § 5). Pydantic AI's Anthropic profile drops
+    # pydantic's `title`s from the schemas, and changes nothing else.
+    assert stub.requests[0]["tools"] == [
+        {
+            "name": t.name,
+            "description": t.description,
+            "input_schema": without_titles(t.parameters_json_schema),
+        }
+        for t in sent
+    ]
 
 
 def test_a_query_the_endpoint_cannot_embed_says_to_search_without_it():
-    stub = StubLlm()
+    stub = ChatStub()
     stub.converse_stub.add_client_error("invoke_model", service_error_code="ThrottlingException")
 
     with pytest.raises(RankingUnavailable, match="search again without `query`"):
@@ -616,7 +666,7 @@ def test_a_query_the_endpoint_cannot_embed_says_to_search_without_it():
 
 def test_a_search_with_a_query_keeps_what_is_closest_to_it(corpus_db):
     """The query comes back along the first axis, Col·lecció's direction in the corpus."""
-    stub = StubLlm()
+    stub = ChatStub()
     stub.embed_reply({"embeddings": [vector(1.0)]}, input_tokens=3)
 
     async def main() -> ToolResult:
@@ -673,7 +723,7 @@ def kept(url: URL, stub: StubLlm, tools: Any, user: str, *steps: str | Point) ->
     async def main() -> list[Turn]:
         engine = create_async_engine(url)
         store = ConversationStore(async_sessionmaker(engine, expire_on_commit=False))
-        curator = Curator(stub.client, tools, model=CHAT, effort="medium")
+        curator = Curator(stub.client, tools, model=CHAT_SPEC, effort="medium")
         try:
             user_id = await store.user("test", user)
             done = []
@@ -707,7 +757,7 @@ def two_turns(stub: StubLlm) -> None:
 
 
 def test_a_resumed_turn_starts_with_the_last_request_byte_for_byte(conversations_db):
-    stub = StubLlm()
+    stub = ChatStub()
     two_turns(stub)
 
     kept(conversations_db, stub, FakeTools(), "bytes", "Saturday?", "Which is closer?")
@@ -716,14 +766,14 @@ def test_a_resumed_turn_starts_with_the_last_request_byte_for_byte(conversations
     for before, after in zip(stub.requests, stub.requests[1:], strict=False):
         assert serialized(after).startswith(serialized(before)[:-1])  # up to the closing ]
     # Replayed from the database, every request is the one an in-memory conversation sends.
-    memory = StubLlm()
+    memory = ChatStub()
     two_turns(memory)
     turns(memory, FakeTools(), "Saturday?", "Which is closer?")
     assert [serialized(r) for r in stub.requests] == [serialized(r) for r in memory.requests]
 
 
 def test_each_message_is_a_row_with_its_turn_and_the_reply_its_rounds(conversations_db):
-    stub = StubLlm()
+    stub = ChatStub()
     two_turns(stub)
 
     first, second = kept(conversations_db, stub, FakeTools(), "rows", "Saturday?", "Closer?")
@@ -745,20 +795,26 @@ def test_each_message_is_a_row_with_its_turn_and_the_reply_its_rounds(conversati
 
 
 def test_a_cut_off_turn_is_completed_by_the_next_text(conversations_db):
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(content=[tool_use("a")], stop_reason="max_tokens")
     stub.reply(content=[text("Sorry, again:")])
 
     kept(conversations_db, stub, FakeTools(), "cut", "Saturday?", "Go on")
 
     # The stored tool results grew by the next text, which went out as one user turn.
-    [[(blocks,)]] = run_sql(
+    [[(stored, message_format)]] = run_sql(
         conversations_db,
-        "SELECT m.content::text FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+        "SELECT m.content::text, m.format FROM messages m "
+        "JOIN conversations c ON c.id = m.conversation_id "
         "JOIN users u ON u.id = c.user_id WHERE u.external_id = 'cut' AND m.position = 2",
     )
-    assert [b["type"] for b in json.loads(blocks)] == ["tool_result", "text"]
-    assert without_marks(stub.requests[1]["messages"])[2]["content"] == json.loads(blocks)
+    assert message_format == "pydantic-ai"
+    request = json.loads(stored)
+    assert request["kind"] == "request"
+    assert [p["part_kind"] for p in request["parts"]] == ["tool-return", "user-prompt"]
+    sent = stub.requests[1]["messages"][2]
+    assert (sent["role"], [b["type"] for b in sent["content"]]) == ("user", ["tool_result", "text"])
+    assert sent["content"][1]["text"] == request["parts"][1]["content"] == "Go on"
 
 
 def test_a_conversation_ends_after_idle_hours_or_when_its_day_is_over(conversations_db):
@@ -794,12 +850,38 @@ def test_a_conversation_ends_after_idle_hours_or_when_its_day_is_over(conversati
     assert rows == [(first, True), (after_idle, True), (next_day, False)]
 
 
+def test_a_conversation_in_the_old_format_is_never_replayed(conversations_db):
+    """Rows in the Messages API's own shape cannot be sent by the loop. Migration 0013 ended
+    every conversation that held them; one found open anyway is refused, not half-replayed."""
+
+    async def main() -> None:
+        engine = create_async_engine(conversations_db)
+        store = ConversationStore(async_sessionmaker(engine, expire_on_commit=False))
+        try:
+            user_id = await store.user("test", "old-format")
+            opened = await store.current(user_id, TODAY)
+            async with engine.begin() as conn:
+                await conn.execute(
+                    sql_text(
+                        "INSERT INTO messages (conversation_id, position, role, format, content) "
+                        "VALUES (:id, 0, 'user', 'anthropic', CAST(:content AS json))"
+                    ),
+                    {"id": opened.id, "content": json.dumps([text("Hola")])},
+                )
+            with pytest.raises(ValueError, match="anthropic messages, which the loop cannot"):
+                await store.current(user_id, TODAY)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(main())
+
+
 @pytest.fixture
 def chat(conversations_db, monkeypatch) -> Iterator[Callable[..., Any]]:
     """`chat(input, *args, user=...)` runs `cli chat` on the conversations database, the model
     stubbed; `chat.stub` holds what it sent, `chat.url` is the database."""
     monkeypatch.setenv("DATABASE_URL", conversations_db.render_as_string(hide_password=False))
-    stub = StubLlm()
+    stub = ChatStub()
     monkeypatch.setattr(cli, "get_llm_client", lambda: stub.client)
     monkeypatch.setattr(loop, "CuratorTools", lambda *_: FakeTools())  # built by `curator_for`
 
@@ -894,7 +976,7 @@ def remembering(url: URL, stub: StubLlm, user: str, text: str) -> tuple[Turn, st
         try:
             user_id = await store.user("test", user)
             tools = CuratorTools(sessions, user_id)
-            curator = Curator(stub.client, tools, model=CHAT, effort="medium")
+            curator = Curator(stub.client, tools, model=CHAT_SPEC, effort="medium")
             await store.close(user_id)
             stored = await store.current(user_id, TODAY)
             turn = await curator.turn(stored.conversation, text)
@@ -909,8 +991,9 @@ def remembering(url: URL, stub: StubLlm, user: str, text: str) -> tuple[Turn, st
 def tool_result(request: dict[str, Any]) -> dict[str, Any]:
     """The first tool result of the last message of `request`, parsed."""
     result = request["messages"][-1]["content"][0]
-    assert result["type"] == "tool_result" and not result.get("is_error"), result
-    return json.loads(result["content"])
+    assert result["type"] == "tool_result" and not result["is_error"], result
+    [sent] = result["content"]
+    return json.loads(sent["text"])
 
 
 def facts_of(url: URL, user: str) -> list[tuple]:
@@ -923,7 +1006,7 @@ def facts_of(url: URL, user: str) -> list[tuple]:
 
 
 def test_a_fact_remembered_in_one_conversation_opens_the_next(conversations_db):
-    stub = StubLlm()
+    stub = ChatStub()
     likes = {"topic": "media", "fact": "Likes video art."}
     stub.reply(content=[tool_use("a", "remember", **likes)], stop_reason="tool_use")
     stub.reply(content=[text("Video it is.")])
@@ -941,7 +1024,7 @@ def test_a_fact_remembered_in_one_conversation_opens_the_next(conversations_db):
 
 
 def test_a_correction_supersedes_the_fact_it_names(conversations_db):
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(
         content=[tool_use("a", "remember", topic="area", fact="Starts from Gràcia.")],
         stop_reason="tool_use",
@@ -1012,7 +1095,7 @@ def rows_of(url: URL, user_id: int) -> dict[str, int]:
 
 
 def test_forget_leaves_no_rows_of_the_user(conversations_db):
-    stub = StubLlm()
+    stub = ChatStub()
     for user in ("forgotten", "kept"):
         stub.reply(
             content=[tool_use("a", "remember", topic="themes", fact="Likes archives.")],
@@ -1091,14 +1174,14 @@ def user_texts(request: dict[str, Any]) -> list[str]:
 
 def test_near_me_is_offered_with_or_without_a_point_and_with_or_without_ranking():
     for definitions in (TOOL_DEFINITIONS, RANKED_TOOL_DEFINITIONS):
-        search = next(tool for tool in definitions if tool["name"] == "search_events")
-        near_me = search["input_schema"]["properties"]["near_me"]
+        search = next(t for t in definitions if t.name == "search_events").parameters_json_schema
+        near_me = search["properties"]["near_me"]
         assert near_me["type"] == "boolean" and near_me["default"] is False
-        assert "near_me" not in search["input_schema"]["required"]
+        assert "near_me" not in search["required"]
 
 
 def test_a_shared_location_opens_the_next_turn_once_and_never_reaches_the_model(conversations_db):
-    stub = StubLlm()
+    stub = ChatStub()
     for reply in ("Hola!", "Two near you.", "The second closes first."):
         stub.reply(content=[text(reply)])
 
@@ -1114,7 +1197,7 @@ def test_a_shared_location_opens_the_next_turn_once_and_never_reaches_the_model(
 
 
 def test_a_location_shared_before_the_first_turn_opens_it(conversations_db):
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(content=[text("Two near you.")])
 
     kept(conversations_db, stub, FakeTools(), "early", HERE, "Near me?")
@@ -1125,13 +1208,13 @@ def test_a_location_shared_before_the_first_turn_opens_it(conversations_db):
 
 
 def test_a_location_shared_while_a_turn_runs_is_announced_on_the_next(conversations_db):
-    stub = StubLlm()
+    stub = ChatStub()
     stub.reply(content=[text("Hola!")])
 
     async def main() -> tuple[tuple[str, ...], tuple[str, ...]]:
         engine = create_async_engine(conversations_db)
         store = ConversationStore(async_sessionmaker(engine, expire_on_commit=False))
-        curator = Curator(stub.client, FakeTools(), model=CHAT, effort="medium")
+        curator = Curator(stub.client, FakeTools(), model=CHAT_SPEC, effort="medium")
         try:
             user_id = await store.user("test", "midturn")
             stored = await store.current(user_id, TODAY)

@@ -11,7 +11,7 @@ strings the client picks, and the API holds no client types. One bearer token pe
     status  {"tool": "search_events"}      a tool is about to run
     text    {"text": "Two shows"}          the next piece of the reply, as the model writes it
     done    {"message_id": 41, "iteration_count": 1, "stop_reason": "end_turn"}
-    error   {"error": "APIStatusError", "message": "..."}
+    error   {"error": "ModelAPIError", "message": "..."}
 
 `done` or `error` is always the last event. The turn is saved just before `done`, and
 `message_id` is the reply `POST /feedback` rates. A turn that fails, or whose client disconnects
@@ -210,7 +210,7 @@ async def chat(
             llm,
             sessions,
             user_id,
-            model=settings.chat_model.model_id,
+            model=settings.chat_model,
             effort=settings.chat_effort,
             embed_model=settings.embed_model,
         )

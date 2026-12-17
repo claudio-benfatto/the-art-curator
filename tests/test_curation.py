@@ -19,6 +19,14 @@ from typing import Any
 import pytest
 from alembic import command
 from pydantic import ValidationError
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    ThinkingPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from typer.testing import CliRunner
@@ -48,6 +56,9 @@ from tests.db import alembic_config, run_sql
 from tests.llm_stub import StubLlm
 
 CHAT = "global.anthropic.claude-opus-4-6-v1"
+CHAT_SPEC = ModelSpec("bedrock-invoke", CHAT)
+# The judge's spec when JUDGE_MODEL is blank, as config makes it: the chat model over Converse.
+JUDGE_SPEC = ModelSpec("bedrock-converse", CHAT)
 WEDNESDAY = date(2026, 11, 4)  # in the corpus's week: Saturday is 2026-11-07
 
 
@@ -265,22 +276,22 @@ def test_scenario_places_are_listed_once():
 
 def test_tool_calls_are_paired_with_their_results_in_order():
     messages = [
-        {"role": "user", "content": [{"type": "text", "text": "<context>"}]},
-        {
-            "role": "assistant",
-            "content": [
-                {"type": "thinking", "thinking": "…", "signature": "s"},
-                {"type": "tool_use", "id": "a", "name": "search_events", "input": {"x": 1}},
-                {"type": "tool_use", "id": "b", "name": "get_events", "input": {"ids": []}},
-            ],
-        },
-        {
-            "role": "user",
-            "content": [
-                {"type": "tool_result", "tool_use_id": "a", "content": '{"events":[]}'},
-                {"type": "tool_result", "tool_use_id": "b", "content": "No.", "is_error": True},
-            ],
-        },
+        ModelRequest(parts=[UserPromptPart("<context>")]),
+        ModelResponse(
+            parts=[
+                ThinkingPart("…", signature="s"),
+                ToolCallPart("search_events", {"x": 1}, "a"),
+                ToolCallPart("get_events", '{"ids": []}', "b"),  # streamed: args as JSON text
+            ]
+        ),
+        ModelRequest(
+            parts=[
+                # Answered out of order: paired by id, reported in the order they were called.
+                ToolReturnPart("get_events", "No.", "b", outcome="retried"),
+                ToolReturnPart("search_events", '{"events":[]}', "a"),
+            ]
+        ),
+        ModelResponse(parts=[ToolCallPart("remember", {"topic": "area"}, "c")]),  # unanswered
     ]
 
     assert curation.tool_uses(messages) == [
@@ -776,7 +787,8 @@ def queue_verdicts(stub: StubLlm, claims: tuple[str, ...] = ()) -> None:
         "reason": "Prova U is too far.",
         "unsupported_claims": list(claims),
     }
-    stub.tool_reply(curation_judge.TOOL, {"verdicts": [verdict]})
+    # Only the judge's call: the curator's turns are scripted over the wire (`queue_turn`).
+    stub.tool_reply(curation_judge.TOOL, {"verdicts": [verdict]}, spec=JUDGE_SPEC)
 
 
 def run_corpus(
@@ -794,10 +806,10 @@ def run_corpus(
             sessions,
             scenario,
             today=WEDNESDAY,
-            model=CHAT,
+            model=CHAT_SPEC,
             effort="medium",
             embed_model=None,
-            judge_model=ModelSpec("bedrock-converse", CHAT) if judge else None,
+            judge_model=JUDGE_SPEC if judge else None,
         )
 
     return _in_db(url, work)
@@ -864,8 +876,8 @@ def queue_search_and_reply(
     stub: StubLlm, tool_use_id: str, search_input: dict[str, Any], reply: str
 ) -> None:
     call = {"type": "tool_use", "id": tool_use_id, "name": "search_events", "input": search_input}
-    stub.reply(content=[call], stop_reason="tool_use")
-    stub.reply(content=[{"type": "text", "text": reply}])
+    stub.reply(content=[call], stop_reason="tool_use", input_tokens=10, output_tokens=5)
+    stub.reply(content=[{"type": "text", "text": reply}], input_tokens=10, output_tokens=5)
 
 
 def test_a_located_scenario_shares_its_point_as_the_api_does_and_orders_from_it(eval_db):
@@ -909,7 +921,7 @@ def test_a_refused_call_stops_the_run_and_still_deletes_the_user(eval_db):
 
     done = run_corpus(eval_db, stub_for, judge=True)
 
-    assert done.exchanges == () and "InternalServerError" in done.stopped
+    assert done.exchanges == () and "ModelServerError" in done.stopped
     assert done.verdicts is None
     assert eval_users(eval_db) == []
 

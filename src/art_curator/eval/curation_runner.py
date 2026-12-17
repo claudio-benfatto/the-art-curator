@@ -26,7 +26,6 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date
 
-from anthropic import APIError
 from pydantic_ai.exceptions import ModelAPIError
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -64,7 +63,7 @@ async def run_scenario(
     scenario: curation.Scenario,
     *,
     today: date,
-    model: str,
+    model: ModelSpec,
     effort: str,
     embed_model: ModelSpec | None,
     judge_model: ModelSpec | None,
@@ -92,7 +91,7 @@ async def _converse(
     scenario: curation.Scenario,
     user_id: int,
     today: date,
-    model: str,
+    model: ModelSpec,
     effort: str,
     embed_model: ModelSpec | None,
 ) -> ScenarioRun:
@@ -118,7 +117,7 @@ async def _converse(
         waited_before = _quota_waits(llm)
         try:
             done = await curator.turn(conversation, turn.user, notes=notes)
-        except APIError as exc:
+        except ModelAPIError as exc:
             stopped = f"{type(exc).__name__}: {exc}"
             break
         notes = ()

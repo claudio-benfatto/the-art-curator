@@ -43,7 +43,7 @@ from art_curator.config import get_settings
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.llm.client import RequestPacer, get_llm_client
 from tests.db import alembic_config, run_sql
-from tests.llm_stub import StubLlm
+from tests.llm_stub import ChatStub, StubLlm
 from tests.test_agent import (
     ANSWER,
     CHAT,
@@ -104,7 +104,7 @@ def api(monkeypatch) -> Iterator[StubLlm]:
     """The app with API_TOKEN set, the model stubbed and the tools faked; yields the stub."""
     monkeypatch.setenv("API_TOKEN", TOKEN)
     _clear_caches()
-    stub = StubLlm()
+    stub = ChatStub()
     app.dependency_overrides[get_llm_client] = lambda: stub.client
     # A quota no test reaches, and no `llm_calls` history to read; the pacing tests set their own.
     app.dependency_overrides[get_pacer] = lambda: RequestPacer(1000)
@@ -289,7 +289,7 @@ def test_a_turn_streams_its_tools_and_text_then_done(api, memory):
 def test_a_failed_turn_ends_in_an_error_event_and_saves_nothing(api, memory):
     api.stream_reply(ANSWER, model=CHAT, break_after=3)
 
-    with pytest.raises(ChatFailed, match="APIStatusError"):
+    with pytest.raises(ChatFailed, match="ModelAPIError"):
         chat_events("broken", "Saturday?")
     assert memory.saved == []
     [stored] = memory.conversations.values()
@@ -328,7 +328,7 @@ def test_cli_chat_over_the_api_prints_the_reply_as_it_streams(api, memory, monke
     assert f"Let me look.\n  · search_events\n{ANSWER}\n\n  [1 tool rounds · message 101]" in (
         result.output
     )
-    assert "error: ChatFailed: APIStatusError" in result.output
+    assert "error: ChatFailed: ModelAPIError" in result.output
     assert len(memory.saved) == 1
 
 
@@ -570,7 +570,7 @@ def test_a_shared_location_reaches_the_search_and_never_the_model(db_api, monkey
     asked, answered = db_api.requests
     assert user_texts(asked) == [conversation_context(TODAY), LOCATION_SHARED, "Near me?"]
     [result] = answered["messages"][-1]["content"]
-    assert "is_error" not in result  # the point was found
+    assert result["is_error"] is False  # the point was found
     assert coordinates_in(asked) == coordinates_in(answered) == []
     assert run_sql(db_api.url, POINTS.format(user="located"))[0] == [(False, HERE.lat, HERE.lon)]
 
