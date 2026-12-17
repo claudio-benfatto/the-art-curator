@@ -242,8 +242,8 @@ class StubLlm:
         *,
         tool_use_id: str = "tooluse_stub",
         request_id: str = "aws-req-stub",
-        input_tokens: int = 0,
-        output_tokens: int = 0,
+        input_tokens: int = 1,
+        output_tokens: int = 1,
         stop_reason: str | None = None,
         more_calls: Sequence[dict[str, Any]] = (),
     ) -> None:
@@ -251,8 +251,10 @@ class StubLlm:
         Pydantic AI reads a Converse response. `None` answers in plain text instead: the model
         ignoring a forced tool. `stop_reason` (Converse's) overrides the one that follows from
         that, e.g. `max_tokens` for an answer cut short. `more_calls` are further calls of the
-        same tool in the same reply, with ids `<tool_use_id>_2`, … No tokens given: the
-        FunctionModel estimates them, as a real call always has some."""
+        same tool in the same reply, with ids `<tool_use_id>_2`, … The tokens default to one
+        each, not none: the client refuses a response without a count. Never 0 and 0 either,
+        which would have the FunctionModel estimate them from the prompt's length, so a cost
+        would move whenever a prompt does."""
         if tool_input is None:
             parts: list[TextPart | ToolCallPart] = [TextPart("stub")]
         else:

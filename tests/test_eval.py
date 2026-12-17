@@ -864,7 +864,12 @@ def test_judge_checks_the_summaries_with_the_chat_model_and_counts_its_cost(run,
     run_sql(db, DETAIL_ROW)
     page = gold_page(DETAIL_URL, label(), kind="detail", content_hash=text_hash(DETAIL_TEXT))
     detail_show = _show_input(link=None, summary_en=OWN_SUMMARY, themes=[], media=["painting"])
-    run.stub.tool_reply(extract.TOOL, {"exhibitions": [detail_show], "events": []})
+    run.stub.tool_reply(
+        extract.TOOL,
+        {"exhibitions": [detail_show], "events": []},
+        input_tokens=3300,
+        output_tokens=600,
+    )
     run.stub.tool_reply(
         judge.TOOL,
         {"verdicts": [_verdict(1, "a village lost to a reservoir")]},
@@ -878,7 +883,8 @@ def test_judge_checks_the_summaries_with_the_chat_model_and_counts_its_cost(run,
     assert "summaries   0.00 (0/1) supported, by the judge" in result.output
     assert f"unsupported {DETAIL_URL}   'Prova U'" in result.output
     assert "claim     'a village lost to a reservoir'" in result.output
-    assert "cost        $0.022500   2 model calls   judge $0.022500 in 1" in result.output
+    # Extraction's $0.006300 (Haiku) and the judge's $0.022500 (Opus).
+    assert "cost        $0.028800   2 model calls   judge $0.022500 in 1" in result.output
     # JUDGE_MODEL unset: the chat model's ID, over Converse.
     judged = run_sql(db, "SELECT provider, model FROM llm_calls WHERE purpose = 'judge'")
     assert judged == [[("bedrock-converse", OPUS)]]
