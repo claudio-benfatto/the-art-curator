@@ -1,7 +1,8 @@
 """`llm/curation_judge.py`: the curation judge's forced tool, its validation and its one retry.
 
-No model is called: `StubLlm` runs the real `LlmClient` over a botocore `Stubber`, which also
-validates the Converse parameters against the service model. Every conversation here is invented.
+No model is called: `StubLlm` runs the real `LlmClient` over a scripted Pydantic AI
+`FunctionModel`, so every call is still checked, recorded and priced. Every conversation here
+is invented.
 """
 
 import asyncio
@@ -17,9 +18,11 @@ from art_curator.llm.curation_judge import (
     ToolUse,
     Verdict,
 )
+from art_curator.llm.spec import ModelSpec
 from tests.llm_stub import StubLlm
 
-OPUS = "global.anthropic.claude-opus-4-6-v1"
+OPUS_ID = "global.anthropic.claude-opus-4-6-v1"
+OPUS = ModelSpec("bedrock-converse", OPUS_ID)  # the judge's default: the chat model over Converse
 PERSONA = "Lives near Poblenou; likes video art."
 CONTEXT = "<context>\nToday is Wednesday 2026-11-04.\n</context>"
 SEARCH = ToolUse(
@@ -50,14 +53,10 @@ def _judge(stub: StubLlm, exchanges: list[Exchange]) -> list[Verdict]:
     )
 
 
-def _prompt(request: dict) -> str:
-    blocks = [*request["system"], *(b for m in request["messages"] for b in m["content"])]
-    return "\n".join(b["text"] for b in blocks if "text" in b)
-
-
 def _retry_feedback(stub: StubLlm) -> str:
-    result = stub.converse_requests[1]["messages"][2]["content"][0]["toolResult"]
-    return result["content"][0]["text"]
+    [result] = stub.sent[1].messages[2].parts
+    assert result.outcome == "retried"
+    return result.content
 
 
 def test_each_exchange_gets_its_verdict_in_order():
@@ -68,10 +67,10 @@ def test_each_exchange_gets_its_verdict_in_order():
 
     assert got == [Verdict("partly", "Video, nearby.", (WALK,)), Verdict("fits", "Video, nearby.")]
     [row] = stub.calls
-    assert (row.purpose, row.model) == ("judge", OPUS)
-    request = stub.converse_requests[0]
-    assert request["inferenceConfig"]["temperature"] == 0
-    assert request["toolConfig"]["toolChoice"] == {"tool": {"name": TOOL}}
+    assert (row.purpose, row.provider, row.model) == ("judge", "bedrock-converse", OPUS_ID)
+    [sent] = stub.sent
+    assert sent.settings["temperature"] == 0
+    assert sent.settings["tool_choice"] == [TOOL]
 
 
 def test_the_prompt_holds_the_person_the_context_every_tool_call_and_every_reply():
@@ -80,7 +79,7 @@ def test_the_prompt_holds_the_person_the_context_every_tool_call_and_every_reply
 
     _judge(stub, [FIRST, SECOND])
 
-    prompt = _prompt(stub.converse_requests[0])
+    prompt = stub.sent[0].prompt
     assert PERSONA in prompt and CONTEXT in prompt
     assert f"Tool call: search_events {json.dumps(SEARCH.input)}" in prompt
     assert f"Result: {SEARCH.result}" in prompt
@@ -147,5 +146,5 @@ def test_a_tool_error_reaches_the_judge_as_an_error():
 
     _judge(stub, [Exchange("Atlantis?", (failed,), "Where is that?")])
 
-    assert "Error: No place is called 'Atlantis'." in _prompt(stub.converse_requests[0])
+    assert "Error: No place is called 'Atlantis'." in stub.sent[0].prompt
     assert failed.parsed() is None and SEARCH.parsed()["total"] == 1
