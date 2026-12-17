@@ -212,7 +212,7 @@ async def chat(
             user_id,
             model=settings.chat_model,
             effort=settings.chat_effort,
-            embed_model=settings.embed_model.model_id if settings.embed_model else None,
+            embed_model=settings.embed_model,
         )
         async for event in curator.events(stored.conversation, request.text, notes=stored.notes):
             match event:

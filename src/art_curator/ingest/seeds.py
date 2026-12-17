@@ -54,6 +54,7 @@ from art_curator.ingest.http import PoliteClient, RobotsPolicy
 from art_curator.ingest.matching import normalize_name
 from art_curator.ingest.pages import PageStatus, fetch_page
 from art_curator.llm.client import LlmClient
+from art_curator.llm.spec import ModelSpec
 
 VENUES = Venue.__table__
 EVENTS = EventSnapshot.__table__
@@ -271,7 +272,7 @@ class SiteResult:
 
 
 async def discover_site(
-    client: PoliteClient, robots: RobotsPolicy, llm: LlmClient, model: str, site: Site
+    client: PoliteClient, robots: RobotsPolicy, llm: LlmClient, model: ModelSpec, site: Site
 ) -> SiteResult:
     """Discover one site's listing page. Raises only for what is not the site's doing, such as
     the model endpoint refusing the call."""

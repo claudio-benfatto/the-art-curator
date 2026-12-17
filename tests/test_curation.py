@@ -591,7 +591,9 @@ def test_a_semantic_arm_says_so_and_counts_the_searches_that_passed_a_query():
     queried = ToolUse(
         "search_events", {"date_from": "2026-11-07", "query": "video art"}, search().result, False
     )
-    semantic = replace(INFO, arm="semantic", embed_model="cohere.embed-v4:0")
+    semantic = replace(
+        INFO, arm="semantic", embed_model=ModelSpec("bedrock-embed", "cohere.embed-v4:0")
+    )
 
     text = "\n".join(curation.report(semantic, [run(exchange(uses=(search(), queried)))]))
 
@@ -804,7 +806,7 @@ def run_corpus(
             model=CHAT_SPEC,
             effort="medium",
             embed_model=None,
-            judge_model=CHAT if judge else None,
+            judge_model=ModelSpec("bedrock-converse", CHAT) if judge else None,
         )
 
     return _in_db(url, work)
@@ -841,7 +843,7 @@ def test_a_scenario_runs_through_the_curator_and_leaves_nothing_but_its_calls(ev
     assert done.verdicts == (Verdict("partly", "Prova U is too far.", ("at Annex Exemple first",)),)
     assert len(done.judge_calls) == 1 and not done.stopped
     assert eval_users(eval_db) == []
-    judged = stub.converse_requests[0]["messages"][0]["content"][0]["text"]
+    judged = stub.sent[0].prompt
     assert "Tool call: search_events" in judged and REPLY in judged
 
 

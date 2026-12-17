@@ -12,6 +12,7 @@ from art_curator.config import get_settings
 from art_curator.db.session import get_sessionmaker
 from art_curator.ingest import embedding
 from art_curator.llm.client import db_recorder
+from art_curator.llm.spec import ModelSpec
 from tests.corpus import EMBEDDED_BY, OTHER_EMBEDDER, vector
 from tests.db import run_sql
 from tests.llm_stub import StubLlm
@@ -47,15 +48,18 @@ def test_items_are_embedded_as_documents_and_a_refusal_stops_the_run():
     stub.converse_stub.add_client_error("invoke_model", service_error_code="ThrottlingException")
     first, second, third = _item("One."), _item("Two."), _item("Three.")
 
-    run = asyncio.run(embedding.embed_items(stub.client, EMBEDDED_BY, [first, second, third]))
+    spec = ModelSpec("bedrock-embed", EMBEDDED_BY)
+    run = asyncio.run(embedding.embed_items(stub.client, spec, [first, second, third]))
 
     assert [(done.item, done.vector) for done in run.embedded] == [(first, vector(1.0))]
-    assert run.stopped.startswith("ThrottlingException")
+    # Pydantic AI names the refusal by its category; the endpoint's own code is in the text.
+    assert run.stopped.startswith("ModelRateLimitError")
+    assert "ThrottlingException" in run.stopped
     assert [r["input_type"] for r in stub.embed_requests] == ["search_document"] * 2
     assert [r["texts"] for r in stub.embed_requests] == [["One."], ["Two."]]
     assert [(c.purpose, c.error_type) for c in stub.calls] == [
         ("embed", None),
-        ("embed", "ThrottlingException"),
+        ("embed", "ModelRateLimitError"),
     ]
     lines = embedding.report(EMBEDDED_BY, embedding.Plan((first, second, third)), run)
     assert "embedded    1   2 left for the next run" in lines

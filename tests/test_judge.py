@@ -1,7 +1,7 @@
 """`llm/judge.py`: the faithfulness judge's forced tool, its validation and its one retry.
 
-No model is called: `StubLlm` runs the real `LlmClient` over a botocore `Stubber`, which also
-validates the Converse parameters against the service model. Every page and summary here is
+No model is called: `StubLlm` runs the real `LlmClient` over a scripted Pydantic AI
+`FunctionModel`, so every call is still checked, recorded and priced. Every page and summary here is
 invented.
 
 That a verdict cannot carry page text is tested in `tests/test_no_verbatim.py`, with the rest of
@@ -15,9 +15,11 @@ import pytest
 
 from art_curator.llm import judge
 from art_curator.llm.judge import TOOL, JudgeError, Judgement, Summary, is_passage
+from art_curator.llm.spec import ModelSpec
 from tests.llm_stub import StubLlm
 
-OPUS = "global.anthropic.claude-opus-4-6-v1"
+OPUS_ID = "global.anthropic.claude-opus-4-6-v1"
+OPUS = ModelSpec("bedrock-converse", OPUS_ID)  # the judge's default: the chat model over Converse
 VENUE = "Galeria Exemple"
 URL = "https://www.exemple.cat/ca/exposicions/prova-u"
 PAGE = (
@@ -46,16 +48,10 @@ def _judge(stub: StubLlm, summaries: list[Summary]) -> list[Judgement]:
     )
 
 
-def _prompt(request: dict) -> str:
-    """Everything the model was sent: system prompt plus every text block."""
-    blocks = [*request["system"], *(b for m in request["messages"] for b in m["content"])]
-    return "\n".join(b["text"] for b in blocks if "text" in b)
-
-
 def _retry_feedback(stub: StubLlm) -> str:
-    return stub.converse_requests[1]["messages"][2]["content"][0]["toolResult"]["content"][0][
-        "text"
-    ]
+    [result] = stub.sent[1].messages[2].parts
+    assert result.outcome == "retried"
+    return result.content
 
 
 def test_each_summary_gets_its_verdict_in_order():
@@ -65,17 +61,19 @@ def test_each_summary_gets_its_verdict_in_order():
     judgements = _judge(stub, [INVENTED, OPENING])
 
     assert judgements == [Judgement(False, (TRAVELS,)), Judgement(True)]
-    [request] = stub.converse_requests
-    assert request["modelId"] == OPUS
-    assert request["inferenceConfig"] == {"maxTokens": judge.MAX_OUTPUT_TOKENS, "temperature": 0}
-    assert request["toolConfig"]["toolChoice"] == {"tool": {"name": TOOL}}
-    assert "additionalModelRequestFields" not in request  # thinking off: the tool is forced
-    prompt = _prompt(request)
+    [sent] = stub.sent
+    assert (sent.settings["max_tokens"], sent.settings["temperature"]) == (
+        judge.MAX_OUTPUT_TOKENS,
+        0,
+    )
+    assert sent.settings["tool_choice"] == [TOOL]
+    assert "thinking" not in sent.settings  # thinking off: the tool is forced
+    prompt = sent.prompt
     assert f"[1] Prova U\n{INVENTED.text}" in prompt
     assert f"[2] Inauguració\n{OPENING.text}" in prompt
     assert f"<page>\n{PAGE}\n</page>" in prompt
     [row] = stub.calls
-    assert (row.purpose, row.model) == ("judge", OPUS)
+    assert (row.purpose, row.provider, row.model) == ("judge", "bedrock-converse", OPUS_ID)
 
 
 def test_no_summaries_no_call():
@@ -167,7 +165,7 @@ def test_a_model_that_ignores_the_tool_is_retried_then_fails():
 
 
 def test_the_tool_schema_is_one_flat_object():
-    schema = judge.TOOL_CONFIG["tools"][0]["toolSpec"]["inputSchema"]["json"]
+    schema = judge.FORCED.definition.parameters_json_schema
 
     assert "$ref" not in json.dumps(schema)
     verdict_schema = schema["properties"]["verdicts"]["items"]

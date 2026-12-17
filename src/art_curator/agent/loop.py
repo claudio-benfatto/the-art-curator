@@ -249,7 +249,7 @@ def curator_for(
     *,
     model: ModelSpec,
     effort: str,
-    embed_model: str | None,
+    embed_model: ModelSpec | None,
 ) -> Curator:
     """The curator over its own tools, bound to one user: what `cli chat`, `/chat` and the eval
     run. With `embed_model`, `search_events` takes a `query` ranked by that model's vectors."""

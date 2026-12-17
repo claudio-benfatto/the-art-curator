@@ -27,12 +27,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from botocore.exceptions import BotoCoreError, ClientError
+from pydantic_ai.exceptions import ModelAPIError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from art_curator.db.models import ArtEvent, Exhibition, Venue
 from art_curator.llm.client import LlmClient
+from art_curator.llm.spec import ModelSpec
 
 EXHIBITIONS = Exhibition.__table__
 EVENTS = ArtEvent.__table__
@@ -134,15 +135,16 @@ class EmbedRun:
     stopped: str = ""  # what the endpoint said when it refused a call; the items after it wait
 
 
-async def embed_items(llm: LlmClient, model: str, items: Sequence[Item]) -> EmbedRun:
-    """One vector per item, as a document (`LlmClient.embed`'s `input_type`)."""
+async def embed_items(llm: LlmClient, model: ModelSpec, items: Sequence[Item]) -> EmbedRun:
+    """One vector per item, as a document (`LlmClient.embed`'s `input_type`). The vectors are
+    stored under `model.model_id`, the bare ID (`write_embeddings`)."""
     embedded = []
     for item in items:
         try:
             vector = await llm.embed(
                 purpose="embed", model=model, text=item.document, input_type="document"
             )
-        except (BotoCoreError, ClientError) as exc:
+        except ModelAPIError as exc:
             return EmbedRun(embedded, stopped=f"{type(exc).__name__}: {exc}")
         embedded.append(Embedded(item, vector))
     return EmbedRun(embedded)

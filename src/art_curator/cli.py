@@ -67,8 +67,7 @@ class SmokeVia(StrEnum):
     embed = "embed"  # InvokeModel with an embedding model's own body
 
 
-# The providers each client method can reach. Only the chat model is granted streaming, and
-# `embed` stays on its own method until ADR 0002 step 4.
+# The providers each client method can reach. Only the chat model is granted streaming.
 SMOKE_PROVIDERS: dict[SmokeVia, tuple[Provider, ...]] = {
     SmokeVia.request: (*CHAT_PROVIDERS, "bedrock-converse"),
     SmokeVia.stream: CHAT_PROVIDERS,
@@ -215,7 +214,7 @@ async def _smoke(model: ModelSpec, *, via: SmokeVia) -> SmokeResult:
                     case SmokeVia.embed:
                         vector = await client.embed(
                             purpose="smoke",
-                            model=model.model_id,
+                            model=model,
                             text=SMOKE_PROMPT,
                             input_type="query",
                         )
@@ -398,7 +397,7 @@ class _DiscoverRun:
 async def _discover(
     overrides: seeds.SeedOverrides, venue: str | None, *, dry_run: bool
 ) -> _DiscoverRun | None:
-    model = get_settings().extract_model.model_id
+    model = get_settings().extract_model
     llm = get_llm_client()
     try:
         # Three short transactions rather than one held open across minutes of fetching.
@@ -421,7 +420,7 @@ async def _discover(
                 ]
 
         async with get_sessionmaker()() as session:
-            written = await seeds.write_seeds(session, results, model)
+            written = await seeds.write_seeds(session, results, model.model_id)
             await (session.rollback() if dry_run else session.commit())
             # Spend is recorded in its own transactions, so a dry run's rollback leaves it.
             calls, cost = (
@@ -582,7 +581,8 @@ class _ExtractRun:
 
 
 async def _extract(venue: str | None, limit: int | None, *, dry_run: bool) -> _ExtractRun | None:
-    model = get_settings().extract_model.model_id
+    spec = get_settings().extract_model
+    model = spec.model_id  # what a page's extraction is marked with
     llm = get_llm_client()
     try:
         # Short transactions rather than one held open across minutes of model calls.
@@ -598,7 +598,7 @@ async def _extract(venue: str | None, limit: int | None, *, dry_run: bool) -> _E
 
         with llm.tracer.start_as_current_span("extract") as span:
             trace_id, _ = telemetry.span_ids(span)
-            extracted = await extraction.extract_pages(llm, model, plan.to_extract[:limit])
+            extracted = await extraction.extract_pages(llm, spec, plan.to_extract[:limit])
 
         async with get_sessionmaker()() as session:
             written = await extraction.write_results(session, extracted.results, model)
@@ -665,7 +665,7 @@ def embed(per_minute: PerMinute = None) -> None:
     except UnknownModelError as exc:
         typer.echo(f"FAIL: {model} has no price in pricing.yaml, so its cost is unknown.")
         raise typer.Exit(1) from exc
-    planned, run, calls, cost = asyncio.run(_embed(model, _pacer(per_minute)))
+    planned, run, calls, cost = asyncio.run(_embed(spec, _pacer(per_minute)))
     typer.echo("Embed")
     for line in embedding.report(model, planned, run):
         typer.echo(f"  {line}")
@@ -675,8 +675,9 @@ def embed(per_minute: PerMinute = None) -> None:
 
 
 async def _embed(
-    model: str, pacer: RequestPacer | None
+    spec: ModelSpec, pacer: RequestPacer | None
 ) -> tuple[embedding.Plan, embedding.EmbedRun, int, Decimal]:
+    model = spec.model_id  # what the stored vectors are marked with
     llm = get_llm_client()
     llm.pacer = pacer
     try:
@@ -684,7 +685,7 @@ async def _embed(
             planned = embedding.plan(await embedding.load_items(session), model)
         with llm.tracer.start_as_current_span("embed") as span:
             trace_id, _ = telemetry.span_ids(span)
-            run = await embedding.embed_items(llm, model, planned.to_embed)
+            run = await embedding.embed_items(llm, spec, planned.to_embed)
         async with get_sessionmaker()() as session:
             await embedding.write_embeddings(session, model, run.embedded)
             await session.commit()
@@ -739,15 +740,16 @@ def eval_retrieval(
     if wrong := [str(spec) for spec in specs if spec.provider != "bedrock-embed"]:
         typer.echo(f"FAIL: {', '.join(wrong)}: an embedding model's provider is bedrock-embed.")
         raise typer.Exit(1)
-    models = [spec.model_id for spec in specs]  # the vectors are compared under the bare ID
-    for candidate in models:
+    for spec in specs:
         try:
-            price_for(candidate)
+            price_for(spec.model_id)
         except UnknownModelError as exc:
-            typer.echo(f"FAIL: {candidate} has no price in pricing.yaml, so its cost is unknown.")
+            typer.echo(
+                f"FAIL: {spec.model_id} has no price in pricing.yaml, so its cost is unknown."
+            )
             raise typer.Exit(1) from exc
 
-    pool, runs = asyncio.run(_eval_retrieval(gold, models, _pacer(per_minute)))
+    pool, runs = asyncio.run(_eval_retrieval(gold, specs, _pacer(per_minute)))
     if not pool:
         typer.echo("FAIL: no exhibition or event has a summary. Run extract first.")
         raise typer.Exit(1)
@@ -762,7 +764,7 @@ def eval_retrieval(
 
 
 async def _eval_retrieval(
-    gold: retrieval.RetrievalGold, models: list[str], pacer: RequestPacer | None
+    gold: retrieval.RetrievalGold, specs: list[ModelSpec], pacer: RequestPacer | None
 ) -> tuple[list[embedding.Item], list[retrieval.ModelRun]]:
     llm = get_llm_client()
     llm.pacer = pacer
@@ -772,10 +774,7 @@ async def _eval_retrieval(
             pool = await embedding.load_items(session)
         if not pool:
             return [], []
-        runs = [
-            await retrieval_runner.run_model(llm, sessions, candidate, gold, pool)
-            for candidate in models
-        ]
+        runs = [await retrieval_runner.run_model(llm, sessions, spec, gold, pool) for spec in specs]
         return pool, runs
     finally:
         telemetry.setup_telemetry().force_flush()
@@ -885,16 +884,14 @@ async def _eval(gold: evaluation.GoldSet, venue: str | None, judge: bool) -> _Ev
                     client, RobotsPolicy(client), gold.pages, stored, today
                 )
             extracted = await eval_runner.extract_all(
-                llm, settings.extract_model.model_id, [text for _, text in ready]
+                llm, settings.extract_model, [text for _, text in ready]
             )
             stopped = extracted.stopped
             judged = None
             # A run the endpoint stopped is run again anyway: judging half of it is money spent
             # twice.
             if judge and not stopped:
-                judging = await eval_runner.judge_all(
-                    llm, settings.judge_model.model_id, extracted.results
-                )
+                judging = await eval_runner.judge_all(llm, settings.judge_model, extracted.results)
                 judged, stopped = judging.pages, judging.stopped
 
         # `zip` stops where the run did: the pages after a refused call are not scored.
@@ -927,13 +924,15 @@ def _eval_draft(gold: evaluation.GoldSet, venue: str | None, path: Path) -> None
     if path.exists():
         typer.echo(f"FAIL: {path} exists. Draft to a new file: a half-checked draft is work.")
         raise typer.Exit(1)
-    model = get_settings().extract_model.model_id
+    model = get_settings().extract_model
     run = asyncio.run(_draft(gold, venue, model))
     if not run.results and not run.stopped:
         typer.echo("FAIL: no crawled page with text is left to label. Run crawl --pilot first.")
         raise typer.Exit(1)
 
-    path.write_text(eval_runner.draft_yaml(run.results, model, run.today), encoding="utf-8")
+    path.write_text(
+        eval_runner.draft_yaml(run.results, model.model_id, run.today), encoding="utf-8"
+    )
     drafted = [r for r in run.results if r.extraction is not None]
     typer.echo("Eval extraction (draft)")
     typer.echo(f"  {'drafted':<11} {len(drafted)} pages to {path}, every one unconfirmed")
@@ -956,7 +955,7 @@ class _DraftRun:
     stopped: str = ""
 
 
-async def _draft(gold: evaluation.GoldSet, venue: str | None, model: str) -> _DraftRun:
+async def _draft(gold: evaluation.GoldSet, venue: str | None, model: ModelSpec) -> _DraftRun:
     llm = get_llm_client()
     try:
         async with get_sessionmaker()() as session:
@@ -1083,7 +1082,7 @@ def eval_curation(
     if semantic and settings.embed_model is None:
         typer.echo("FAIL: --semantic needs EMBED_MODEL, and the summaries embedded with it.")
         raise typer.Exit(1)
-    embed_model = settings.embed_model.model_id if semantic and settings.embed_model else None
+    embed_model = settings.embed_model if semantic else None
     arm = arm or ("semantic" if semantic else "filters")
     for priced in filter(None, (model_id, judge_model)):
         try:
@@ -1142,7 +1141,7 @@ async def _eval_curation(
             )
             if info.embed_model is not None:
                 items = await embedding.load_items(session)
-                if not any(item.embedded_with(info.embed_model) for item in items):
+                if not any(item.embedded_with(info.embed_model.model_id) for item in items):
                     problems.append(
                         f"No summary is embedded with {info.embed_model}, so a query would rank "
                         "nothing: run embed first."
@@ -1159,7 +1158,8 @@ async def _eval_curation(
                 model=chat,
                 effort=info.effort,
                 embed_model=info.embed_model,
-                judge_model=info.judge_model,
+                # The report names the judge by its bare ID; the call needs its spec.
+                judge_model=get_settings().judge_model if info.judge_model else None,
             )
             typer.echo(f"  {curation.progress_line(run)}")
             runs.append(run)
@@ -1265,7 +1265,7 @@ def chat(
                 user_id,
                 model=settings.chat_model,
                 effort=settings.chat_effort,
-                embed_model=settings.embed_model.model_id if settings.embed_model else None,
+                embed_model=settings.embed_model,
             )
             if at is not None:
                 runner.run(store.share_location(user_id, day, at))

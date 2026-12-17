@@ -26,7 +26,6 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date
 
-from botocore.exceptions import BotoCoreError, ClientError
 from pydantic_ai.exceptions import ModelAPIError
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -66,8 +65,8 @@ async def run_scenario(
     today: date,
     model: ModelSpec,
     effort: str,
-    embed_model: str | None,
-    judge_model: str | None,
+    embed_model: ModelSpec | None,
+    judge_model: ModelSpec | None,
 ) -> ScenarioRun:
     """Run `scenario` as a new user whose calendar starts on `today`, check every exchange, and
     judge the conversation if `judge_model` is given. With `embed_model`, the curator's searches
@@ -94,7 +93,7 @@ async def _converse(
     today: date,
     model: ModelSpec,
     effort: str,
-    embed_model: str | None,
+    embed_model: ModelSpec | None,
 ) -> ScenarioRun:
     async with sessions() as session, session.begin():
         for fact in scenario.profile:
@@ -164,7 +163,7 @@ def _quota_waits(llm: LlmClient) -> float:
 
 
 async def _judge(
-    llm: LlmClient, sessions: async_sessionmaker[AsyncSession], model: str, run: ScenarioRun
+    llm: LlmClient, sessions: async_sessionmaker[AsyncSession], model: ModelSpec, run: ScenarioRun
 ) -> ScenarioRun:
     with llm.tracer.start_as_current_span("eval-curation.judge") as span:
         trace_id, _ = telemetry.span_ids(span)
@@ -178,7 +177,7 @@ async def _judge(
             )
         except curation_judge.CurationJudgeError as exc:
             judged = replace(run, judge_error=str(exc))
-        except (BotoCoreError, ClientError) as exc:
+        except ModelAPIError as exc:
             judged = replace(run, stopped=f"{type(exc).__name__}: {exc}")
         else:
             judged = replace(run, verdicts=tuple(verdicts))

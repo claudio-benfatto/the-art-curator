@@ -1,7 +1,8 @@
 """`ingest/discover.py`: link collection, the two model passes, and routing.
 
-No model is called: `StubLlm` runs the real `LlmClient` over a botocore `Stubber`, which also
-validates the Converse parameters (tool spec, forced `toolChoice`) against the service model.
+No model is called: `StubLlm` runs the real `LlmClient` over a scripted Pydantic AI
+`FunctionModel`, so every call is still checked, recorded and priced. The forced tool's wire form
+is tested in `tests/test_llm_client.py` and `tests/test_extract.py`.
 The HTML is hand-written (`tests/fixtures/crawl/`), never a recorded page (CLAUDE.md § 1).
 """
 
@@ -11,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pydantic_ai.messages import ModelRequest, ModelResponse
 
 from art_curator.ingest import discover
 from art_curator.ingest.discover import (
@@ -28,9 +30,11 @@ from art_curator.ingest.discover import (
     route_site,
 )
 from art_curator.ingest.graf import DROP_KEYS
-from tests.llm_stub import StubLlm
+from art_curator.llm.spec import ModelSpec
+from tests.llm_stub import Sent, StubLlm
 
-HAIKU = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+HAIKU_ID = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+HAIKU = ModelSpec("bedrock-converse", HAIKU_ID)
 HOMEPAGE = (Path(__file__).parent / "fixtures" / "crawl" / "homepage.html").read_bytes()
 SITE = "https://www.exemple.cat/"
 VENUE = "Galeria Exemple"
@@ -67,10 +71,9 @@ def _classify(stub: StubLlm, text: str = "Exposicions actuals", hints=HINTS) -> 
     )
 
 
-def _prompt(request: dict) -> str:
-    """Everything the model was sent: system prompt plus every text block."""
-    blocks = [*request["system"], *(b for m in request["messages"] for b in m["content"])]
-    return "\n".join(b["text"] for b in blocks if "text" in b)
+def _prompt(sent: Sent) -> str:
+    """Everything the model was sent: system prompt plus every user prompt."""
+    return sent.prompt
 
 
 # --- link collection ----------------------------------------------------------------------------
@@ -182,7 +185,7 @@ def test_no_graf_prose_reaches_either_prompt():
     _pick(stub, hints=hints)
     _classify(stub, hints=hints)
 
-    pass1, pass2 = (_prompt(request) for request in stub.converse_requests)
+    pass1, pass2 = (_prompt(sent) for sent in stub.sent)
     for prompt in (pass1, pass2):
         assert "Prova U" in prompt
         assert f"{SITE}ca/exposicions/prova-u" in prompt
@@ -203,12 +206,13 @@ def test_pass1_returns_the_chosen_links_in_order():
 
     assert _pick(stub) == [LINKS[1], LINKS[0]]
 
-    [request] = stub.converse_requests
-    assert request["toolConfig"]["toolChoice"] == {"tool": {"name": PASS1_TOOL}}
-    assert request["inferenceConfig"]["temperature"] == 0
-    assert "[2] (nav) Agenda — https://www.exemple.cat/ca/agenda" in _prompt(request)
+    [sent] = stub.sent
+    assert [tool.name for tool in sent.tools] == [PASS1_TOOL]
+    assert sent.settings["tool_choice"] == [PASS1_TOOL]
+    assert sent.settings["temperature"] == 0
+    assert "[2] (nav) Agenda — https://www.exemple.cat/ca/agenda" in _prompt(sent)
     [row] = stub.calls
-    assert (row.purpose, row.model, row.input_tokens) == ("discover", HAIKU, 5000)
+    assert (row.purpose, row.model, row.input_tokens) == ("discover", HAIKU_ID, 5000)
 
 
 def test_pass1_invented_link_number_is_rejected():
@@ -222,11 +226,11 @@ def test_pass1_invented_link_number_is_rejected():
         _pick(stub)
 
     assert len(stub.calls) == 2  # both attempts are recorded spend
-    retry = stub.converse_requests[1]["messages"]
-    assert [m["role"] for m in retry] == ["user", "assistant", "user"]
-    result = retry[2]["content"][0]["toolResult"]
-    assert (result["toolUseId"], result["status"]) == ("use_1", "error")
-    assert "no link numbered [99]; the list runs from 1 to 3" in result["content"][0]["text"]
+    retry = stub.sent[1].messages
+    assert [type(m) for m in retry] == [ModelRequest, ModelResponse, ModelRequest]
+    [result] = retry[2].parts
+    assert (result.tool_call_id, result.outcome) == ("use_1", "retried")
+    assert "no link numbered [99]; the list runs from 1 to 3" in result.content
 
 
 def test_pass1_retry_can_succeed():
@@ -277,7 +281,7 @@ def test_a_model_that_ignores_the_tool_is_retried_then_fails():
     with pytest.raises(DiscoveryError, match="did not call the tool"):
         _pick(stub)
     # Nothing to answer with a tool result, so the retry repeats the original request.
-    assert len(stub.converse_requests[1]["messages"]) == 1
+    assert len(stub.sent[1].messages) == 1
 
 
 # --- pass 2 -------------------------------------------------------------------------------------
@@ -293,9 +297,9 @@ def test_pass2_returns_the_verdict():
     verdict = _classify(stub, text="Agenda d'octubre")
 
     assert verdict == _verdict("agenda", "medium", 7)
-    [request] = stub.converse_requests
-    assert request["toolConfig"]["toolChoice"] == {"tool": {"name": PASS2_TOOL}}
-    assert "<page>\nAgenda d'octubre\n</page>" in _prompt(request)
+    [sent] = stub.sent
+    assert sent.settings["tool_choice"] == [PASS2_TOOL]
+    assert "<page>\nAgenda d'octubre\n</page>" in _prompt(sent)
     assert stub.calls[0].purpose == "discover"
 
 
@@ -304,7 +308,7 @@ def test_pass2_page_text_is_capped():
     stub.tool_reply(PASS2_TOOL, _verdict("other").model_dump())
     _classify(stub, text="a" * 50_000 + "FINAL")
 
-    prompt = _prompt(stub.converse_requests[0])
+    prompt = _prompt(stub.sent[0])
     assert "a" * discover.PASS2_TEXT_CHARS in prompt
     assert "a" * (discover.PASS2_TEXT_CHARS + 1) not in prompt
     assert "FINAL" not in prompt
@@ -340,9 +344,9 @@ def test_validation_feedback_does_not_echo_the_answer():
 
     _classify(stub)
 
-    feedback = stub.converse_requests[1]["messages"][2]["content"][0]["toolResult"]
-    assert "reason" in feedback["content"][0]["text"]
-    assert "COPIED SPAN" not in feedback["content"][0]["text"]
+    [feedback] = stub.sent[1].messages[2].parts
+    assert "reason" in feedback.content
+    assert "COPIED SPAN" not in feedback.content
 
 
 @pytest.mark.parametrize("model", [LinkChoice, PageVerdict])

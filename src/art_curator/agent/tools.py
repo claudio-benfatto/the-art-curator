@@ -29,8 +29,8 @@ from datetime import date, time
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 from pydantic_ai.tools import ToolDefinition
 from sqlalchemy import text
@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from art_curator.agent import location, profile
 from art_curator.db.models import PROFILE_TOPICS
 from art_curator.llm.client import LlmClient
+from art_curator.llm.spec import ModelSpec
 from art_curator.llm.tools import flat_schema, validation_feedback
 from art_curator.queries import events as q
 
@@ -121,27 +122,28 @@ class RankingUnavailable(ValueError):
 
 @dataclass(frozen=True)
 class QueryEmbedder:
-    """Turns a search's `query` into a vector, with the model `cli embed` embedded items with."""
+    """Turns a search's `query` into a vector, with the model `cli embed` embedded items with.
+    The vector is matched to the stored ones by the bare ID, which is what they are marked with."""
 
     llm: LlmClient
-    model: str
+    model: ModelSpec
 
     async def __call__(self, text: str) -> q.QueryVector:
         try:
             vector = await self.llm.embed(
                 purpose="embed", model=self.model, text=text, input_type="query"
             )
-        except (BotoCoreError, ClientError) as exc:
+        except ModelAPIError as exc:
             raise RankingUnavailable(
                 f"Ranking by query is unavailable ({type(exc).__name__}); search again without "
                 "`query`."
             ) from exc
-        return q.QueryVector(self.model, vector)
+        return q.QueryVector(self.model.model_id, vector)
 
 
-def query_embedder(llm: LlmClient, embed_model: str | None) -> QueryEmbedder | None:
+def query_embedder(llm: LlmClient, embed_model: ModelSpec | None) -> QueryEmbedder | None:
     """The embedder for `EMBED_MODEL`, or None when it is unset: no semantic ranking."""
-    return QueryEmbedder(llm, embed_model) if embed_model else None
+    return QueryEmbedder(llm, embed_model) if embed_model is not None else None
 
 
 @dataclass(frozen=True)
