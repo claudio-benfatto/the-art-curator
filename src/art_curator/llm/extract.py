@@ -57,9 +57,12 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
 
 from art_curator.llm.client import LlmClient
+from art_curator.llm.spec import ModelSpec
 from art_curator.llm.tools import (
+    ForcedTool,
     forced_tool,
     merged_input,
     tool_calls,
@@ -73,7 +76,9 @@ TOOL = "record_programme"
 # Bump by hand whenever a prompt or a tool schema changes: a page is re-extracted when
 # `(content_hash, EXTRACT_VERSION, model)` differs from what it was last extracted with.
 # `tests/test_extract.py` pins a fingerprint of all four to this number, so forgetting fails there.
-EXTRACT_VERSION = 3
+# 4: the prompts and schemas of 3, sent through Pydantic AI (ADR 0002, step 3), which drops every
+# `title` from the schema and forces the one tool as `toolChoice: {any: {}}`, where 3 named it.
+EXTRACT_VERSION = 4
 
 MAX_ITEMS = 40  # per list, on a show's own page
 MAX_LISTED_ITEMS = 40  # per list, on a listing: the first in page order, newest first
@@ -264,8 +269,8 @@ class DetailDraft(_Programme):
 Draft = ListingDraft | DetailDraft
 
 _TOOL_DESCRIPTION = "Record the exhibitions and events this page announces."
-LISTING_TOOL_CONFIG = forced_tool(TOOL, _TOOL_DESCRIPTION, ListingDraft)
-DETAIL_TOOL_CONFIG = forced_tool(TOOL, _TOOL_DESCRIPTION, DetailDraft)
+LISTING_TOOL = forced_tool(TOOL, _TOOL_DESCRIPTION, ListingDraft)
+DETAIL_TOOL = forced_tool(TOOL, _TOOL_DESCRIPTION, DetailDraft)
 
 
 # --- what the caller gets ------------------------------------------------------------------------
@@ -522,13 +527,13 @@ class PagePrompt:
     """What a kind of page is sent with, and the answer it must come back as."""
 
     system: str
-    tool_config: dict[str, Any]
+    tool: ForcedTool
     draft: type[ListingDraft] | type[DetailDraft]
     max_tokens: int
 
 
-LISTING = PagePrompt(LISTING_SYSTEM, LISTING_TOOL_CONFIG, ListingDraft, MAX_LISTING_OUTPUT_TOKENS)
-DETAIL = PagePrompt(DETAIL_SYSTEM, DETAIL_TOOL_CONFIG, DetailDraft, MAX_OUTPUT_TOKENS)
+LISTING = PagePrompt(LISTING_SYSTEM, LISTING_TOOL, ListingDraft, MAX_LISTING_OUTPUT_TOKENS)
+DETAIL = PagePrompt(DETAIL_SYSTEM, DETAIL_TOOL, DetailDraft, MAX_OUTPUT_TOKENS)
 
 
 def extract_prompt(venue_name: str, url: str, text: str, links: Sequence[PageLink] = ()) -> str:
@@ -549,7 +554,7 @@ def extract_prompt(venue_name: str, url: str, text: str, links: Sequence[PageLin
 
 async def extract_page(
     llm: LlmClient,
-    model: str,
+    model: ModelSpec,
     *,
     venue_name: str,
     url: str,
@@ -568,8 +573,8 @@ async def extract_page(
     Raises `ExtractionError` when neither of the two answers is usable, or the first is cut off.
     """
     prompt = LISTING if listing else DETAIL
-    messages: list[dict[str, Any]] = [
-        {"role": "user", "content": [{"text": extract_prompt(venue_name, url, text, links)}]}
+    messages: list[ModelMessage] = [
+        ModelRequest(parts=[UserPromptPart(extract_prompt(venue_name, url, text, links))])
     ]
     urls = {link.number: link.url for link in links}
     kept: tuple[Draft, list[tuple[DescribedItem, str, int]]] | None = None
@@ -577,15 +582,15 @@ async def extract_page(
     calls = 0
     while calls < 2:
         calls += 1
-        response = await llm.converse_message(
+        response = await llm.request(
             purpose=PURPOSE,
             model=model,
-            system=[{"text": prompt.system}],
             messages=messages,
-            inferenceConfig={"maxTokens": prompt.max_tokens, "temperature": 0},
-            toolConfig=prompt.tool_config,
+            system=prompt.system,
+            tools=[prompt.tool.definition],
+            settings={"max_tokens": prompt.max_tokens, "temperature": 0, **prompt.tool.settings},
         )
-        if response.get("stopReason") == "max_tokens":
+        if response.finish_reason == "length":
             # A truncated tool call. At temperature 0 a second try would be cut at the same place.
             error = f"the answer was cut off at {prompt.max_tokens} output tokens"
             break

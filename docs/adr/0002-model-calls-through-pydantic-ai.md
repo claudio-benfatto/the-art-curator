@@ -188,7 +188,7 @@ that depends on them, with the same "if the answer is bad" column as the plan.
 | Q7 | `provider_response_id` is the message id on the Messages paths and AWS's `RequestId` on Converse. The client reads AWS's header with an `httpx2` response hook on the SDK clients it builds (`llm/client.http_client`). Errors carry the header in `ModelHTTPError.headers`; on Converse the botocore `ClientError` is the error's `__cause__` | 2 |
 | Q11 | A stream broken after its start raises `ModelAPIError`, and `stream.usage` still holds the input and cache tokens | 2 |
 | Q1, Q9 | Thinking replay, argument order, several user parts in one request | 5 |
-| Q3, Q8 | Schema rewriting and `strict`; the retry part. `RetryPromptPart` is deprecated in 2.81 in favour of `RetryFeedbackPart`, so step 3 uses the latter | 3 |
+| Q3, Q8 | Q3: `strict=False` sends no `strict`, but the schema is rewritten: Pydantic AI's Bedrock profile drops every `title` keyword (property names stay). A forced tool that is the only tool resolves to `tool_choice: required`, sent as `toolChoice: {any: {}}` on Converse and `{type: any}` on the Messages API, where we named it. Everything else in the extraction body (system prompt, messages, inference settings, tool name and description) is the old one, so `EXTRACT_VERSION` moves to 4 for the titles and the tool choice. Q8: `RetryFeedbackPart` answers no call, so it cannot stand for a failed result; a `ToolReturnPart` with `outcome="retried"` does. Converse gets a `toolResult` with `status: error`, the Messages API a `tool_result` with `is_error: true`, each with our text alone, so the retry's messages are the old ones | 3 |
 | Q10 | `Embedder` over our boto3 client | 4 |
 
 Found on the way, and handled in the client:
