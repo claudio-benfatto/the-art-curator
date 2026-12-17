@@ -70,6 +70,7 @@ from art_curator.agent.tools import (
 from art_curator.config import get_settings
 from art_curator.db.models import PROFILE_TOPICS
 from art_curator.db.session import get_engine, get_sessionmaker
+from art_curator.llm.spec import ModelSpec
 from art_curator.queries import events as q
 from tests.corpus import EMBEDDED_BY, vector
 from tests.db import alembic_config, run_sql
@@ -79,6 +80,7 @@ CHAT = "global.anthropic.claude-opus-4-6-v1"
 TODAY = date(2026, 11, 11)  # a Wednesday
 SEARCH = {"date_from": "2026-11-14", "date_to": "2026-11-15", "near": "Poblenou"}
 NOBODY = 0  # the user a read-only tool runs for: it reads nothing of theirs
+EMBED_SPEC = ModelSpec("bedrock-embed", EMBEDDED_BY)
 NO_ROWS = ToolResult('{"total":0,"events":[],"near":null,"truncated":false}')
 
 
@@ -589,7 +591,7 @@ def test_without_an_embedder_a_query_is_invalid_input():
 
 @pytest.mark.parametrize(
     ("embed_model", "sent"),
-    [(None, TOOL_DEFINITIONS), (EMBEDDED_BY, RANKED_TOOL_DEFINITIONS)],
+    [(None, TOOL_DEFINITIONS), (EMBED_SPEC, RANKED_TOOL_DEFINITIONS)],
     ids=["filters", "semantic"],
 )
 def test_the_curator_is_sent_the_tools_it_runs(embed_model, sent):
@@ -609,7 +611,7 @@ def test_a_query_the_endpoint_cannot_embed_says_to_search_without_it():
     stub.converse_stub.add_client_error("invoke_model", service_error_code="ThrottlingException")
 
     with pytest.raises(RankingUnavailable, match="search again without `query`"):
-        asyncio.run(QueryEmbedder(stub.client, EMBEDDED_BY)("abstract painting"))
+        asyncio.run(QueryEmbedder(stub.client, EMBED_SPEC)("abstract painting"))
 
 
 def test_a_search_with_a_query_keeps_what_is_closest_to_it(corpus_db):
@@ -622,7 +624,7 @@ def test_a_search_with_a_query_keeps_what_is_closest_to_it(corpus_db):
         tools = CuratorTools(
             async_sessionmaker(engine, expire_on_commit=False),
             NOBODY,
-            QueryEmbedder(stub.client, EMBEDDED_BY),
+            QueryEmbedder(stub.client, EMBED_SPEC),
         )
         try:
             return await tools(

@@ -618,7 +618,7 @@ def test_embedding_span_is_ours_alone():
 @pytest.mark.parametrize(
     ("model", "match"),
     [
-        (ModelSpec("bedrock-invoke", CHAT), "bedrock-embed spec"),
+        (ModelSpec("bedrock-invoke", CHAT), "not a model `embed` can call"),
         (ModelSpec("bedrock-embed", CHAT), "Unsupported Bedrock embedding model"),
     ],
 )

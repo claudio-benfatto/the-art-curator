@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from art_curator.agent.prompt import SYSTEM_PROMPT
 from art_curator.agent.tools import TOOL_DEFINITIONS, CuratorTools, ToolResult, query_embedder
 from art_curator.llm.client import LlmClient, cached_tail, static_prefix
+from art_curator.llm.spec import ModelSpec
 from art_curator.obs import telemetry
 
 MAX_TOOL_ROUNDS = 4
@@ -234,7 +235,7 @@ def curator_for(
     *,
     model: str,
     effort: str,
-    embed_model: str | None,
+    embed_model: ModelSpec | None,
 ) -> Curator:
     """The curator over its own tools, bound to one user: what `cli chat`, `/chat` and the eval
     run. With `embed_model`, `search_events` takes a `query` ranked by that model's vectors."""

@@ -1081,7 +1081,7 @@ def eval_curation(
     if semantic and settings.embed_model is None:
         typer.echo("FAIL: --semantic needs EMBED_MODEL, and the summaries embedded with it.")
         raise typer.Exit(1)
-    embed_model = settings.embed_model.model_id if semantic and settings.embed_model else None
+    embed_model = settings.embed_model if semantic else None
     arm = arm or ("semantic" if semantic else "filters")
     for priced in filter(None, (model_id, judge_model)):
         try:
@@ -1139,7 +1139,7 @@ async def _eval_curation(
             )
             if info.embed_model is not None:
                 items = await embedding.load_items(session)
-                if not any(item.embedded_with(info.embed_model) for item in items):
+                if not any(item.embedded_with(info.embed_model.model_id) for item in items):
                     problems.append(
                         f"No summary is embedded with {info.embed_model}, so a query would rank "
                         "nothing: run embed first."
@@ -1262,7 +1262,7 @@ def chat(
                 user_id,
                 model=settings.chat_model.model_id,
                 effort=settings.chat_effort,
-                embed_model=settings.embed_model.model_id if settings.embed_model else None,
+                embed_model=settings.embed_model,
             )
             if at is not None:
                 runner.run(store.share_location(user_id, day, at))

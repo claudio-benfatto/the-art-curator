@@ -19,9 +19,9 @@ callers name a model and nothing else changes:
 - **Converse** (`converse_message`) — the runtime endpoint's model-agnostic shape, for
   discovery, extraction and judge.
 
-Embeddings (`embed`, a `bedrock-embed` spec) also go over runtime InvokeModel, with each
-embedding model's own body, which Pydantic AI's `Embedder` builds: Converse does not serve
-embedding models.
+Embeddings (`embed`) go through Pydantic AI's `Embedder`, chosen by the spec's provider as
+`request` chooses a model. Today's one provider, `bedrock-embed`, is runtime InvokeModel with
+each embedding model's own body: Converse does not serve embedding models.
 
 `stream_message` is `create_message` streamed, for `/chat`: the same routing and the same row,
 written when the stream ends or breaks, from what it reported by then.
@@ -51,7 +51,7 @@ from anthropic.types import Message, TextBlockParam
 from botocore.config import Config as BotoConfig
 from opentelemetry import trace
 from pydantic_ai.direct import model_request, model_request_stream
-from pydantic_ai.embeddings import Embedder, EmbeddingResult
+from pydantic_ai.embeddings import Embedder, EmbeddingResult, EmbeddingSettings
 from pydantic_ai.embeddings.bedrock import BedrockEmbeddingModel, BedrockEmbeddingSettings
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse
@@ -99,9 +99,11 @@ History = Callable[[str, float], Awaitable[list[float]]]
 # pgvector column with it, so one column holds either model's vectors.
 # Which side of a search a text is on. Cohere encodes the two differently; Titan has one mode.
 EmbedInput = Literal["document", "query"]
-# What every embedding request asks for: Titan's vectors normalised, as they always were, so
-# cosine distance in pgvector reads them directly.
-EMBED_SETTINGS = BedrockEmbeddingSettings(dimensions=EMBED_DIMENSIONS, bedrock_titan_normalize=True)
+# What every embedding request asks for, whatever the provider: vectors the pgvector column holds.
+EMBED_SETTINGS = EmbeddingSettings(dimensions=EMBED_DIMENSIONS)
+# Bedrock's own on top: Titan's vectors normalised, as they always were, so cosine distance in
+# pgvector reads them directly.
+BEDROCK_EMBED_SETTINGS = BedrockEmbeddingSettings(**EMBED_SETTINGS, bedrock_titan_normalize=True)
 
 
 # The settings a caller may not pass to `request` or `stream`. Provider keys would tie the caller
@@ -181,10 +183,11 @@ async def _keep_request_id(response: httpx2.Response) -> None:
 
 
 def _keep_invoke_request_id(parsed: Mapping[str, Any] | None = None, **_: Any) -> None:
-    """botocore's `after-call` hook for runtime InvokeModel, the embedding path: Pydantic AI's
-    `EmbeddingResult` carries no AWS request id (Cohere's body `id` at most), so it is read from
-    the response metadata here. botocore runs in a worker thread, which Pydantic AI starts with a
-    copy of the caller's context: the `_ResponseIds` it finds is the caller's own."""
+    """botocore's `after-call` hook for runtime InvokeModel, which the `bedrock-embed` branch
+    calls: Pydantic AI's `EmbeddingResult` carries no AWS request id (Cohere's body `id` at
+    most), so it is read from the response metadata here. botocore runs in a worker thread,
+    which Pydantic AI starts with a copy of the caller's context: the `_ResponseIds` it finds is
+    the caller's own."""
     if (ids := _RESPONSE_IDS.get()) is not None and parsed is not None:
         ids.request_id = parsed.get("ResponseMetadata", {}).get("RequestId")
 
@@ -601,9 +604,9 @@ class LlmClient:
     async def embed(
         self, *, purpose: Purpose, model: ModelSpec, text: str, input_type: EmbedInput
     ) -> list[float]:
-        """One text, one vector of `EMBED_DIMENSIONS` floats, from a `bedrock-embed` model over
-        runtime InvokeModel. Pydantic AI's `Embedder` builds the embedding model's own request
-        body, so a family it does not know is refused before anything is sent."""
+        """One text, one vector of `EMBED_DIMENSIONS` floats, over the transport
+        `model.provider` names. Pydantic AI's `Embedder` builds the embedding model's own
+        request, so a model it does not know is refused before anything is sent."""
         embedder = self._embedder_for(model)
 
         async def call() -> tuple[list[float], _Outcome]:
@@ -622,12 +625,16 @@ class LlmClient:
         """Pydantic AI's embedder for `spec`, built once over the boto3 client this client
         holds, with its instrumentation off: the `llm.embed` span is the only one (ADR 0002,
         decision 4)."""
-        if spec.provider != "bedrock-embed":
-            raise ValueError(f"{spec} is not an embedding model: embed takes a bedrock-embed spec")
         if spec not in self._embedders:
-            model = BedrockEmbeddingModel(
-                spec.model_id, provider=BedrockProvider(bedrock_client=self._runtime)
-            )
+            match spec.provider:
+                case "bedrock-embed":
+                    model = BedrockEmbeddingModel(
+                        spec.model_id,
+                        provider=BedrockProvider(bedrock_client=self._runtime),
+                        settings=BEDROCK_EMBED_SETTINGS,
+                    )
+                case _:
+                    raise ValueError(f"{spec} is not a model `embed` can call")
             self._embedders[spec] = Embedder(model, settings=EMBED_SETTINGS, instrument=False)
         return self._embedders[spec]
 
@@ -833,10 +840,10 @@ def _outcome_from_converse(resp: dict[str, Any]) -> _Outcome:
 
 
 def _outcome_from_embedding(result: EmbeddingResult, ids: _ResponseIds) -> _Outcome:
-    """Pydantic AI reads the input tokens from Bedrock's own count, the one it bills: the
-    `x-amzn-bedrock-input-token-count` header. A response without it comes back with 0 tokens,
-    and every real embedding has some, so 0 means the count was lost: an error row, never a free
-    call."""
+    """The input tokens are Pydantic AI's `EmbeddingResult.usage`, which each provider's model
+    fills in its own way: on Bedrock from the `x-amzn-bedrock-input-token-count` header, the count
+    Bedrock bills. A count it cannot find comes back as 0. Every real embedding has tokens, so on
+    any provider 0 means the count was lost: an error row, never a free call."""
     if not result.usage.input_tokens:
         raise MissingUsageError(f"{result.model_name} answered without a token count")
     [vector] = result.embeddings

@@ -65,5 +65,5 @@ Consequences: chat runs on **Opus 4.6 via InvokeModel** (§ 4), with the cache l
 ## Response details the client relies on
 
 - InvokeModel sends its request id as `x-amzn-requestid`, not the `request-id` header the SDK reads. The client reads either, on both Messages paths.
-- `embed` reads the token count from the `x-amzn-bedrock-input-token-count` header, through Pydantic AI's `Embedder` (ADR 0002 step 4); Titan's count in the body is not read. A response without the header is recorded as a `MissingUsageError` row, never as a free call.
+- `embed` records the token count Pydantic AI's `EmbeddingResult.usage` gives. On Bedrock that is the `x-amzn-bedrock-input-token-count` header, the count Bedrock bills (Titan's count in the body is not read). On any provider, a response with 0 tokens is recorded as a `MissingUsageError` row, never as a free call.
 - botocore's retries are off for extraction, with a 300 s read timeout (`RUNTIME_CONFIG`). A call the endpoint refuses stops the run after writing what was extracted.
