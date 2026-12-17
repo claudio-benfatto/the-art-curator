@@ -646,8 +646,8 @@ def test_a_search_with_a_query_keeps_what_is_closest_to_it(corpus_db):
         {
             "texts": ["a collection"],
             "input_type": "search_query",
-            "embedding_types": ["float"],
             "output_dimension": 1024,
+            "truncate": "NONE",
         }
     ]
 

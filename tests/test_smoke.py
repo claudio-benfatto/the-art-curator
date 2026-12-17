@@ -114,7 +114,7 @@ def test_smoke_via_embed(stub, migrated_db):
     )
 
     assert result.exit_code == 0, result.output
-    assert "bedrock-invoke cohere.embed-v4:0" in result.output
+    assert "bedrock-embed cohere.embed-v4:0" in result.output
     assert "$0.000001" in result.output  # 10 × $0.12 / 1M = 1.2 µ$, stored to 6 dp
 
 

@@ -29,14 +29,15 @@ from datetime import date, time
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic_ai.exceptions import ModelAPIError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from art_curator.agent import location, profile
 from art_curator.db.models import PROFILE_TOPICS
 from art_curator.llm.client import LlmClient
+from art_curator.llm.spec import ModelSpec
 from art_curator.llm.tools import flat_schema, validation_feedback
 from art_curator.queries import events as q
 
@@ -127,9 +128,12 @@ class QueryEmbedder:
     async def __call__(self, text: str) -> q.QueryVector:
         try:
             vector = await self.llm.embed(
-                purpose="embed", model=self.model, text=text, input_type="query"
+                purpose="embed",
+                model=ModelSpec("bedrock-embed", self.model),
+                text=text,
+                input_type="query",
             )
-        except (BotoCoreError, ClientError) as exc:
+        except ModelAPIError as exc:
             raise RankingUnavailable(
                 f"Ranking by query is unavailable ({type(exc).__name__}); search again without "
                 "`query`."

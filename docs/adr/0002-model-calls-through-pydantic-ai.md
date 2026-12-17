@@ -189,7 +189,7 @@ that depends on them, with the same "if the answer is bad" column as the plan.
 | Q11 | A stream broken after its start raises `ModelAPIError`, and `stream.usage` still holds the input and cache tokens | 2 |
 | Q1, Q9 | Thinking replay, argument order, several user parts in one request | 5 |
 | Q3, Q8 | Schema rewriting and `strict`; the retry part. `RetryPromptPart` is deprecated in 2.81 in favour of `RetryFeedbackPart`, so step 3 uses the latter | 3 |
-| Q10 | `Embedder` over our boto3 client | 4 |
+| Q10 | Yes: `BedrockEmbeddingModel(provider=BedrockProvider(bedrock_client=…))` sends `invoke_model` on our client. Titan v2's body is the old one, `{inputText, dimensions, normalize}`. Cohere v4's adds `truncate: "NONE"` and leaves out `embedding_types: ["float"]`; neither changes a vector (float is Cohere's default type, and NONE only refuses a text past 128k tokens). `usage.input_tokens` is the `x-amzn-bedrock-input-token-count` header, 0 when it is missing: the client makes 0 a `MissingUsageError` row, and Titan's body count is no longer a fallback. The result carries no AWS request id (Cohere's body `id` at most), so the client reads `RequestId` in a botocore `after-call` hook on InvokeModel. A refusal is a `ModelHTTPError` with the headers, so `error_type` names Pydantic AI's category (`ModelRateLimitError` for a throttle) | 4 |
 
 Found on the way, and handled in the client:
 

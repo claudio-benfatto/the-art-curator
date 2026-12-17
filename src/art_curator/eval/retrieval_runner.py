@@ -8,7 +8,7 @@ reported, and the next model still runs.
 
 from collections.abc import Sequence
 
-from botocore.exceptions import BotoCoreError, ClientError
+from pydantic_ai.exceptions import ModelAPIError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -17,17 +17,19 @@ from art_curator.eval.retrieval import ModelRun, RetrievalGold, ranked_keys
 from art_curator.ingest import embedding
 from art_curator.ingest.embedding import Item
 from art_curator.llm.client import LlmClient
+from art_curator.llm.spec import ModelSpec
 from art_curator.obs import telemetry
 
 
 async def run_model(
     llm: LlmClient,
     sessions: async_sessionmaker[AsyncSession],
-    model: str,
+    model: ModelSpec,
     gold: RetrievalGold,
     pool: Sequence[Item],
 ) -> ModelRun:
-    """Every query's ranking of `pool` under `model`, in a trace of its own."""
+    """Every query's ranking of `pool` under `model`, in a trace of its own. The run is named by
+    the bare ID, which is what the stored vectors are compared under."""
     with llm.tracer.start_as_current_span("eval-retrieval") as span:
         trace_id, _ = telemetry.span_ids(span)
         rankings = {}
@@ -40,7 +42,7 @@ async def run_model(
                     vector = await llm.embed(
                         purpose="embed", model=model, text=query.query, input_type="query"
                     )
-                except (BotoCoreError, ClientError) as exc:
+                except ModelAPIError as exc:
                     stopped = f"{type(exc).__name__}: {exc}"
                     break
                 rankings[query.query] = ranked_keys(vector, vectors)
@@ -53,4 +55,4 @@ async def run_model(
                 )
             )
         ).one()
-    return ModelRun(model, rankings if not stopped else {}, calls, cost, stopped)
+    return ModelRun(model.model_id, rankings if not stopped else {}, calls, cost, stopped)

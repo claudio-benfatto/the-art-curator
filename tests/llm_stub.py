@@ -36,10 +36,13 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from art_curator.db.models import LlmCall
-from art_curator.llm.client import INPUT_TOKENS_HEADER, LlmClient, Recorder, http_client
+from art_curator.llm.client import LlmClient, Recorder, http_client
 
 REGION = "eu-west-1"
 STRING_HEADER = b"\x07"  # an event-stream header's value type: string
+# Bedrock counts InvokeModel's input tokens in a response header, which botocore keeps in
+# ResponseMetadata, lower-cased like every header there. Pydantic AI reads the count from it.
+INPUT_TOKENS_HEADER = "x-amzn-bedrock-input-token-count"
 
 
 class StubLlm:
