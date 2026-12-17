@@ -397,7 +397,7 @@ class _DiscoverRun:
 async def _discover(
     overrides: seeds.SeedOverrides, venue: str | None, *, dry_run: bool
 ) -> _DiscoverRun | None:
-    model = get_settings().extract_model.model_id
+    model = get_settings().extract_model
     llm = get_llm_client()
     try:
         # Three short transactions rather than one held open across minutes of fetching.
@@ -420,7 +420,7 @@ async def _discover(
                 ]
 
         async with get_sessionmaker()() as session:
-            written = await seeds.write_seeds(session, results, model)
+            written = await seeds.write_seeds(session, results, model.model_id)
             await (session.rollback() if dry_run else session.commit())
             # Spend is recorded in its own transactions, so a dry run's rollback leaves it.
             calls, cost = (
@@ -581,7 +581,8 @@ class _ExtractRun:
 
 
 async def _extract(venue: str | None, limit: int | None, *, dry_run: bool) -> _ExtractRun | None:
-    model = get_settings().extract_model.model_id
+    spec = get_settings().extract_model
+    model = spec.model_id  # what a page's extraction is marked with
     llm = get_llm_client()
     try:
         # Short transactions rather than one held open across minutes of model calls.
@@ -597,7 +598,7 @@ async def _extract(venue: str | None, limit: int | None, *, dry_run: bool) -> _E
 
         with llm.tracer.start_as_current_span("extract") as span:
             trace_id, _ = telemetry.span_ids(span)
-            extracted = await extraction.extract_pages(llm, model, plan.to_extract[:limit])
+            extracted = await extraction.extract_pages(llm, spec, plan.to_extract[:limit])
 
         async with get_sessionmaker()() as session:
             written = await extraction.write_results(session, extracted.results, model)
@@ -883,16 +884,14 @@ async def _eval(gold: evaluation.GoldSet, venue: str | None, judge: bool) -> _Ev
                     client, RobotsPolicy(client), gold.pages, stored, today
                 )
             extracted = await eval_runner.extract_all(
-                llm, settings.extract_model.model_id, [text for _, text in ready]
+                llm, settings.extract_model, [text for _, text in ready]
             )
             stopped = extracted.stopped
             judged = None
             # A run the endpoint stopped is run again anyway: judging half of it is money spent
             # twice.
             if judge and not stopped:
-                judging = await eval_runner.judge_all(
-                    llm, settings.judge_model.model_id, extracted.results
-                )
+                judging = await eval_runner.judge_all(llm, settings.judge_model, extracted.results)
                 judged, stopped = judging.pages, judging.stopped
 
         # `zip` stops where the run did: the pages after a refused call are not scored.
@@ -925,13 +924,15 @@ def _eval_draft(gold: evaluation.GoldSet, venue: str | None, path: Path) -> None
     if path.exists():
         typer.echo(f"FAIL: {path} exists. Draft to a new file: a half-checked draft is work.")
         raise typer.Exit(1)
-    model = get_settings().extract_model.model_id
+    model = get_settings().extract_model
     run = asyncio.run(_draft(gold, venue, model))
     if not run.results and not run.stopped:
         typer.echo("FAIL: no crawled page with text is left to label. Run crawl --pilot first.")
         raise typer.Exit(1)
 
-    path.write_text(eval_runner.draft_yaml(run.results, model, run.today), encoding="utf-8")
+    path.write_text(
+        eval_runner.draft_yaml(run.results, model.model_id, run.today), encoding="utf-8"
+    )
     drafted = [r for r in run.results if r.extraction is not None]
     typer.echo("Eval extraction (draft)")
     typer.echo(f"  {'drafted':<11} {len(drafted)} pages to {path}, every one unconfirmed")
@@ -954,7 +955,7 @@ class _DraftRun:
     stopped: str = ""
 
 
-async def _draft(gold: evaluation.GoldSet, venue: str | None, model: str) -> _DraftRun:
+async def _draft(gold: evaluation.GoldSet, venue: str | None, model: ModelSpec) -> _DraftRun:
     llm = get_llm_client()
     try:
         async with get_sessionmaker()() as session:
@@ -1156,7 +1157,8 @@ async def _eval_curation(
                 model=info.model,
                 effort=info.effort,
                 embed_model=info.embed_model,
-                judge_model=info.judge_model,
+                # The report names the judge by its bare ID; the call needs its spec.
+                judge_model=get_settings().judge_model if info.judge_model else None,
             )
             typer.echo(f"  {curation.progress_line(run)}")
             runs.append(run)

@@ -1,7 +1,9 @@
 """`llm/extract.py`: the forced tool and its one retry, link numbers, and date resolution.
 
-No model is called: `StubLlm` runs the real `LlmClient` over a botocore `Stubber`, which also
-validates the Converse parameters against the service model. Every page here is invented.
+No model is called: `StubLlm` runs the real `LlmClient` over a scripted Pydantic AI
+`FunctionModel`, so every call is still checked, recorded and priced. The equivalence tests at the
+end run it over a botocore `Stubber` instead, which validates the Converse parameters against the
+service model. Every page here is invented.
 
 The verbatim guard is tested in `tests/test_no_verbatim.py`, with the rest of CLAUDE.md § 1.
 """
@@ -13,6 +15,7 @@ from datetime import date, time
 from types import SimpleNamespace
 
 import pytest
+from pydantic_ai.messages import ModelRequest, ModelResponse, ToolReturnPart
 
 from art_curator.llm import extract
 from art_curator.llm.extract import (
@@ -25,10 +28,12 @@ from art_curator.llm.extract import (
     WrittenDate,
     resolve_dates,
 )
-from art_curator.llm.tools import flat_schema
+from art_curator.llm.spec import ModelSpec
+from art_curator.llm.tools import ForcedTool, flat_schema
 from tests.llm_stub import StubLlm
 
-HAIKU = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+HAIKU_ID = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+HAIKU = ModelSpec("bedrock-converse", HAIKU_ID)
 VENUE = "Galeria Exemple"
 URL = "https://www.exemple.cat/ca/exposicions"
 FETCHED = date(2026, 10, 10)
@@ -97,15 +102,9 @@ def run_extract(
     )
 
 
-def _prompt(request: dict) -> str:
-    """Everything the model was sent: system prompt plus every text block."""
-    blocks = [*request["system"], *(b for m in request["messages"] for b in m["content"])]
-    return "\n".join(b["text"] for b in blocks if "text" in b)
-
-
-def _feedback(stub: StubLlm) -> dict:
+def _feedback(stub: StubLlm) -> ToolReturnPart:
     """The failed tool result the retry was sent."""
-    return stub.converse_requests[1]["messages"][2]["content"][0]["toolResult"]
+    return stub.sent[1].messages[2].parts[0]
 
 
 # --- the call -----------------------------------------------------------------------------------
@@ -150,17 +149,21 @@ def test_extracts_exhibitions_and_events():
     )
     assert result.summaries_dropped == 0
 
-    [request] = stub.converse_requests
-    assert request["system"] == [{"text": extract.DETAIL_SYSTEM}]
-    assert request["toolConfig"] == extract.DETAIL_TOOL_CONFIG
-    assert request["toolConfig"]["toolChoice"] == {"tool": {"name": TOOL}}
-    assert request["inferenceConfig"] == {"maxTokens": extract.MAX_OUTPUT_TOKENS, "temperature": 0}
-    assert "additionalModelRequestFields" not in request  # thinking stays off (CLAUDE.md § 5)
-    assert f"Venue: {VENUE}\nURL: {URL}\n\nPage text:\n<page>\n{PAGE}\n</page>" in _prompt(request)
+    [sent] = stub.sent
+    assert sent.system == extract.DETAIL_SYSTEM
+    assert sent.tools == [extract.DETAIL_TOOL.definition]
+    assert sent.settings["tool_choice"] == [TOOL]
+    assert (sent.settings["max_tokens"], sent.settings["temperature"]) == (
+        extract.MAX_OUTPUT_TOKENS,
+        0,
+    )
+    assert "thinking" not in sent.settings  # thinking stays off (CLAUDE.md § 5)
+    assert f"Venue: {VENUE}\nURL: {URL}\n\nPage text:\n<page>\n{PAGE}\n</page>" in sent.prompt
     [row] = stub.calls
-    assert (row.purpose, row.model, row.input_tokens, row.output_tokens) == (
+    assert (row.purpose, row.provider, row.model, row.input_tokens, row.output_tokens) == (
         "extract",
-        HAIKU,
+        "bedrock-converse",
+        HAIKU_ID,
         3300,
         600,
     )
@@ -179,13 +182,10 @@ def test_a_listing_records_facts_only():
     assert exhibition.detail_url == "https://www.exemple.cat/ca/exposicions/prova-u"
     assert (exhibition.summary_en, exhibition.themes, exhibition.media) == (None, (), ())
     assert (event.kind, event.start_time, event.summary_en) == ("opening", time(19, 0), None)
-    [request] = stub.converse_requests
-    assert request["system"] == [{"text": extract.LISTING_SYSTEM}]
-    assert request["toolConfig"] == extract.LISTING_TOOL_CONFIG
-    assert request["inferenceConfig"] == {
-        "maxTokens": extract.MAX_LISTING_OUTPUT_TOKENS,
-        "temperature": 0,
-    }
+    [sent] = stub.sent
+    assert sent.system == extract.LISTING_SYSTEM
+    assert sent.tools == [extract.LISTING_TOOL.definition]
+    assert sent.settings["max_tokens"] == extract.MAX_LISTING_OUTPUT_TOKENS
 
 
 def test_a_listing_has_nowhere_to_put_a_description():
@@ -247,14 +247,10 @@ def test_bad_answer_is_retried_with_the_reason_and_can_succeed():
 
     assert [e.title for e in result.exhibitions] == ["Prova U"]
     assert len(stub.calls) == 2  # both attempts are recorded spend
-    assert [m["role"] for m in stub.converse_requests[1]["messages"]] == [
-        "user",
-        "assistant",
-        "user",
-    ]
+    assert [type(m) for m in stub.sent[1].messages] == [ModelRequest, ModelResponse, ModelRequest]
     feedback = _feedback(stub)
-    assert (feedback["toolUseId"], feedback["status"]) == ("use_1", "error")
-    assert "exhibitions.0.confidence" in feedback["content"][0]["text"]
+    assert (feedback.tool_call_id, feedback.outcome) == ("use_1", "retried")
+    assert "exhibitions.0.confidence" in feedback.content
 
 
 @pytest.mark.parametrize(
@@ -318,12 +314,12 @@ def test_a_retry_answers_every_call_in_the_reply():
 
     run_extract(stub)
 
-    results = [block["toolResult"] for block in stub.converse_requests[1]["messages"][2]["content"]]
-    assert [(r["toolUseId"], r["status"]) for r in results] == [
-        ("use_1", "error"),
-        ("use_1_2", "error"),
+    results = stub.sent[1].messages[2].parts
+    assert [(r.tool_call_id, r.outcome) for r in results] == [
+        ("use_1", "retried"),
+        ("use_1_2", "retried"),
     ]
-    assert all("exhibitions.0.confidence" in r["content"][0]["text"] for r in results)
+    assert all("exhibitions.0.confidence" in r.content for r in results)
 
 
 @pytest.mark.parametrize("listing", [False, True])
@@ -371,7 +367,7 @@ def test_validation_feedback_does_not_echo_the_answer():
 
     run_extract(stub)
 
-    text = _feedback(stub)["content"][0]["text"]
+    text = _feedback(stub).content
     assert "source_text" in text
     assert "COPIED SPAN" not in text
 
@@ -384,7 +380,7 @@ def test_a_model_that_ignores_the_tool_is_retried_then_fails():
     with pytest.raises(ExtractionError, match="did not call the tool"):
         run_extract(stub)
     # Nothing to answer with a tool result, so the retry repeats the original request.
-    assert len(stub.converse_requests[1]["messages"]) == 1
+    assert len(stub.sent[1].messages) == 1
 
 
 @pytest.mark.parametrize(
@@ -441,7 +437,7 @@ def test_link_number_becomes_the_detail_url():
 
     assert result.exhibitions[0].detail_url == "https://www.exemple.cat/ca/exposicions/prova-u"
     assert result.events[0].detail_url is None
-    prompt = _prompt(stub.converse_requests[0])
+    prompt = stub.sent[0].prompt
     assert "[1] Prova U — https://www.exemple.cat/ca/exposicions/prova-u" in prompt
     assert prompt.index("Links on the page:") < prompt.index("Page text:")
 
@@ -454,7 +450,7 @@ def test_invented_link_number_is_rejected():
 
     with pytest.raises(ExtractionError, match="no link numbered 0"):
         run_extract(stub, links=LINKS)
-    assert "no link numbered 7; the list runs from 1 to 2" in _feedback(stub)["content"][0]["text"]
+    assert "no link numbered 7; the list runs from 1 to 2" in _feedback(stub).content
 
 
 def test_a_link_is_refused_when_none_were_listed():
@@ -465,8 +461,8 @@ def test_a_link_is_refused_when_none_were_listed():
     [exhibition] = run_extract(stub).exhibitions
 
     assert exhibition.detail_url is None
-    assert "no links were listed" in _feedback(stub)["content"][0]["text"]
-    assert "Links on the page" not in _prompt(stub.converse_requests[0])
+    assert "no links were listed" in _feedback(stub).content
+    assert "Links on the page" not in stub.sent[0].prompt
 
 
 def test_link_text_and_url_are_capped_in_the_prompt():
@@ -550,7 +546,7 @@ def test_the_model_is_not_told_the_date():
     stub = StubLlm()
     stub.tool_reply(TOOL, answer())
     run_extract(stub, fetched_on=date(2031, 10, 1))
-    assert "2031" not in _prompt(stub.converse_requests[0])
+    assert "2031" not in stub.sent[0].prompt
 
 
 # --- schema and prompt --------------------------------------------------------------------------
@@ -569,15 +565,16 @@ def _strings(node, path=""):
 
 
 @pytest.mark.parametrize(
-    ("draft", "tool_config"),
-    [(ListingDraft, extract.LISTING_TOOL_CONFIG), (DetailDraft, extract.DETAIL_TOOL_CONFIG)],
+    ("draft", "tool"),
+    [(ListingDraft, extract.LISTING_TOOL), (DetailDraft, extract.DETAIL_TOOL)],
 )
-def test_tool_schema_is_one_flat_strict_object(draft, tool_config):
+def test_tool_schema_is_one_flat_strict_object(draft, tool):
     schema = flat_schema(draft)
     dumped = json.dumps(schema)
 
     assert "$ref" not in dumped and "$defs" not in dumped
-    assert tool_config["tools"][0]["toolSpec"]["inputSchema"]["json"] == schema
+    assert tool.definition.parameters_json_schema == schema
+    assert tool.definition.strict is False  # no strict tools on Bedrock (CLAUDE.md § 5)
     objects = [n for n in _walk(schema) if isinstance(n, dict) and n.get("type") == "object"]
     assert len(objects) == 7  # the answer, two item types, and a start and an end date in each
     assert all(n["additionalProperties"] is False for n in objects)
@@ -639,15 +636,33 @@ def test_only_the_show_page_prompt_asks_for_prose_and_forbids_copying():
     assert "nothing here is described" in extract.LISTING_SYSTEM
 
 
-# What both prompts and both tool schemas hashed to when each version was cut. A page is
-# re-extracted only when `EXTRACT_VERSION` moves, so changing any of them without bumping it
-# would leave every stored row on the old prompt. Changed a prompt? Bump the version and add its
-# line here. Version 1 had one prompt and one schema, and was hashed from those two.
+# What both prompts and both tools hashed to when each version was cut. A page is re-extracted
+# only when `EXTRACT_VERSION` moves, so changing any of them without bumping it would leave every
+# stored row on the old prompt. Changed a prompt? Bump the version and add its line here.
+# Version 1 had one prompt and one schema, and was hashed from those two. Versions 1 to 3 hashed
+# Converse's `toolConfig`; version 4 (ADR 0002, step 3) hashes what `_tool_fingerprint` names.
 FINGERPRINTS = {
     1: "2bf32fd442dd98c6",
     2: "8c3a8df480dfbd76",
     3: "4f52779059854f15",
+    4: "8b8dc8e317d88085",
 }
+
+
+def _tool_fingerprint(tool: ForcedTool) -> str:
+    """What of a forced tool reaches the model, and only that: a field Pydantic AI adds to
+    `ToolDefinition` later must not move the version."""
+    definition = tool.definition
+    return json.dumps(
+        {
+            "name": definition.name,
+            "description": definition.description,
+            "schema": definition.parameters_json_schema,
+            "strict": definition.strict,
+            "tool_choice": tool.settings["tool_choice"],
+        },
+        sort_keys=True,
+    )
 
 
 def test_prompt_change_requires_a_version_bump():
@@ -655,8 +670,8 @@ def test_prompt_change_requires_a_version_bump():
         (
             extract.LISTING_SYSTEM
             + extract.DETAIL_SYSTEM
-            + json.dumps(extract.LISTING_TOOL_CONFIG, sort_keys=True)
-            + json.dumps(extract.DETAIL_TOOL_CONFIG, sort_keys=True)
+            + _tool_fingerprint(extract.LISTING_TOOL)
+            + _tool_fingerprint(extract.DETAIL_TOOL)
         ).encode()
     ).hexdigest()
 
@@ -664,3 +679,105 @@ def test_prompt_change_requires_a_version_bump():
     assert FINGERPRINTS[extract.EXTRACT_VERSION] == current[:16], (
         f"the prompt or schema changed: bump EXTRACT_VERSION and record {current[:16]!r}"
     )
+
+
+# --- the move to Pydantic AI (ADR 0002, step 3; deleted in step 6) ------------------------------
+#
+# What `extract_page` sends over Converse now, against what it sent through `converse_message`
+# before the move. The old body is built here as the old code built it.
+
+
+def _old_body(prompt: extract.PagePrompt, messages: list[dict]) -> dict:
+    draft_tool = {
+        "toolSpec": {
+            "name": TOOL,
+            "description": "Record the exhibitions and events this page announces.",
+            "inputSchema": {"json": flat_schema(prompt.draft)},
+        }
+    }
+    return {
+        "modelId": HAIKU_ID,
+        "system": [{"text": prompt.system}],
+        "messages": messages,
+        "inferenceConfig": {"maxTokens": prompt.max_tokens, "temperature": 0},
+        "toolConfig": {"tools": [draft_tool], "toolChoice": {"tool": {"name": TOOL}}},
+    }
+
+
+def _converse_answer(stub: StubLlm, content: list[dict]) -> None:
+    """A raw Converse response, through the real `BedrockConverseModel`."""
+    stub.converse_stub.add_response(
+        "converse",
+        {
+            "output": {"message": {"role": "assistant", "content": content}},
+            "stopReason": "tool_use",
+            "usage": {"inputTokens": 3300, "outputTokens": 600, "totalTokens": 3900},
+            "metrics": {"latencyMs": 10},
+            "ResponseMetadata": {"RequestId": "aws-req-stub"},
+        },
+    )
+
+
+def _tool_use(tool_use_id: str, tool_input: dict) -> dict:
+    return {"toolUse": {"toolUseId": tool_use_id, "name": TOOL, "input": tool_input}}
+
+
+@pytest.mark.parametrize(
+    ("listing", "links", "item"),
+    [(True, LINKS, listed(exhibition_input(link=1))), (False, (), exhibition_input())],
+)
+def test_the_converse_body_is_the_old_one_but_for_titles_and_tool_choice(listing, links, item):
+    """Messages, system prompt and inference settings are the old ones, and so is the retry. Q8:
+    a failed result is a `toolResult` with `status: error` and our text alone. Q3: no `strict`
+    is sent, but the schema is not sent as given: Pydantic AI's Bedrock profile drops every
+    `title` keyword from it (property names stay). And it forces the one tool there is as
+    `{any: {}}`, where we named it. Those two are why `EXTRACT_VERSION` moved to 4."""
+    prompt = extract.LISTING if listing else extract.DETAIL
+    bad = [_tool_use("use_1", answer([{**item, "confidence": "0.9"}])), _tool_use("use_2", {})]
+    _converse_answer(stub := StubLlm(), bad)
+    _converse_answer(stub, [{"text": "Here it is."}, _tool_use("use_3", answer([item]))])
+
+    run_extract(stub, listing=listing, links=links)
+
+    first = [{"role": "user", "content": [{"text": extract_prompt_for(links)}]}]
+    error = "exhibitions.0.confidence: Input should be 'high', 'medium' or 'low'"
+    retry = [
+        *first,
+        {"role": "assistant", "content": bad},
+        {
+            "role": "user",
+            "content": [
+                {"toolResult": {"toolUseId": use, "content": [{"text": error}], "status": "error"}}
+                for use in ("use_1", "use_2")
+            ],
+        },
+    ]
+    for sent, messages in zip(stub.converse_requests, (first, retry), strict=True):
+        old = _old_body(prompt, messages)
+        assert sent["toolConfig"]["toolChoice"] == {"any": {}}
+        assert old["toolConfig"].pop("toolChoice") == {"tool": {"name": TOOL}}
+        del sent["toolConfig"]["toolChoice"]
+        [spec] = old["toolConfig"]["tools"]
+        schema = spec["toolSpec"]["inputSchema"]["json"]
+        assert sent["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"] != schema
+        spec["toolSpec"]["inputSchema"]["json"] = _without_titles(schema)
+        assert sent == old
+    assert [row.input_tokens for row in stub.calls] == [3300, 3300]
+
+
+def _without_titles(node):
+    """`node` without the `title` keywords pydantic writes into a schema: the ones whose value is
+    a string. A property named `title` is a dict, and stays."""
+    if isinstance(node, dict):
+        return {
+            key: _without_titles(value)
+            for key, value in node.items()
+            if not (key == "title" and isinstance(value, str))
+        }
+    if isinstance(node, list):
+        return [_without_titles(value) for value in node]
+    return node
+
+
+def extract_prompt_for(links) -> str:
+    return extract.extract_prompt(VENUE, URL, PAGE, links)

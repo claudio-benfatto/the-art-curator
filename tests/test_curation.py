@@ -797,7 +797,7 @@ def run_corpus(
             model=CHAT,
             effort="medium",
             embed_model=None,
-            judge_model=CHAT if judge else None,
+            judge_model=ModelSpec("bedrock-converse", CHAT) if judge else None,
         )
 
     return _in_db(url, work)
@@ -834,7 +834,7 @@ def test_a_scenario_runs_through_the_curator_and_leaves_nothing_but_its_calls(ev
     assert done.verdicts == (Verdict("partly", "Prova U is too far.", ("at Annex Exemple first",)),)
     assert len(done.judge_calls) == 1 and not done.stopped
     assert eval_users(eval_db) == []
-    judged = stub.converse_requests[0]["messages"][0]["content"][0]["text"]
+    judged = stub.sent[0].prompt
     assert "Tool call: search_events" in judged and REPLY in judged
 
 

@@ -49,12 +49,15 @@ from art_curator.llm import extract, judge
 from art_curator.llm.client import db_recorder
 from art_curator.llm.extract import MAX_LISTED_ITEMS, Extraction
 from art_curator.llm.judge import Judgement, Summary
+from art_curator.llm.spec import ModelSpec
 from tests.db import alembic_config, run_sql
 from tests.llm_stub import StubLlm
 from tests.site_stub import HOST, LISTING, POLICY, FakeSite, html, no_sleep
 
 HAIKU = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
 OPUS = "global.anthropic.claude-opus-4-6-v1"
+HAIKU_SPEC = ModelSpec("bedrock-converse", HAIKU)
+OPUS_SPEC = ModelSpec("bedrock-converse", OPUS)  # the judge's default: the chat model's ID
 VENUE = "Galeria Exemple"
 LISTING_URL = f"{HOST}/ca/exposicions/"
 DETAIL_URL = f"{HOST}/ca/exposicions/prova-u"
@@ -598,7 +601,7 @@ def test_pages_are_extracted_as_cli_extract_does_and_a_failed_one_is_kept():
     stub.tool_reply(extract.TOOL, {"exhibitions": "none"})
     stub.tool_reply(extract.TOOL, {"exhibitions": "none"})
 
-    done = asyncio.run(runner.extract_all(stub.client, HAIKU, [_text(), _text(f"{HOST}/b")]))
+    done = asyncio.run(runner.extract_all(stub.client, HAIKU_SPEC, [_text(), _text(f"{HOST}/b")]))
 
     ok, failed = done.results
     assert ok.extraction is not None
@@ -673,30 +676,28 @@ def test_every_page_with_summaries_is_judged_against_its_own_text():
         runner.Result(_text(f"{HOST}/b"), described),
     ]
 
-    done = asyncio.run(runner.judge_all(stub.client, OPUS, results))
+    done = asyncio.run(runner.judge_all(stub.client, OPUS_SPEC, results))
 
     ok, unjudged = done.pages
     assert (ok.url, ok.judgements) == (DETAIL_URL, (Judgement(True),))
     assert (unjudged.url, unjudged.judgements) == (f"{HOST}/b", ())
     assert "not judged: [1]" in unjudged.error
     assert done.stopped == ""
-    assert LISTING_TEXT in stub.converse_requests[0]["messages"][0]["content"][0]["text"]
+    assert LISTING_TEXT in stub.sent[0].prompt
     assert [row.purpose for row in stub.calls] == ["judge"] * 3
 
 
 def test_a_refused_judge_call_stops_the_judging_but_keeps_what_was_judged():
     stub = StubLlm()
     stub.tool_reply(judge.TOOL, {"verdicts": [_verdict()]})
-    stub.converse_stub.add_client_error(
-        "converse", service_error_code="ThrottlingException", service_message="Too many requests"
-    )
+    stub.refuse(429, "ThrottlingException")
     described = Extraction((show(summary_en=OWN_SUMMARY),), ())
     results = [runner.Result(_text(url), described) for url in (DETAIL_URL, f"{HOST}/b", HOST)]
 
-    done = asyncio.run(runner.judge_all(stub.client, OPUS, results))
+    done = asyncio.run(runner.judge_all(stub.client, OPUS_SPEC, results))
 
     assert [page.url for page in done.pages] == [DETAIL_URL]
-    assert done.stopped.startswith("ThrottlingException")
+    assert done.stopped.startswith("ModelHTTPError: status_code: 429")
 
 
 def test_judge_and_draft_are_not_run_together(tmp_path):
@@ -863,7 +864,12 @@ def test_judge_checks_the_summaries_with_the_chat_model_and_counts_its_cost(run,
     run_sql(db, DETAIL_ROW)
     page = gold_page(DETAIL_URL, label(), kind="detail", content_hash=text_hash(DETAIL_TEXT))
     detail_show = _show_input(link=None, summary_en=OWN_SUMMARY, themes=[], media=["painting"])
-    run.stub.tool_reply(extract.TOOL, {"exhibitions": [detail_show], "events": []})
+    run.stub.tool_reply(
+        extract.TOOL,
+        {"exhibitions": [detail_show], "events": []},
+        input_tokens=3300,
+        output_tokens=600,
+    )
     run.stub.tool_reply(
         judge.TOOL,
         {"verdicts": [_verdict(1, "a village lost to a reservoir")]},
@@ -877,7 +883,10 @@ def test_judge_checks_the_summaries_with_the_chat_model_and_counts_its_cost(run,
     assert "summaries   0.00 (0/1) supported, by the judge" in result.output
     assert f"unsupported {DETAIL_URL}   'Prova U'" in result.output
     assert "claim     'a village lost to a reservoir'" in result.output
-    assert "cost        $0.022500   2 model calls   judge $0.022500 in 1" in result.output
-    assert run.stub.converse_requests[1]["modelId"] == OPUS  # JUDGE_MODEL unset: the chat model
+    # Extraction's $0.006300 (Haiku) and the judge's $0.022500 (Opus).
+    assert "cost        $0.028800   2 model calls   judge $0.022500 in 1" in result.output
+    # JUDGE_MODEL unset: the chat model's ID, over Converse.
+    judged = run_sql(db, "SELECT provider, model FROM llm_calls WHERE purpose = 'judge'")
+    assert judged == [[("bedrock-converse", OPUS)]]
     assert "fusta recuperada" not in result.output  # page text is never printed
     assert run_sql(db, UNTOUCHED) == [[(0, 0)]]

@@ -9,6 +9,7 @@ import pydantic_ai.usage
 import pytest
 from anthropic import APIStatusError, BadRequestError, PermissionDeniedError
 from anthropic.types import Message
+from pydantic import BaseModel
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UserError
 from pydantic_ai.messages import (
     ModelMessage,
@@ -17,6 +18,7 @@ from pydantic_ai.messages import (
     PartDeltaEvent,
     PartStartEvent,
     TextPart,
+    ToolCallPart,
     UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -43,6 +45,7 @@ from art_curator.llm.client import (
 )
 from art_curator.llm.pricing import UnknownModelError
 from art_curator.llm.spec import ModelSpec
+from art_curator.llm.tools import flat_schema, forced_tool, with_failed_result
 from tests.db import run_sql
 from tests.llm_stub import StubLlm
 
@@ -1156,6 +1159,98 @@ def test_a_converse_request_carries_no_cache_settings():
     assert sent["system"] == [{"text": "rules"}]
     assert sent["inferenceConfig"] == {"maxTokens": 8}
     assert all("cachePoint" not in block for m in sent["messages"] for block in m["content"])
+
+
+# --- the forced tool on the wire (ADR 0002, Q3 and Q8) --------------------------------------------
+
+
+# A schema with what pydantic writes into one: titles, and a nested model behind a `$ref`. No
+# docstring: it would become the schema's description.
+class Answer(BaseModel):
+    when: "Day"
+    title: str  # a property named `title` is a property, not a keyword
+
+
+class Day(BaseModel):
+    day: int
+
+
+FORCED = forced_tool("record", "Record the answer.", Answer)
+TOOL_ANSWER = ModelResponse(parts=[ToolCallPart("record", {"title": 1}, tool_call_id="use_1")])
+RETRY = with_failed_result(HISTORY, TOOL_ANSWER, "when: Field required")
+
+
+def test_a_forced_tool_on_converse_is_sent_without_strict_or_titles():
+    """Q3: the schema reaches Converse with every `title` keyword dropped by Pydantic AI's Bedrock
+    profile (`EXTRACT_VERSION` 4 says so), and with no `strict`. The tool is forced as `any`: it
+    is the only one sent."""
+    stub = StubLlm()
+    converse_reply(stub, inputTokens=10)
+    request(stub, CONVERSE, purpose="extract", tools=[FORCED.definition],
+            settings={**LIMIT, **FORCED.settings})  # fmt: skip
+
+    [sent] = stub.converse_requests
+    [tool] = sent["toolConfig"]["tools"]
+    assert tool == {
+        "toolSpec": {
+            "name": "record",
+            "description": "Record the answer.",
+            "inputSchema": {
+                "json": {
+                    "type": "object",
+                    "properties": {
+                        "when": {
+                            "type": "object",
+                            "properties": {"day": {"type": "integer"}},
+                            "required": ["day"],
+                        },
+                        "title": {"type": "string"},
+                    },
+                    "required": ["when", "title"],
+                }
+            },
+        }
+    }
+    assert sent["toolConfig"]["toolChoice"] == {"any": {}}
+    assert "title" in flat_schema(Answer)  # what was dropped on the way
+
+
+def test_a_failed_tool_result_is_an_error_result_carrying_our_text_alone():
+    """Q8: `with_failed_result` answers the call with a `ToolReturnPart` whose outcome is
+    `retried`. Converse gets a `toolResult` with `status: error`, and the Messages API a
+    `tool_result` with `is_error: true`, each with our text and nothing added around it."""
+    stub = StubLlm()
+    converse_reply(stub, inputTokens=10)
+    stub.reply(model=CHAT, input_tokens=10)
+    for model in (CONVERSE, INVOKE):
+        request(stub, model, purpose="judge", messages=RETRY, tools=[FORCED.definition],
+                settings={**LIMIT, **FORCED.settings})  # fmt: skip
+
+    [converse] = stub.converse_requests
+    assert converse["messages"][1:] == [
+        {
+            "role": "assistant",
+            "content": [
+                {"toolUse": {"toolUseId": "use_1", "name": "record", "input": {"title": 1}}}
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "toolResult": {
+                        "toolUseId": "use_1",
+                        "content": [{"text": "when: Field required"}],
+                        "status": "error",
+                    }
+                }
+            ],
+        },
+    ]
+    [messages] = stub.requests
+    [result] = messages["messages"][2]["content"]
+    assert result["is_error"] is True
+    assert result["content"] == [{"type": "text", "text": "when: Field required"}]
 
 
 def test_each_request_is_one_span_of_ours():

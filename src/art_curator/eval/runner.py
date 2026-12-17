@@ -33,7 +33,7 @@ from datetime import date
 from typing import Any
 
 import yaml
-from botocore.exceptions import BotoCoreError, ClientError
+from pydantic_ai.exceptions import ModelAPIError
 from sqlalchemy import Date, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,6 +56,7 @@ from art_curator.ingest.pages import PageStatus, fetch_page
 from art_curator.llm.client import LlmClient
 from art_curator.llm.extract import Extraction, ExtractionError, PageLink, extract_page
 from art_curator.llm.judge import JudgeError, judge_summaries
+from art_curator.llm.spec import ModelSpec
 
 PAGES = VenuePage.__table__
 VENUES = Venue.__table__
@@ -211,7 +212,7 @@ class Extracted:
     stopped: str = ""  # what the endpoint said when it refused a call; the pages after it wait
 
 
-async def extract_all(llm: LlmClient, model: str, pages: Sequence[PageText]) -> Extracted:
+async def extract_all(llm: LlmClient, model: ModelSpec, pages: Sequence[PageText]) -> Extracted:
     """Extract every page, as `ingest/extraction.extract_pages` does: an answer that stays
     unusable fails that page, and a call the endpoint refuses stops the run there."""
     results = []
@@ -229,7 +230,7 @@ async def extract_all(llm: LlmClient, model: str, pages: Sequence[PageText]) -> 
             )
         except ExtractionError as exc:
             results.append(Result(page, error=str(exc)))
-        except (BotoCoreError, ClientError) as exc:
+        except ModelAPIError as exc:
             return Extracted(results, stopped=f"{type(exc).__name__}: {exc}")
         else:
             results.append(Result(page, extraction))
@@ -242,7 +243,7 @@ class Judged:
     stopped: str = ""  # as in `Extracted`
 
 
-async def judge_all(llm: LlmClient, model: str, results: Sequence[Result]) -> Judged:
+async def judge_all(llm: LlmClient, model: ModelSpec, results: Sequence[Result]) -> Judged:
     """Judge the summaries on every page that has some, against the text they were written
     from. A page the judge gives no usable answer for is kept, unjudged; a call the endpoint
     refuses stops the run there."""
@@ -262,7 +263,7 @@ async def judge_all(llm: LlmClient, model: str, results: Sequence[Result]) -> Ju
             )
         except JudgeError as exc:
             pages.append(JudgedPage(page.url, tuple(written), error=str(exc)))
-        except (BotoCoreError, ClientError) as exc:
+        except ModelAPIError as exc:
             return Judged(pages, stopped=f"{type(exc).__name__}: {exc}")
         else:
             pages.append(JudgedPage(page.url, tuple(written), tuple(judgements)))
