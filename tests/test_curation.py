@@ -57,6 +57,8 @@ from tests.llm_stub import StubLlm
 
 CHAT = "global.anthropic.claude-opus-4-6-v1"
 CHAT_SPEC = ModelSpec("bedrock-invoke", CHAT)
+# The judge's spec when JUDGE_MODEL is blank, as config makes it: the chat model over Converse.
+JUDGE_SPEC = ModelSpec("bedrock-converse", CHAT)
 WEDNESDAY = date(2026, 11, 4)  # in the corpus's week: Saturday is 2026-11-07
 
 
@@ -785,7 +787,8 @@ def queue_verdicts(stub: StubLlm, claims: tuple[str, ...] = ()) -> None:
         "reason": "Prova U is too far.",
         "unsupported_claims": list(claims),
     }
-    stub.tool_reply(curation_judge.TOOL, {"verdicts": [verdict]})
+    # Only the judge's call: the curator's turns are scripted over the wire (`queue_turn`).
+    stub.tool_reply(curation_judge.TOOL, {"verdicts": [verdict]}, spec=JUDGE_SPEC)
 
 
 def run_corpus(
@@ -806,7 +809,7 @@ def run_corpus(
             model=CHAT_SPEC,
             effort="medium",
             embed_model=None,
-            judge_model=ModelSpec("bedrock-converse", CHAT) if judge else None,
+            judge_model=JUDGE_SPEC if judge else None,
         )
 
     return _in_db(url, work)
