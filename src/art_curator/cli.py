@@ -67,8 +67,7 @@ class SmokeVia(StrEnum):
     embed = "embed"  # InvokeModel with an embedding model's own body
 
 
-# The providers each client method can reach. Only the chat model is granted streaming, and
-# `embed` stays on its own method until ADR 0002 step 4.
+# The providers each client method can reach. Only the chat model is granted streaming.
 SMOKE_PROVIDERS: dict[SmokeVia, tuple[Provider, ...]] = {
     SmokeVia.request: (*CHAT_PROVIDERS, "bedrock-converse"),
     SmokeVia.stream: CHAT_PROVIDERS,
@@ -215,7 +214,7 @@ async def _smoke(model: ModelSpec, *, via: SmokeVia) -> SmokeResult:
                     case SmokeVia.embed:
                         vector = await client.embed(
                             purpose="smoke",
-                            model=model.model_id,
+                            model=model,
                             text=SMOKE_PROMPT,
                             input_type="query",
                         )
@@ -666,7 +665,7 @@ def embed(per_minute: PerMinute = None) -> None:
     except UnknownModelError as exc:
         typer.echo(f"FAIL: {model} has no price in pricing.yaml, so its cost is unknown.")
         raise typer.Exit(1) from exc
-    planned, run, calls, cost = asyncio.run(_embed(model, _pacer(per_minute)))
+    planned, run, calls, cost = asyncio.run(_embed(spec, _pacer(per_minute)))
     typer.echo("Embed")
     for line in embedding.report(model, planned, run):
         typer.echo(f"  {line}")
@@ -676,8 +675,9 @@ def embed(per_minute: PerMinute = None) -> None:
 
 
 async def _embed(
-    model: str, pacer: RequestPacer | None
+    spec: ModelSpec, pacer: RequestPacer | None
 ) -> tuple[embedding.Plan, embedding.EmbedRun, int, Decimal]:
+    model = spec.model_id  # what the stored vectors are marked with
     llm = get_llm_client()
     llm.pacer = pacer
     try:
@@ -685,7 +685,7 @@ async def _embed(
             planned = embedding.plan(await embedding.load_items(session), model)
         with llm.tracer.start_as_current_span("embed") as span:
             trace_id, _ = telemetry.span_ids(span)
-            run = await embedding.embed_items(llm, model, planned.to_embed)
+            run = await embedding.embed_items(llm, spec, planned.to_embed)
         async with get_sessionmaker()() as session:
             await embedding.write_embeddings(session, model, run.embedded)
             await session.commit()
@@ -740,15 +740,16 @@ def eval_retrieval(
     if wrong := [str(spec) for spec in specs if spec.provider != "bedrock-embed"]:
         typer.echo(f"FAIL: {', '.join(wrong)}: an embedding model's provider is bedrock-embed.")
         raise typer.Exit(1)
-    models = [spec.model_id for spec in specs]  # the vectors are compared under the bare ID
-    for candidate in models:
+    for spec in specs:
         try:
-            price_for(candidate)
+            price_for(spec.model_id)
         except UnknownModelError as exc:
-            typer.echo(f"FAIL: {candidate} has no price in pricing.yaml, so its cost is unknown.")
+            typer.echo(
+                f"FAIL: {spec.model_id} has no price in pricing.yaml, so its cost is unknown."
+            )
             raise typer.Exit(1) from exc
 
-    pool, runs = asyncio.run(_eval_retrieval(gold, models, _pacer(per_minute)))
+    pool, runs = asyncio.run(_eval_retrieval(gold, specs, _pacer(per_minute)))
     if not pool:
         typer.echo("FAIL: no exhibition or event has a summary. Run extract first.")
         raise typer.Exit(1)
@@ -763,7 +764,7 @@ def eval_retrieval(
 
 
 async def _eval_retrieval(
-    gold: retrieval.RetrievalGold, models: list[str], pacer: RequestPacer | None
+    gold: retrieval.RetrievalGold, specs: list[ModelSpec], pacer: RequestPacer | None
 ) -> tuple[list[embedding.Item], list[retrieval.ModelRun]]:
     llm = get_llm_client()
     llm.pacer = pacer
@@ -773,10 +774,7 @@ async def _eval_retrieval(
             pool = await embedding.load_items(session)
         if not pool:
             return [], []
-        runs = [
-            await retrieval_runner.run_model(llm, sessions, candidate, gold, pool)
-            for candidate in models
-        ]
+        runs = [await retrieval_runner.run_model(llm, sessions, spec, gold, pool) for spec in specs]
         return pool, runs
     finally:
         telemetry.setup_telemetry().force_flush()
@@ -1084,7 +1082,7 @@ def eval_curation(
     if semantic and settings.embed_model is None:
         typer.echo("FAIL: --semantic needs EMBED_MODEL, and the summaries embedded with it.")
         raise typer.Exit(1)
-    embed_model = settings.embed_model.model_id if semantic and settings.embed_model else None
+    embed_model = settings.embed_model if semantic else None
     arm = arm or ("semantic" if semantic else "filters")
     for priced in filter(None, (model_id, judge_model)):
         try:
@@ -1142,7 +1140,7 @@ async def _eval_curation(
             )
             if info.embed_model is not None:
                 items = await embedding.load_items(session)
-                if not any(item.embedded_with(info.embed_model) for item in items):
+                if not any(item.embedded_with(info.embed_model.model_id) for item in items):
                     problems.append(
                         f"No summary is embedded with {info.embed_model}, so a query would rank "
                         "nothing: run embed first."
@@ -1266,7 +1264,7 @@ def chat(
                 user_id,
                 model=settings.chat_model.model_id,
                 effort=settings.chat_effort,
-                embed_model=settings.embed_model.model_id if settings.embed_model else None,
+                embed_model=settings.embed_model,
             )
             if at is not None:
                 runner.run(store.share_location(user_id, day, at))

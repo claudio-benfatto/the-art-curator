@@ -582,7 +582,9 @@ def test_a_semantic_arm_says_so_and_counts_the_searches_that_passed_a_query():
     queried = ToolUse(
         "search_events", {"date_from": "2026-11-07", "query": "video art"}, search().result, False
     )
-    semantic = replace(INFO, arm="semantic", embed_model="cohere.embed-v4:0")
+    semantic = replace(
+        INFO, arm="semantic", embed_model=ModelSpec("bedrock-embed", "cohere.embed-v4:0")
+    )
 
     text = "\n".join(curation.report(semantic, [run(exchange(uses=(search(), queried)))]))
 

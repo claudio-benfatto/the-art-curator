@@ -72,6 +72,7 @@ from art_curator.agent.prompt import WEEKDAYS
 from art_curator.db.models import PROFILE_TOPICS
 from art_curator.ingest.extraction import title_key
 from art_curator.llm.curation_judge import TASTES, ToolUse, Verdict
+from art_curator.llm.spec import ModelSpec
 from art_curator.queries.events import KINDS
 
 SCENARIOS_FILE = "gold/curation.yaml"
@@ -671,12 +672,14 @@ class RunInfo:
     effort: str
     arm: str
     judge_model: str | None  # None when the judge was not asked
-    embed_model: str | None = None  # semantic ranking's model; None: the filters alone
+    embed_model: ModelSpec | None = None  # semantic ranking's model; None: the filters alone
     per_minute: int | None = None  # calls a minute to one model it was paced to; None: unpaced
 
     @property
     def ranking(self) -> str:
-        return f"semantic ranking {self.embed_model}" if self.embed_model else "filters only"
+        if self.embed_model is None:
+            return "filters only"
+        return f"semantic ranking {self.embed_model.model_id}"  # bare, like `model`
 
     @property
     def pacing(self) -> str:

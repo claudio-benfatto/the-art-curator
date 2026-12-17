@@ -66,7 +66,7 @@ async def run_scenario(
     today: date,
     model: str,
     effort: str,
-    embed_model: str | None,
+    embed_model: ModelSpec | None,
     judge_model: ModelSpec | None,
 ) -> ScenarioRun:
     """Run `scenario` as a new user whose calendar starts on `today`, check every exchange, and
@@ -94,7 +94,7 @@ async def _converse(
     today: date,
     model: str,
     effort: str,
-    embed_model: str | None,
+    embed_model: ModelSpec | None,
 ) -> ScenarioRun:
     async with sessions() as session, session.begin():
         for fact in scenario.profile:

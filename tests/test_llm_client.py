@@ -10,7 +10,7 @@ import pytest
 from anthropic import APIStatusError, BadRequestError, PermissionDeniedError
 from anthropic.types import Message
 from pydantic import BaseModel
-from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UserError
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -456,24 +456,28 @@ def test_converse_refuses_chat():
     assert stub.calls == []
 
 
-TITAN = "amazon.titan-embed-text-v2:0"
-COHERE = "cohere.embed-v4:0"
+TITAN = ModelSpec("bedrock-embed", "amazon.titan-embed-text-v2:0")
+COHERE = ModelSpec("bedrock-embed", "cohere.embed-v4:0")
 VECTOR = [0.5] * EMBED_DIMENSIONS
+
+
+def embed(stub: StubLlm, model: ModelSpec, text: str = "x", input_type: Any = "query") -> Any:
+    return asyncio.run(
+        stub.client.embed(purpose="embed", model=model, text=text, input_type=input_type)
+    )
 
 
 def test_titan_embedding_writes_one_row():
     stub = StubLlm()
     stub.embed_reply({"embedding": VECTOR, "inputTextTokenCount": 7}, input_tokens=7)
-    vector = asyncio.run(
-        stub.client.embed(purpose="embed", model=TITAN, text="a show", input_type="document")
-    )
+    vector = embed(stub, TITAN, "a show", "document")
 
     assert vector == VECTOR
     assert stub.embed_requests == [
         {"inputText": "a show", "dimensions": EMBED_DIMENSIONS, "normalize": True}
     ]
     [row] = stub.calls
-    assert (row.provider, row.model, row.purpose) == (PROVIDER_INVOKE, TITAN, "embed")
+    assert (row.provider, row.model, row.purpose) == ("bedrock-embed", TITAN.model_id, "embed")
     assert (row.input_tokens, row.output_tokens, row.request_id) == (7, 0, "aws-embed-stub")
     assert row.stop_reason is None
     assert row.cost_usd == Decimal("0.000000")  # 7 × $0.026004 / 1M rounds to nothing
@@ -487,36 +491,86 @@ def test_titan_embedding_writes_one_row():
 def test_cohere_embedding_reads_either_response_shape(embeddings):
     stub = StubLlm()
     stub.embed_reply({"id": "e1", "embeddings": embeddings}, input_tokens=50_000)
-    vector = asyncio.run(
-        stub.client.embed(purpose="embed", model=COHERE, text="sculpture", input_type="query")
-    )
+    vector = embed(stub, COHERE, "sculpture", "query")
 
     assert vector == VECTOR
     assert stub.embed_requests == [
         {
             "texts": ["sculpture"],
             "input_type": "search_query",
-            "embedding_types": ["float"],
             "output_dimension": EMBED_DIMENSIONS,
+            "truncate": "NONE",
         }
     ]
     [row] = stub.calls
     assert row.input_tokens == 50_000
     assert row.cost_usd == Decimal("0.006000")  # 50k × $0.12 / 1M
+    # AWS's request id, which support asks for, and not Cohere's own `id` in the body.
+    assert row.request_id == "aws-embed-stub"
 
 
 def test_cohere_documents_are_embedded_as_documents():
     stub = StubLlm()
     stub.embed_reply({"embeddings": [VECTOR]}, input_tokens=3)
-    asyncio.run(stub.client.embed(purpose="embed", model=COHERE, text="x", input_type="document"))
+    embed(stub, COHERE, input_type="document")
     assert stub.embed_requests[0]["input_type"] == "search_document"
 
 
-def test_titan_count_in_the_body_is_enough():
+# What the hand-written path (`_embed_request`, removed in ADR 0002 step 4) sent, at 43dfa8e.
+# Deleted in step 6 with the other equivalence tests.
+OLD_TITAN_BODY = {"inputText": "x", "dimensions": EMBED_DIMENSIONS, "normalize": True}
+OLD_COHERE_BODY = {
+    "texts": ["x"],
+    "input_type": "search_query",
+    "embedding_types": ["float"],
+    "output_dimension": EMBED_DIMENSIONS,
+}
+
+
+def test_titan_body_is_the_old_paths():
+    stub = StubLlm()
+    stub.embed_reply({"embedding": VECTOR}, input_tokens=1)
+    embed(stub, TITAN)
+    assert stub.embed_requests == [OLD_TITAN_BODY]
+
+
+def test_cohere_body_differs_from_the_old_path_in_two_fields():
+    """Pydantic AI sends `truncate: NONE` and leaves out `embedding_types`. Neither changes a
+    vector: float is Cohere's default embedding type (the vector comes back as a plain list,
+    which the client reads), and NONE only refuses a text past Cohere v4's 128k-token input,
+    which a summary never reaches."""
+    stub = StubLlm()
+    stub.embed_reply({"embeddings": [VECTOR]}, input_tokens=1)
+    embed(stub, COHERE)
+    [sent] = stub.embed_requests
+    added = {k: v for k, v in sent.items() if k not in OLD_COHERE_BODY}
+    dropped = {k: v for k, v in OLD_COHERE_BODY.items() if k not in sent}
+    assert added == {"truncate": "NONE"}
+    assert dropped == {"embedding_types": ["float"]}
+    assert {k: v for k, v in sent.items() if k in OLD_COHERE_BODY} == {
+        k: v for k, v in OLD_COHERE_BODY.items() if k in sent
+    }
+
+
+def test_embedding_goes_through_our_boto3_client_and_is_built_once():
+    stub = StubLlm()
+    stub.embed_reply({"embedding": VECTOR}, input_tokens=1)
+    stub.embed_reply({"embedding": VECTOR}, input_tokens=1)
+    embed(stub, TITAN)
+    embed(stub, TITAN)
+    assert len(stub.embed_requests) == 2  # both reached the Stubber on the client's runtime
+    assert list(stub.client._embedders) == [TITAN]
+
+
+def test_titan_count_in_the_body_alone_is_an_error_row():
+    """Pydantic AI reads Bedrock's header only, the count Bedrock bills: Titan's own
+    `inputTextTokenCount`, which the old path fell back on, is no longer read."""
     stub = StubLlm()
     stub.embed_reply({"embedding": VECTOR, "inputTextTokenCount": 9})
-    asyncio.run(stub.client.embed(purpose="embed", model=TITAN, text="x", input_type="query"))
-    assert stub.calls[0].input_tokens == 9
+    with pytest.raises(MissingUsageError):
+        embed(stub, TITAN)
+    [row] = stub.calls
+    assert (row.error_type, row.input_tokens) == ("MissingUsageError", 0)
 
 
 def test_embedding_without_a_token_count_is_an_error_row():
@@ -524,16 +578,59 @@ def test_embedding_without_a_token_count_is_an_error_row():
     stub = StubLlm()
     stub.embed_reply({"embeddings": [VECTOR]})
     with pytest.raises(MissingUsageError):
-        asyncio.run(stub.client.embed(purpose="embed", model=COHERE, text="x", input_type="query"))
+        embed(stub, COHERE)
     [row] = stub.calls
     assert (row.error_type, row.input_tokens) == ("MissingUsageError", 0)
 
 
-def test_unknown_embedding_model_fails_before_calling():
+def test_refused_embedding_is_an_error_row_with_the_request_id():
     stub = StubLlm()
-    with pytest.raises(ValueError, match="not an embedding model"):
-        asyncio.run(stub.client.embed(purpose="embed", model=CHAT, text="x", input_type="query"))
+    stub.converse_stub.add_client_error(
+        "invoke_model",
+        service_error_code="AccessDeniedException",
+        service_message="not available for this account",
+        http_status_code=403,
+        response_meta={
+            "RequestId": "aws-denied",
+            "HTTPHeaders": {"x-amzn-requestid": "aws-denied"},
+        },
+    )
+    with pytest.raises(ModelHTTPError) as raised:
+        embed(stub, COHERE)
+    assert isinstance(raised.value, ModelAPIError)  # what the callers catch
+    [row] = stub.calls
+    assert (row.provider, row.error_type, row.request_id) == (
+        "bedrock-embed",
+        type(raised.value).__name__,
+        "aws-denied",
+    )
+    assert row.cost_usd == 0
+
+
+def test_embedding_span_is_ours_alone():
+    """Pydantic AI's embedding instrumentation is off: `llm.embed` is the only span."""
+    stub = StubLlm()
+    stub.embed_reply({"embeddings": [VECTOR]}, input_tokens=2)
+    embed(stub, COHERE)
+    [span] = stub.spans
+    assert span.name == "llm.embed"
+    assert span.attributes["art_curator.provider"] == "bedrock-embed"
+    assert span.attributes["gen_ai.system"] == "aws.bedrock"
+
+
+@pytest.mark.parametrize(
+    ("model", "match"),
+    [
+        (ModelSpec("bedrock-invoke", CHAT), "not a model `embed` can call"),
+        (ModelSpec("bedrock-embed", CHAT), "Unsupported Bedrock embedding model"),
+    ],
+)
+def test_unknown_embedding_model_fails_before_calling(model, match):
+    stub = StubLlm()
+    with pytest.raises((ValueError, UserError), match=match):
+        embed(stub, model)
     assert stub.calls == []
+    assert stub.embed_requests == []
 
 
 def test_db_recorder_writes_the_row(migrated_db):
