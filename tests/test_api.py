@@ -411,7 +411,7 @@ def test_health_is_503_when_the_database_is_unreachable(api, monkeypatch):
     assert "unreachable or not migrated" in response.json()["detail"]
 
 
-def test_health_checks_are_not_traced_and_other_requests_are():
+def test_health_checks_are_not_traced_and_other_requests_are(api):
     # Compose asks GET /health every 10 s: traced, it would bury the chats in Langfuse. The app's
     # own telemetry settings and routes, on a private provider instead of the global one.
     exporter = InMemorySpanExporter()
