@@ -65,7 +65,9 @@ def test_every_setting_is_documented_in_env_example():
         for line in example.splitlines()
         if "=" in line and not line.lstrip().startswith("#")
     }
-    missing = {name.upper() for name in Settings.model_fields} - documented
+    # A retired setting, kept only to refuse it with the line to write, is not offered.
+    offered = {name for name, field in Settings.model_fields.items() if not field.exclude}
+    missing = {name.upper() for name in offered} - documented
     assert not missing, f"undocumented in .env.example: {sorted(missing)}"
 
 

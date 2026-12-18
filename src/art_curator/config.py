@@ -3,10 +3,24 @@
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import Field, PlainSerializer, SecretStr, ValidationInfo, field_validator
+from pydantic import (
+    Field,
+    PlainSerializer,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+)
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from art_curator.llm.spec import ModelSpec, ModelSpecError, Provider, chat_model_problem
+
+# The keys of the project the Compose `langfuse` service seeds on first boot
+# (docker-compose.yml). Local-only dev values, not secrets.
+LOCAL_LANGFUSE_PUBLIC_KEY = "pk-lf-local"
+LOCAL_LANGFUSE_SECRET_KEY = "sk-lf-local"
+
+# LANGFUSE_ENABLED values that meant off, and so can be left in `.env` without changing anything.
+_OLD_SWITCH_OFF = frozenset({"", "false", "0", "no", "off"})
 
 # Opus 4.6 takes low/medium/high/max: no xhigh (CLAUDE.md § 5).
 Effort = Literal["low", "medium", "high", "max"]
@@ -73,12 +87,27 @@ class Settings(BaseSettings):
     http_timeout_s: float = 30.0
     http_max_attempts: int = 3
 
-    # Optional span export to Langfuse over OTLP. OTel + llm_calls work without it.
-    # The key defaults match the Compose `langfuse` service's seeded project.
-    langfuse_enabled: bool = False
-    langfuse_host: str = "http://localhost:3000"
-    langfuse_public_key: str = "pk-lf-local"
-    langfuse_secret_key: SecretStr = SecretStr("sk-lf-local")
+    # Where spans are exported to Langfuse over OTLP, if anywhere. OTel + llm_calls work without.
+    # - off: nowhere.
+    # - local: the Compose `langfuse` service, always with its seeded project's keys
+    #   (`obs/telemetry.py`). It is on localhost from the laptop; inside Compose,
+    #   LANGFUSE_LOCAL_BASE_URL names the service instead.
+    # - cloud: Langfuse Cloud at LANGFUSE_BASE_URL (the name Langfuse's own SDKs read), with the
+    #   project's own keys. The EU region is the default; https://us.cloud.langfuse.com (or jp.,
+    #   hipaa.) for another. Chat bodies go there as they go to local (`BODY_PURPOSES`).
+    # The keys and LANGFUSE_BASE_URL are read only for cloud, so switching is a change to LANGFUSE.
+    langfuse_local_base_url: str = "http://localhost:3000"
+    langfuse_base_url: str = "https://cloud.langfuse.com"
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    # The names before LANGFUSE and LANGFUSE_BASE_URL. Kept only to refuse them where ignoring
+    # them would change where traces go without a word: LANGFUSE_ENABLED set to anything but
+    # false (`true`, or a new value such as `cloud` under the old name), and LANGFUSE_HOST with
+    # LANGFUSE=cloud (cloud would fall back to the EU host). Text, so any value gets the message.
+    langfuse_enabled: str | None = Field(default=None, exclude=True)
+    langfuse_host: str | None = Field(default=None, exclude=True)
+    # Declared after the settings it checks, so its validator sees them (`_langfuse_is_complete`).
+    langfuse: Literal["off", "local", "cloud"] = "off"
 
     # The one bearer token every client of the HTTP API sends (`api/main.py`). Unset, the API
     # refuses to start: there is no unauthenticated mode, even on localhost.
@@ -131,6 +160,48 @@ class Settings(BaseSettings):
     def _writes_text(cls, v: ModelSpec) -> ModelSpec:
         if v.provider == "bedrock-embed":
             raise ValueError(f"{v}: bedrock-embed models return vectors, not text")
+        return v
+
+    @field_validator("langfuse_public_key", "langfuse_secret_key", mode="before")
+    @classmethod
+    def _blank_key_is_unset(cls, v: str | None) -> str | None:
+        return v or None
+
+    @field_validator("langfuse_enabled")
+    @classmethod
+    def _old_switch_is_off(cls, v: str | None) -> str | None:
+        if (old := (v or "").strip().lower()) not in _OLD_SWITCH_OFF:
+            meant = old if old in ("local", "cloud") else "local"
+            raise ValueError(f"LANGFUSE_ENABLED is gone: write LANGFUSE={meant} instead")
+        return v
+
+    # Field validators rather than a model validator: a refusal then quotes only the one value it
+    # is about, never the whole input with API_TOKEN and the Langfuse secret in it.
+    @field_validator("langfuse")
+    @classmethod
+    def _langfuse_is_complete(cls, v: str, info: ValidationInfo) -> str:
+        """Refuse a cloud setting the exporter would only fail on later, in the background."""
+        if v != "cloud":
+            return v
+        if info.data.get("langfuse_host") is not None:
+            raise ValueError("cloud reads LANGFUSE_BASE_URL, not LANGFUSE_HOST: rename the line")
+        public_key = info.data.get("langfuse_public_key")
+        if public_key is None or info.data.get("langfuse_secret_key") is None:
+            raise ValueError(
+                "cloud needs LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY, "
+                "from the Langfuse Cloud project's settings"
+            )
+        if public_key == LOCAL_LANGFUSE_PUBLIC_KEY:
+            raise ValueError(
+                f"cloud with {LOCAL_LANGFUSE_PUBLIC_KEY}, the local instance's key: "
+                "set the Langfuse Cloud project's keys, or LANGFUSE=local"
+            )
+        base_url = info.data.get("langfuse_base_url", "")
+        if not base_url.startswith("https://"):
+            raise ValueError(
+                f"cloud sends to LANGFUSE_BASE_URL, and {base_url} is not https: "
+                "most likely https://cloud.langfuse.com, or LANGFUSE=local"
+            )
         return v
 
 

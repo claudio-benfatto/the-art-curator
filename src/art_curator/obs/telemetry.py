@@ -1,8 +1,8 @@
 """OpenTelemetry setup and the span attributes `llm/client.py` puts on every model call.
 
 Spans always exist once `setup_telemetry()` has run, so every `llm_calls` row carries a trace
-and span id. Export to Langfuse (OTLP/HTTP) is optional and off by default; without it, spans
-still correlate rows within a request.
+and span id. Export to Langfuse (OTLP/HTTP) is optional and off by default; `LANGFUSE` picks the
+local Compose instance or Langfuse Cloud. Without it, spans still correlate rows within a request.
 
 Bodies (prompt and completion text) go on spans only for purposes in `BODY_PURPOSES`. Discovery
 and extraction prompts contain venue-page text, and judge prompts check summaries against it —
@@ -26,7 +26,12 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import Span
 from pydantic_core import to_jsonable_python
 
-from art_curator.config import Settings, get_settings
+from art_curator.config import (
+    LOCAL_LANGFUSE_PUBLIC_KEY,
+    LOCAL_LANGFUSE_SECRET_KEY,
+    Settings,
+    get_settings,
+)
 
 TRACER_NAME = "art_curator"
 SERVICE_NAME = "art-curator"
@@ -45,10 +50,42 @@ GEN_AI_SYSTEMS = {
 }
 
 
-def langfuse_exporter(settings: Settings) -> OTLPSpanExporter:
-    creds = f"{settings.langfuse_public_key}:{settings.langfuse_secret_key.get_secret_value()}"
+@dataclasses.dataclass(frozen=True)
+class LangfuseTarget:
+    """Where spans go: a Langfuse instance and the project keys it takes."""
+
+    host: str
+    public_key: str
+    secret_key: str = dataclasses.field(repr=False)
+
+
+def langfuse_target(settings: Settings) -> LangfuseTarget | None:
+    """The instance `LANGFUSE` names, or None when it is off. Local always takes the keys the
+    Compose service seeds, so switching between local and cloud changes `LANGFUSE` alone."""
+    match settings.langfuse:
+        case "off":
+            return None
+        case "local":
+            return LangfuseTarget(
+                settings.langfuse_local_base_url,
+                LOCAL_LANGFUSE_PUBLIC_KEY,
+                LOCAL_LANGFUSE_SECRET_KEY,
+            )
+        case "cloud":
+            # Settings refuses cloud without both keys, so neither is None here.
+            assert settings.langfuse_public_key is not None
+            assert settings.langfuse_secret_key is not None
+            return LangfuseTarget(
+                settings.langfuse_base_url,
+                settings.langfuse_public_key,
+                settings.langfuse_secret_key.get_secret_value(),
+            )
+
+
+def langfuse_exporter(target: LangfuseTarget) -> OTLPSpanExporter:
+    creds = f"{target.public_key}:{target.secret_key}"
     return OTLPSpanExporter(
-        endpoint=f"{settings.langfuse_host.rstrip('/')}/api/public/otel/v1/traces",
+        endpoint=f"{target.host.rstrip('/')}/api/public/otel/v1/traces",
         headers={
             "Authorization": f"Basic {base64.b64encode(creds.encode()).decode()}",
             "x-langfuse-ingestion-version": "4",
@@ -61,8 +98,8 @@ def setup_telemetry() -> TracerProvider:
     """Install the global tracer provider, once per process."""
     settings = get_settings()
     provider = TracerProvider(resource=Resource.create({"service.name": SERVICE_NAME}))
-    if settings.langfuse_enabled:
-        provider.add_span_processor(BatchSpanProcessor(langfuse_exporter(settings)))
+    if (target := langfuse_target(settings)) is not None:
+        provider.add_span_processor(BatchSpanProcessor(langfuse_exporter(target)))
     trace.set_tracer_provider(provider)
     return provider
 

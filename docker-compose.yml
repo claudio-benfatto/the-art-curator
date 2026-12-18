@@ -50,7 +50,8 @@ services:
         required: false
     environment:
       DATABASE_URL: postgresql+asyncpg://art_curator:art_curator@db:5432/art_curator
-      LANGFUSE_HOST: http://langfuse:3000
+      # LANGFUSE=local reaches the `langfuse` service by name from here; cloud is unaffected.
+      LANGFUSE_LOCAL_BASE_URL: http://langfuse:3000
     volumes:
       - ${HOME}/.aws:/root/.aws:ro
     ports:
@@ -91,7 +92,7 @@ services:
   # Trimmed from upstream's docker-compose.yml for v4. Starts only when targeted by name.
   # On first boot it creates a user, org and project with fixed API keys, so the app can export
   # traces without clicking through the UI:
-  #   LANGFUSE_PUBLIC_KEY=pk-lf-local  LANGFUSE_SECRET_KEY=sk-lf-local  LANGFUSE_HOST=http://localhost:3000
+  #   LANGFUSE=local   (keys pk-lf-local / sk-lf-local, on http://localhost:3000)
   #   UI login: dev@art-curator.local / art-curator-local
 
   langfuse:

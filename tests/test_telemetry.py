@@ -6,10 +6,16 @@ import json
 import pytest
 from anthropic import BadRequestError
 from opentelemetry.trace import StatusCode
-from pydantic import SecretStr
+from pydantic import ValidationError
 
 from art_curator.config import Settings
-from art_curator.obs.telemetry import BODY_KEYS, BODY_PURPOSES, langfuse_exporter
+from art_curator.obs.telemetry import (
+    BODY_KEYS,
+    BODY_PURPOSES,
+    LangfuseTarget,
+    langfuse_exporter,
+    langfuse_target,
+)
 from tests.llm_stub import StubLlm
 
 OPUS = "anthropic.claude-opus-5"
@@ -138,18 +144,131 @@ def test_body_allowlist_is_deliberate():
 # --- Langfuse export -----------------------------------------------------------------------------
 
 
+def _settings(**values: str) -> Settings:
+    """Settings from these values alone: no `.env`, no environment."""
+    return Settings(_env_file=None, **values)
+
+
+@pytest.fixture(autouse=True)
+def _no_langfuse_env(monkeypatch):
+    for var in (
+        "LANGFUSE",
+        "LANGFUSE_ENABLED",
+        "LANGFUSE_BASE_URL",
+        "LANGFUSE_HOST",
+        "LANGFUSE_LOCAL_BASE_URL",
+        "LANGFUSE_PUBLIC_KEY",
+        "LANGFUSE_SECRET_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_langfuse_is_off_by_default():
+    assert langfuse_target(_settings()) is None
+
+
 def test_langfuse_exporter_targets_the_otlp_endpoint():
-    settings = Settings(
-        _env_file=None,
-        langfuse_host="http://localhost:3000/",
-        langfuse_public_key="pk",
-        langfuse_secret_key=SecretStr("sk"),
-    )
-    exporter = langfuse_exporter(settings)
+    exporter = langfuse_exporter(LangfuseTarget("http://localhost:3000/", "pk", "sk"))
     assert exporter._endpoint == "http://localhost:3000/api/public/otel/v1/traces"
     assert exporter._headers["Authorization"] == "Basic cGs6c2s="  # base64("pk:sk")
     assert exporter._headers["x-langfuse-ingestion-version"] == "4"
 
 
-def test_langfuse_is_off_by_default():
-    assert Settings(_env_file=None).langfuse_enabled is False
+def test_local_langfuse_takes_the_seeded_keys_whatever_the_cloud_ones_are():
+    # Switching to local must not need the cloud keys taken out of .env.
+    settings = _settings(
+        langfuse="local", langfuse_public_key="pk-lf-cloud", langfuse_secret_key="sk-lf-cloud"
+    )
+    assert langfuse_target(settings) == LangfuseTarget(
+        "http://localhost:3000", "pk-lf-local", "sk-lf-local"
+    )
+
+
+def test_local_langfuse_inside_compose_is_the_service():
+    settings = _settings(langfuse="local", langfuse_local_base_url="http://langfuse:3000")
+    assert langfuse_target(settings).host == "http://langfuse:3000"
+
+
+def test_cloud_langfuse_takes_the_project_keys_and_defaults_to_the_eu():
+    settings = _settings(
+        langfuse="cloud", langfuse_public_key="pk-lf-cloud", langfuse_secret_key="sk-lf-cloud"
+    )
+    assert langfuse_target(settings) == LangfuseTarget(
+        "https://cloud.langfuse.com", "pk-lf-cloud", "sk-lf-cloud"
+    )
+
+
+def test_cloud_langfuse_takes_another_region():
+    settings = _settings(
+        langfuse="cloud",
+        langfuse_base_url="https://us.cloud.langfuse.com",
+        langfuse_public_key="pk-lf-cloud",
+        langfuse_secret_key="sk-lf-cloud",
+    )
+    assert langfuse_target(settings).host == "https://us.cloud.langfuse.com"
+
+
+def test_the_secret_key_is_not_in_the_targets_repr():
+    target = LangfuseTarget("https://cloud.langfuse.com", "pk-lf-cloud", "sk-lf-cloud")
+    assert "sk-lf-cloud" not in repr(target)
+
+
+@pytest.mark.parametrize(
+    ("values", "says"),
+    [
+        ({"langfuse": "cloud"}, "needs LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY"),
+        (
+            {"langfuse": "cloud", "langfuse_public_key": "pk-lf-cloud", "langfuse_secret_key": ""},
+            "needs LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY",
+        ),
+        (
+            {
+                "langfuse": "cloud",
+                "langfuse_public_key": "pk-lf-local",
+                "langfuse_secret_key": "sk-lf-local",
+            },
+            "the local instance's key",
+        ),
+        (
+            {
+                "langfuse": "cloud",
+                "langfuse_base_url": "http://localhost:3000",
+                "langfuse_public_key": "pk-lf-cloud",
+                "langfuse_secret_key": "sk-lf-cloud",
+            },
+            "is not https",
+        ),
+        ({"langfuse_enabled": "true"}, "write LANGFUSE=local instead"),
+        ({"langfuse_enabled": "cloud"}, "write LANGFUSE=cloud instead"),
+        (
+            {
+                "langfuse": "cloud",
+                "langfuse_host": "https://us.cloud.langfuse.com",
+                "langfuse_public_key": "pk-lf-cloud",
+                "langfuse_secret_key": "sk-lf-cloud",
+            },
+            "reads LANGFUSE_BASE_URL, not LANGFUSE_HOST",
+        ),
+        ({"langfuse": "on"}, "'off', 'local' or 'cloud'"),
+    ],
+)
+def test_a_langfuse_setting_that_would_only_fail_later_is_refused(values, says):
+    with pytest.raises(ValidationError, match=says):
+        _settings(**values)
+
+
+@pytest.mark.parametrize("off", ["false", "False", "0", ""])
+def test_the_old_switch_left_off_is_harmless(off):
+    assert langfuse_target(_settings(langfuse_enabled=off)) is None
+
+
+def test_the_old_host_left_in_env_is_harmless_off_cloud():
+    # The old .env.example wrote LANGFUSE_HOST=http://localhost:3000: local ignores it.
+    settings = _settings(langfuse="local", langfuse_host="http://localhost:3000")
+    assert langfuse_target(settings).host == "http://localhost:3000"
+
+
+def test_the_old_names_are_not_printed_by_cli_config():
+    dumped = _settings().model_dump()
+    assert "langfuse_enabled" not in dumped
+    assert "langfuse_host" not in dumped
