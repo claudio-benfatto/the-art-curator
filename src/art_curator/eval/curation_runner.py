@@ -71,14 +71,18 @@ async def run_scenario(
     """Run `scenario` as a new user whose calendar starts on `today`, check every exchange, and
     judge the conversation if `judge_model` is given. With `embed_model`, the curator's searches
     may rank by a `query` (semantic ranking); without, it has the filters alone."""
-    user_id = await ConversationStore(sessions).user(
-        EVAL_CLIENT, f"{scenario.id}-{uuid.uuid4().hex[:8]}"
-    )
+    external_id = f"{scenario.id}-{uuid.uuid4().hex[:8]}"
+    user_id = await ConversationStore(sessions).user(EVAL_CLIENT, external_id)
     waited_before = _quota_waits(llm)
+    # The turns and the judge in one Langfuse session, named for the run of this scenario.
+    session = telemetry.trace_attributes(session_id=f"eval-curation-{external_id}")
     try:
-        run = await _converse(llm, sessions, scenario, user_id, today, model, effort, embed_model)
-        if judge_model is not None and not run.stopped and run.exchanges:
-            run = await _judge(llm, sessions, judge_model, run)
+        with session:
+            run = await _converse(
+                llm, sessions, scenario, user_id, today, model, effort, embed_model
+            )
+            if judge_model is not None and not run.stopped and run.exchanges:
+                run = await _judge(llm, sessions, judge_model, run)
         return replace(run, waited_seconds=_quota_waits(llm) - waited_before)
     finally:
         async with sessions() as session, session.begin():

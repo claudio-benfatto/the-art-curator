@@ -290,6 +290,21 @@ def test_a_turn_streams_its_tools_and_text_then_done(api, memory):
     assert stored.saved == len(stored.conversation.messages) == 4
 
 
+def test_every_span_of_a_turn_is_in_the_conversations_langfuse_session(api, memory):
+    api.stream_reply(content=LOOKING, stop_reason="tool_use", model=CHAT)
+    api.stream_reply(ANSWER, model=CHAT)
+
+    chat_events("in-a-session", "Saturday near Poblenou?")
+
+    user_id = memory.users[("test", "in-a-session")]
+    [stored] = memory.conversations.values()
+    assert {"chat.turn", "llm.chat", "tool.search_events"} <= {s.name for s in api.spans}
+    for span in api.spans:
+        assert span.attributes["langfuse.session.id"] == f"conversation-{stored.id}"
+        # Our own id: the client's (a Telegram user id) never leaves the database.
+        assert span.attributes["langfuse.user.id"] == f"user-{user_id}"
+
+
 def test_a_failed_turn_ends_in_an_error_event_and_saves_nothing(api, memory):
     api.stream_reply(ANSWER, model=CHAT, break_after=3)
 

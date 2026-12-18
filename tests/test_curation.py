@@ -848,6 +848,10 @@ def test_a_scenario_runs_through_the_curator_and_leaves_nothing_but_its_calls(ev
     assert eval_users(eval_db) == []
     judged = stub.sent[0].prompt
     assert "Tool call: search_events" in judged and REPLY in judged
+    # The turns and the judge in one Langfuse session, the scenario's own.
+    assert {"chat.turn", "eval-curation.judge"} <= {s.name for s in stub.spans}
+    [session] = {s.attributes["langfuse.session.id"] for s in stub.spans}
+    assert session.startswith(f"eval-curation-{scenarios(SCENARIO).scenarios[0].id}-")
 
 
 # A shared point at Galeria Exemple (2.17, 41.38), ~3.3 km from the Annex: measured from it, Prova

@@ -224,20 +224,22 @@ async def chat(
             effort=settings.chat_effort,
             embed_model=settings.embed_model,
         )
-        async for event in curator.events(stored.conversation, request.text, notes=stored.notes):
-            match event:
-                case ToolRunning(name):
-                    yield ServerSentEvent(event="status", data={"tool": name})
-                case TextDelta(text):
-                    yield ServerSentEvent(event="text", data={"text": text})
-                case TurnDone(turn):
-                    message_id = await store.save(stored, turn)
-                    done = {
-                        "message_id": message_id,
-                        "iteration_count": turn.iteration_count,
-                        "stop_reason": turn.stop_reason,
-                    }
-                    yield ServerSentEvent(event="done", data=done)
+        events = curator.events(stored.conversation, request.text, notes=stored.notes)
+        with telemetry.conversation_attributes(stored.id, user_id):
+            async for event in events:
+                match event:
+                    case ToolRunning(name):
+                        yield ServerSentEvent(event="status", data={"tool": name})
+                    case TextDelta(text):
+                        yield ServerSentEvent(event="text", data={"text": text})
+                    case TurnDone(turn):
+                        message_id = await store.save(stored, turn)
+                        done = {
+                            "message_id": message_id,
+                            "iteration_count": turn.iteration_count,
+                            "stop_reason": turn.stop_reason,
+                        }
+                        yield ServerSentEvent(event="done", data=done)
     except Exception as exc:  # the stream has begun: the status code is already 200
         log.exception("chat turn failed")
         error = {"error": type(exc).__name__, "message": str(exc)}

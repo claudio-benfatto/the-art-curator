@@ -5,6 +5,7 @@ import json
 
 import pytest
 from anthropic import BadRequestError
+from opentelemetry import propagate
 from opentelemetry.trace import StatusCode
 from pydantic import ValidationError
 
@@ -15,6 +16,7 @@ from art_curator.obs.telemetry import (
     LangfuseTarget,
     langfuse_exporter,
     langfuse_target,
+    trace_attributes,
 )
 from tests.llm_stub import StubLlm
 
@@ -134,6 +136,31 @@ def test_extract_on_mantle_is_masked_too():
 
     [span] = stub.spans
     assert not any(SECRET_PAGE_TEXT in str(v) for v in span.attributes.values())
+
+
+def test_spans_inside_trace_attributes_carry_the_session_and_user():
+    # Langfuse v4 filters observations, not traces: each span needs them, not only the root.
+    stub = StubLlm()
+    stub.reply(input_tokens=10, output_tokens=5)
+    stub.reply(input_tokens=10, output_tokens=5)
+    with trace_attributes(session_id="conversation-7", user_id="user-3"):
+        _chat(stub)
+    _chat(stub)
+
+    inside, outside = stub.spans
+    assert inside.attributes["langfuse.session.id"] == "conversation-7"
+    assert inside.attributes["langfuse.user.id"] == "user-3"
+    assert "langfuse.session.id" not in outside.attributes
+    assert "langfuse.user.id" not in outside.attributes
+
+
+def test_the_session_and_user_never_leave_in_request_headers():
+    # OTel Baggage would carry them; it also rides every outgoing request, to the model provider.
+    headers: dict[str, str] = {}
+    with trace_attributes(session_id="conversation-7", user_id="user-3"):
+        propagate.inject(headers)
+    assert "conversation-7" not in repr(headers)
+    assert "user-3" not in repr(headers)
 
 
 def test_body_allowlist_is_deliberate():

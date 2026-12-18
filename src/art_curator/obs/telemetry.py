@@ -8,20 +8,25 @@ Bodies (prompt and completion text) go on spans only for purposes in `BODY_PURPO
 and extraction prompts contain venue-page text, and judge prompts check summaries against it —
 third-party prose that must not reach a persistent store (CLAUDE.md § 1). Langfuse is one, so
 those are masked.
+
+A chat turn's spans carry its Langfuse session and user (`trace_attributes`), every one of them:
+Langfuse v4 filters observations, not traces.
 """
 
 import base64
 import dataclasses
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager
 from decimal import Decimal
 from functools import lru_cache
 from typing import Any
 
-from opentelemetry import trace
+from opentelemetry import context, trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import Span as SdkSpan
+from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import Span
 from pydantic_core import to_jsonable_python
@@ -93,11 +98,45 @@ def langfuse_exporter(target: LangfuseTarget) -> OTLPSpanExporter:
     )
 
 
+# A key of our own in the OTel context, not Baggage: the propagators send Baggage with every
+# outgoing request, so the session and user would reach the model provider in its headers.
+_TRACE_ATTRIBUTES = context.create_key("art_curator.trace_attributes")
+
+
+@contextmanager
+def trace_attributes(*, session_id: str, user_id: str | None = None) -> Iterator[None]:
+    """Langfuse's session (and user) on every span started inside, by `TraceAttributes`."""
+    attributes = {"langfuse.session.id": session_id}
+    if user_id is not None:
+        attributes["langfuse.user.id"] = user_id
+    token = context.attach(context.set_value(_TRACE_ATTRIBUTES, attributes))
+    try:
+        yield
+    finally:
+        context.detach(token)
+
+
+def conversation_attributes(conversation_id: int, user_id: int) -> AbstractContextManager[None]:
+    """A stored conversation as a Langfuse session, under our own user id: the client's (a
+    Telegram user id) never leaves the database."""
+    return trace_attributes(session_id=f"conversation-{conversation_id}", user_id=f"user-{user_id}")
+
+
+class TraceAttributes(SpanProcessor):
+    """Copies what `trace_attributes` set onto each span as it starts."""
+
+    def on_start(self, span: SdkSpan, parent_context: context.Context | None = None) -> None:
+        attributes = context.get_value(_TRACE_ATTRIBUTES, parent_context)
+        if isinstance(attributes, dict):
+            span.set_attributes(attributes)
+
+
 @lru_cache
 def setup_telemetry() -> TracerProvider:
     """Install the global tracer provider, once per process."""
     settings = get_settings()
     provider = TracerProvider(resource=Resource.create({"service.name": SERVICE_NAME}))
+    provider.add_span_processor(TraceAttributes())
     if (target := langfuse_target(settings)) is not None:
         provider.add_span_processor(BatchSpanProcessor(langfuse_exporter(target)))
     trace.set_tracer_provider(provider)

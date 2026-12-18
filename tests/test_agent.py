@@ -935,6 +935,11 @@ def test_cli_chat_resumes_the_conversation_and_new_starts_another(chat):
     assert "New conversation" in resumed.output
     assert [len(r["messages"]) for r in chat.stub.requests] == [1, 3, 1]
     assert serialized(chat.stub.requests[1]).startswith(serialized(chat.stub.requests[0])[:-1])
+    # Each conversation a Langfuse session of its own, each turn's spans all in it.
+    turns = [s for s in chat.stub.spans if s.name == "chat.turn"]
+    first, again, new = (t.attributes["langfuse.session.id"] for t in turns)
+    assert first == again != new and first.startswith("conversation-")
+    assert len({s.attributes["langfuse.user.id"] for s in chat.stub.spans}) == 1
 
 
 def test_cli_chat_rates_the_last_reply_once(chat):
