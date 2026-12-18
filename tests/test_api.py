@@ -20,6 +20,10 @@ import httpx2
 import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
+from fastapi import FastAPI
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from sqlalchemy.engine import URL
 from typer.testing import CliRunner
 
@@ -30,7 +34,7 @@ from art_curator.agent.loop import Conversation, Turn
 from art_curator.agent.prompt import LOCATION_SHARED, conversation_context
 from art_curator.agent.store import StoredConversation
 from art_curator.agent.tools import CuratorTools
-from art_curator.api.main import app, get_pacer, get_store, lifespan
+from art_curator.api.main import API_TELEMETRY, app, get_pacer, get_store, lifespan
 from art_curator.clients.api import (
     ChatFailed,
     CuratorApi,
@@ -390,6 +394,28 @@ def test_health_is_503_when_the_database_is_unreachable(api, monkeypatch):
 
     assert response.status_code == 503
     assert "unreachable or not migrated" in response.json()["detail"]
+
+
+def test_health_checks_are_not_traced_and_other_requests_are():
+    # Compose asks GET /health every 10 s: traced, it would bury the chats in Langfuse. The app's
+    # own telemetry settings and routes, on a private provider instead of the global one.
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    traced = FastAPI(telemetry={**API_TELEMETRY, "tracer_provider": provider})
+    traced.router.routes.extend(app.router.routes)
+
+    async def main() -> None:
+        transport = httpx2.ASGITransport(app=traced)
+        async with httpx2.AsyncClient(transport=transport, base_url=BASE) as c:
+            assert (await c.get("/health")).status_code == 401
+            assert (await c.get("/users/test/someone/profile")).status_code == 401
+
+    asyncio.run(main())
+
+    names = {span.name for span in exporter.get_finished_spans()}
+    assert "GET /users/{client}/{user}/profile" in names
+    assert not any("/health" in name for name in names)
 
 
 def test_health_is_503_until_the_database_is_migrated(api, fresh_database, monkeypatch):

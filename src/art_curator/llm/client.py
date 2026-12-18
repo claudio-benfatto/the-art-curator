@@ -871,15 +871,31 @@ def _request_id_from_error(exc: BaseException) -> str | None:
     return None
 
 
+def messages_clients(aws_region: str) -> tuple[AsyncAnthropicBedrockMantle, AsyncAnthropicBedrock]:
+    """The two Messages clients, with the SDK's own spans off.
+
+    Our `llm.<purpose>` span already carries each call's usage, and its bodies only for the
+    purposes allowed out (§ 1). The SDK's span would count every call twice in Langfuse, and
+    `ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE=content` in the environment would put any
+    purpose's messages in it. `open_telemetry=False` turns off the span and that variable both.
+    """
+    mantle = AsyncAnthropicBedrockMantle(
+        aws_region=aws_region, http_client=http_client(), open_telemetry=False
+    )
+    invoke = AsyncAnthropicBedrock(
+        aws_region=aws_region, http_client=http_client(), open_telemetry=False
+    )
+    return mantle, invoke
+
+
 @lru_cache
 def get_llm_client() -> LlmClient:
     settings = get_settings()
     telemetry.setup_telemetry()
+    mantle, invoke = messages_clients(settings.aws_region)
     return LlmClient(
-        mantle=AsyncAnthropicBedrockMantle(
-            aws_region=settings.aws_region, http_client=http_client()
-        ),
-        invoke=AsyncAnthropicBedrock(aws_region=settings.aws_region, http_client=http_client()),
+        mantle=mantle,
+        invoke=invoke,
         runtime=boto3.client(
             "bedrock-runtime", region_name=settings.aws_region, config=RUNTIME_CONFIG
         ),
