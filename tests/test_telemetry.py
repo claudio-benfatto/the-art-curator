@@ -268,6 +268,16 @@ def test_the_old_host_left_in_env_is_harmless_off_cloud():
     assert langfuse_target(settings).host == "http://localhost:3000"
 
 
+def test_a_blank_old_host_line_does_not_block_cloud():
+    settings = _settings(
+        langfuse="cloud",
+        langfuse_host="",
+        langfuse_public_key="pk-lf-project",
+        langfuse_secret_key="sk-lf-project",
+    )
+    assert langfuse_target(settings).host == "https://cloud.langfuse.com"
+
+
 def test_the_old_names_are_not_printed_by_cli_config():
     dumped = _settings().model_dump()
     assert "langfuse_enabled" not in dumped

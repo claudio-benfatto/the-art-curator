@@ -162,9 +162,9 @@ class Settings(BaseSettings):
             raise ValueError(f"{v}: bedrock-embed models return vectors, not text")
         return v
 
-    @field_validator("langfuse_public_key", "langfuse_secret_key", mode="before")
+    @field_validator("langfuse_public_key", "langfuse_secret_key", "langfuse_host", mode="before")
     @classmethod
-    def _blank_key_is_unset(cls, v: str | None) -> str | None:
+    def _blank_langfuse_value_is_unset(cls, v: str | None) -> str | None:
         return v or None
 
     @field_validator("langfuse_enabled")
