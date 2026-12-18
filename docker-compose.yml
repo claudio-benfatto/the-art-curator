@@ -184,8 +184,11 @@ services:
       POSTGRES_DB: langfuse
       TZ: UTC
       PGTZ: UTC
+    # Postgres 18+ keeps its data in a version directory under /var/lib/postgresql, so the volume
+    # mounts there. A new volume per major version: 19 cannot open an older one's files, and the
+    # old volume is left for a person to drop (`docker volume rm`), never deleted by Compose.
     volumes:
-      - langfuse_postgres_data:/var/lib/postgresql/data
+      - langfuse_postgres19_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
       interval: 3s
@@ -244,7 +247,7 @@ services:
 
 volumes:
   db_data:
-  langfuse_postgres_data:
+  langfuse_postgres19_data:
   langfuse_clickhouse_data:
   langfuse_clickhouse_logs:
   langfuse_minio_data:
