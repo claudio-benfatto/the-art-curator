@@ -28,8 +28,7 @@ def _clear_caches() -> None:
 @pytest.fixture
 def stub(migrated_db, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", migrated_db.render_as_string(hide_password=False))
-    for var in ("EXTRACT_MODEL", "LANGFUSE"):
-        monkeypatch.delenv(var, raising=False)
+    monkeypatch.delenv("EXTRACT_MODEL", raising=False)
     _clear_caches()
     stub = StubLlm(record=db_recorder(get_sessionmaker()))
     monkeypatch.setattr(cli, "get_llm_client", lambda: stub.client)

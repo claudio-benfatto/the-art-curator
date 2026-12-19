@@ -137,7 +137,6 @@ def test_a_query_asked_twice_is_refused():
 @pytest.fixture
 def retrieval_cli(writable_corpus_db, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", writable_corpus_db.render_as_string(hide_password=False))
-    monkeypatch.delenv("LANGFUSE", raising=False)
     _clear_caches()
     stub = StubLlm(record=db_recorder(get_sessionmaker()))
     monkeypatch.setattr(cli, "get_llm_client", lambda: stub.client)

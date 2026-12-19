@@ -190,6 +190,15 @@ def _no_langfuse_env(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
+def test_the_suite_never_exports_whatever_the_local_env_file_says(tmp_path, monkeypatch):
+    monkeypatch.undo()  # this module's fixture deletes the variable; every other test keeps it
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text(
+        "LANGFUSE=cloud\nLANGFUSE_PUBLIC_KEY=pk-lf-project\nLANGFUSE_SECRET_KEY=sk-lf-project\n"
+    )
+    assert langfuse_target(Settings()) is None
+
+
 def test_langfuse_is_off_by_default():
     assert langfuse_target(_settings()) is None
 

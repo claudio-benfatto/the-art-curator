@@ -549,8 +549,7 @@ def run(db, monkeypatch) -> Iterator[Callable[..., Any]]:
     """`run(*args)` invokes `extract` against `db`. `run.stub` is the model stub: queue its
     answers first."""
     monkeypatch.setenv("DATABASE_URL", db.render_as_string(hide_password=False))
-    for var in ("EXTRACT_MODEL", "LANGFUSE"):
-        monkeypatch.delenv(var, raising=False)
+    monkeypatch.delenv("EXTRACT_MODEL", raising=False)
     _clear_caches()
     stub = StubLlm(record=db_recorder(get_sessionmaker()))
     monkeypatch.setattr(cli, "get_llm_client", lambda: stub.client)
