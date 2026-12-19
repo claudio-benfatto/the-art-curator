@@ -1,5 +1,5 @@
 ---
-status: proposed (2026-12-13)
+status: accepted (2026-12-19); stage 1 not built, see Plan
 ---
 
 # Clients authenticate with their own key; people are admitted by invite
@@ -53,6 +53,9 @@ the `external_id`, as P4 decided.
   prints a fresh key and the line to paste; the key itself goes only to that client's env
   (`CURATOR_API_KEY` in the bot's). Lookup is by hash, then `secrets.compare_digest`. A key with
   256 bits of entropy needs no slow hash.
+- **In Compose, the bot gets only its own settings.** Today `api` and `bot` both load the whole
+  `.env`, so the bot would hold every client's key. Its service lists the variables it needs
+  instead of using `env_file`.
 - **The key decides `client`.** A `Principal(client)` dependency replaces `require_token`.
   `ChatRequest.client` and `FeedbackRequest.client` go, and `/users/{client}/{user}/…` becomes
   `/users/{user}/…`. A telegram key cannot name a `cli` user, so a leaked bot key exposes the bot's
@@ -99,34 +102,38 @@ Four rules keep it that way:
   one person, and Claudio sees who.
 - **Redemption.** `POST /users/{user}/admission {code}` creates the user and marks the code
   redeemed in one transaction. Unknown, used and expired codes get the same 403, so the route
-  is no oracle. For Telegram, Telegram sends the bot `/start <code>` when the person opens the
-  link, and the bot forwards it. `/start` without a code, from someone not admitted, gets the
-  refusal line.
+  is no oracle. Someone already admitted who sends a code succeeds and the code stays unused; a
+  revoked person who redeems a valid one is admitted again (`revoked_at` is cleared). For
+  Telegram, Telegram sends the bot `/start <code>` when the person opens the link, and the bot
+  forwards it. `/start` without a code, from someone not admitted, gets the refusal line.
 - **Revocation.** `cli user revoke CLIENT USER` sets `users.revoked_at`; the next request is a 403.
   `cli user admit CLIENT USER` admits without a code (the `cli` client's users, bootstrapping
   Claudio's own Telegram id, moving the current allowlist over).
-- **Forget still deletes everything.** `DELETE /users/{user}/profile` needs only the key, not
-  admission, so a revoked person can still erase their data. It deletes the `users` row, so
-  admission goes with it: to come back, a person needs a new invite. The redeemed invite row goes
-  too (it cascades from the user); its hash is then unknown, so the code stays dead.
+- **Forget deletes the `users` row too.** This is a change: today `profile.forget` keeps that row.
+  `DELETE /users/{user}/profile` needs only the key, not admission, so a revoked person can still
+  erase their data. Admission goes with the row: to come back, a person needs a new invite. The
+  redeemed invite row goes too (it cascades from the user); its hash is then unknown, so the code
+  stays dead.
 
 ### 3. Cost control
 
 Admission limits who; these limit how much. Both are checked in the same dependency as
 admission, before the stream starts, so they can still set a status code and no model is called.
 
-- **Per-user daily cap**, `USER_TURNS_PER_DAY` (placeholder 20, ~$1.60 at § 6's rate). Two
+- **Per-user daily cap**, `USER_TURNS_PER_DAY` (20 to start, ~$1.60 at § 6's rate). Two
   columns on `users`, `turns_day` and `turns_today`, raised by one atomic `UPDATE … WHERE
   turns_today < cap … RETURNING` as a turn starts, so a turn that fails still counts: it spent
   model calls. The day is the server's day in `SITE_TIMEZONE`, never the request's `today`,
   which a client could otherwise move. Over the cap: **429 `daily_limit`**, `Retry-After` to
   local midnight.
-- **Global daily chat budget**, `CHAT_BUDGET_USD_PER_DAY` (placeholder $3, ~40 exchanges):
+- **Global daily chat budget**, `CHAT_BUDGET_USD_PER_DAY` ($3 to start, ~40 exchanges):
   `SUM(cost_usd) FROM llm_calls WHERE purpose = 'chat' AND created_at >= <local midnight>`, on the
   existing `created_at` index. Over it: **503 `budget_exhausted`** for everyone until midnight. A
   turn already running can overshoot by one turn. Without it, the 5-a-minute quota is the only
   ceiling, and at roughly $0.03 a call that is on the order of $200 a day (an estimate, not
-  measured). Extraction, eval and judge runs are started by hand and are not counted.
+  measured). Extraction, eval and judge runs are started by hand and are not counted. For that,
+  `eval-curation`'s turns need a purpose of their own, `eval_chat`: today they are recorded as
+  `chat`, and one run's turns (~$1.75, the judge aside) would use over half the day's budget.
 - **Per-user spend** for reporting comes from joining `llm_calls.trace_id` to `messages.trace_id`.
   A failed turn saves no messages, so its calls are unattributed; that is why the cap counts turns,
   not dollars.
@@ -163,9 +170,14 @@ admission, before the stream starts, so they can still set a status code and no 
   (principal + `{user}` → user id, admission, daily cap, budget). Routes lose `{client}`. New
   `POST /users/{user}/admission`. `/chat` and `PUT …/location` stop creating users. Nothing in
   `api/` names a client: the boundary tests hold as they are.
-- **Schema** (one migration): `invites` (`code_sha256` unique, `note`, `created_at`, `expires_at`,
-  `redeemed_at`, `user_id` → `users` ON DELETE CASCADE); `users.revoked_at`, `users.turns_day`,
-  `users.turns_today`. No Telegram column anywhere; `note` is for the admin and should stay
+- **Forget**: `profile.forget` deletes the `users` row, and everything else cascades from it.
+  In-process `cli chat` carries on after `/forget`, so it creates its user again.
+- **Evals**: `eval-curation`'s turns are recorded as `eval_chat`, which joins `LLM_PURPOSES` and
+  its CHECK. Whatever treats `chat` specially (the Claude-only check in `llm/client.py`,
+  `BODY_PURPOSES`) treats `eval_chat` the same.
+- **Schema** (two migrations, see Plan): `invites` (`code_sha256` unique, `note`, `created_at`,
+  `expires_at`, `redeemed_at`, `user_id` → `users` ON DELETE CASCADE); `users.revoked_at`,
+  `users.turns_day`, `users.turns_today`. No Telegram column anywhere; `note` is for the admin and should stay
   short or empty, since it may name a person.
 - **`clients/`**: `CuratorApi` sends the key, no `client`, and raises a typed error for 403
   `not_admitted`, 429 and 503. The bot drops `TELEGRAM_ALLOWED_USERS` and the refusal log of
@@ -175,10 +187,10 @@ admission, before the stream starts, so they can still set a status code and no 
   a few minutes.
 - **`cli`**: `api-key`, `invite create`, `user admit`, `user revoke`, run where the database is
   reachable, as `alembic upgrade` is. In-process `cli chat` and the evals are unaffected: they do
-  not go through the API.
-- **P4's done-when** "an unlisted user makes zero `/chat` requests" becomes "zero `llm_calls` rows
-  and no `users` row". If this is accepted before PR 42, p4.md changes with it; otherwise it is a
-  PR after 42.
+  not go through the API, apart from the forget and purpose changes above.
+- **P4's done-when** stays as it is: P4 is signed off (PR 42) on the allowlist. Step 3 of the Plan
+  then replaces "an unlisted user makes zero `/chat` requests" with "zero `llm_calls` rows and no
+  `users` row".
 - **Personal data.** A Telegram id is personal data. After this the database holds ids only of
   people who redeemed a code, `/forget` removes the id with everything else, and the bot stops
   logging strangers' ids. Spans carry no user id today, so Langfuse holds none. A privacy notice,
@@ -189,13 +201,34 @@ admission, before the stream starts, so they can still set a status code and no 
 | Stage | When | What |
 |---|---|---|
 | 0 | P4, now | Shared `API_TOKEN` + `TELEGRAM_ALLOWED_USERS`, as built in PR 40. Acceptable for the sign-off: local, known people |
-| 1 | One PR after P4's sign-off; enough for the PoC | Per-client keys; invites, revocation and admission in Postgres; daily cap and chat budget. No AWS |
+| 1 | After P4's sign-off, in the steps under Plan; enough for the PoC | Per-client keys; invites, revocation and admission in Postgres; daily cap and chat budget. No AWS |
 | 2 | P7 | All Terraform (CLAUDE.md § 9): API and bot in private subnets, the API's security group open only to the bot's, no public listener (the bot keeps polling). Secrets Manager secrets for `TELEGRAM_BOT_TOKEN` and the bot's key, each readable only by its task's role; the secret resources in Terraform, their values put once as a numbered step in `infra/README.md`, so no key lands in state or the repo. CloudWatch log groups with a retention period. An AWS Budgets alarm on Bedrock spend as a lagging backstop to the in-app budget |
 | 3 | A web client, if it comes | Two shapes. **With a web backend**: it logs the person in over OIDC, checks the ID token and calls the API with its own client key, so `api/` needs no OAuth2. Log In With Telegram fits only here: its ID token's `aud` is the bot, not this API. **Browser straight to the API**: an IdP such as Cognito issues access tokens for this API; `api/` verifies them (JWKS, `iss`, audience, `exp`) as a principal bound to one user, `(web, sub)`. This one also needs CORS and a public listener, which stage 2 does not have. Same admission and caps. Linking accounts across clients is its own ADR |
 
 **Out of scope until P7:** networking, Secrets Manager, log retention, a webhook (it would need
 public HTTPS and the secret-token check), and any quota increase. Out of scope until a launch:
 open signup, the waitlist, account linking and the rest of GDPR.
+
+## Plan
+
+Stage 1, one PR a step. Step 1 goes before P4's sign-off (PR 42), whose done-when already asks for
+zero rows in `users` after `/forget`; steps 2 to 5 go after it, in order. No invite is sent before
+step 4 is live: until then nothing caps what an admitted person spends.
+
+| # | PR | Done when |
+|---|---|---|
+| 0 | **Accept this ADR**, with this plan | merged |
+| 1 | **Forget deletes the user.** `profile.forget` deletes the `users` row; in-process `cli chat` creates its user again after `/forget` | no rows of the user left in `users`, `conversations`, `messages`, `feedback` or `profile_facts`; in `cli chat`, `/forget` and then a message works |
+| 2 | **Client keys.** `API_CLIENT_KEYS` replaces `API_TOKEN`; `cli api-key`; `Principal(client, user=None)` and the one function that resolves a request's user; `client` leaves bodies and paths; ids up to 255 characters. `CuratorApi`, the bot, `cli chat --api`, Compose and `api-image.yml` change in the same PR, since the routes do | one client's key cannot reach another's users; a principal bound to one user gets a 403 for any other; the bot's container holds no key but its own; `/health` is 401 without a key and 200 with `ops`'s |
+| 3 | **Invites.** Migration 0014: `invites` (classified in `test_no_verbatim.py`) and `users.revoked_at`. The admission route and check; `cli invite create`, `user admit`, `user revoke`. The bot redeems `/start <code>` and drops `TELEGRAM_ALLOWED_USERS`; p4.md's allowlist check changes | two redemptions of one code at once admit one person; unknown, used and expired codes get the same 403; someone already admitted leaves the code unused; a stranger's message leaves no `users` and no `llm_calls` row; a revoked person gets a 403 from `/chat` and can still forget |
+| 4 | **Limits.** Migration 0015: `users.turns_day`, `users.turns_today`, `eval_chat` in the purpose CHECK. Admission, then the budget, then the cap, all before the stream starts; the bot's lines for 429 and 503 | parallel requests cannot pass the cap; a refusal is a real 429 or 503, not an `error` event in a 200, and makes no model call; a budget refusal does not use a turn; `eval_chat` rows do not count towards the budget |
+| 5 | **Live check** (docs), on a phone: invite, chat, reach the cap, revoke, forget. Results recorded here | each works; ~10 exchanges, ~$0.80 at § 6's rate |
+
+A `users` row means admitted, so everyone who has already talked to the curator stays admitted when
+step 3 lands. Someone on the allowlist who never wrote to the bot needs `cli user admit`.
+
+The cap and the budget start at 20 turns a person and $3 in total a day. $3 is ~40 exchanges, so two
+people at their cap use it up; step 5 is the time to revisit both.
 
 ## Sources checked (2026-12-13)
 
