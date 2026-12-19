@@ -65,6 +65,26 @@ the `external_id`, as P4 decided.
 - **Rotation and revocation** are an edit to `API_CLIENT_KEYS` and a restart: seconds in Compose,
   a redeploy in P7. With two or three clients that is rare enough not to need a table.
 
+### Keeping OAuth2 possible
+
+OAuth2 is not needed now (see the options below), but stage 1 must leave room for it. A token then
+becomes a second way to produce a principal, and admission, the cap and the budget do not change.
+Four rules keep it that way:
+
+- **A principal may be bound to one user**: `Principal(client, user=None)`. A client key leaves
+  `user` empty and may name anyone under its client. An end-user token sets it from `sub`, and a
+  request whose `{user}`, in the path or the body, is someone else gets a 403. Without this check
+  any logged-in person could read or forget another by naming them. One function resolves the
+  user for every route, so stage 3 adds the check in one place.
+- **Only the `principal` dependency reads the credential.** Keys and tokens both arrive as
+  `Authorization: Bearer`. A key is base64url and has no dots, a signed JWT has two, so they cannot
+  be confused.
+- **`client` is our own stable name**, never a key's hash or an IdP's `client_id`. Moving the bot
+  from a key to client credentials then keeps its `users` rows. A `sub` is unique only within its
+  issuer, so each client name maps to one issuer.
+- **User ids may be 255 characters.** OIDC allows a `sub` that long and the API stops at 200
+  today (`Name`, `PathName`). The column is `text`, so this needs no migration.
+
 ### 2. Admission by invite
 
 - **Admitted means a `users` row.** The API creates a user only when a code is redeemed (or an
@@ -121,9 +141,10 @@ admission, before the stream starts, so they can still set a status code and no 
 | One shared token (today) | Any holder is every user. Fine for one laptop, not past it |
 | Keys in a Postgres table (`api_clients`) | Revocation without a restart, at the cost of a migration and admin commands for something that changes a few times a year. Revisit if clients multiply |
 | Signed short-lived tokens (JWT/HMAC per request) | The bot would sign them with a long-lived secret it holds anyway, so the threat is the same; adds clock skew and key handling. Worth it only when tokens carry a user, as in the web case |
+| OAuth2 client credentials (an IdP issues the bot short-lived tokens) | The bot still holds a long-lived client secret, so a leak exposes the same users. Adds expiry, scopes and central revocation, at the cost of an IdP to run and a token fetch to depend on. Revisit if clients multiply, or once stage 3 brings an IdP anyway |
 | mTLS between bot and API | Certificates to issue and rotate for two services. In P7 a private subnet and a security group give the same "only the bot can reach the API" without them |
 | Private networking only | Necessary in P7, not sufficient: it says which host may call, not which client, and nothing locally |
-| End-user OIDC tokens (Cognito, or Telegram's "Log In With Telegram") | Right for a browser client, which cannot hold a key: `api/` verifies the JWT and the principal is `(web, sub)`. Not needed for the bot, where Telegram has already authenticated the person to a trusted client. Deferred to the web client |
+| End-user tokens from an IdP (OAuth2 authorization code with PKCE, OIDC) | Right for a browser client, which cannot hold a key: `api/` verifies the access token and the principal is `(web, sub)`, or a web backend does the login and uses a key (stage 3). Not needed for the bot, where Telegram has already authenticated the person to a trusted client. Deferred to the web client |
 
 **Admission**
 
@@ -170,7 +191,7 @@ admission, before the stream starts, so they can still set a status code and no 
 | 0 | P4, now | Shared `API_TOKEN` + `TELEGRAM_ALLOWED_USERS`, as built in PR 40. Acceptable for the sign-off: local, known people |
 | 1 | One PR after P4's sign-off; enough for the PoC | Per-client keys; invites, revocation and admission in Postgres; daily cap and chat budget. No AWS |
 | 2 | P7 | All Terraform (CLAUDE.md § 9): API and bot in private subnets, the API's security group open only to the bot's, no public listener (the bot keeps polling). Secrets Manager secrets for `TELEGRAM_BOT_TOKEN` and the bot's key, each readable only by its task's role; the secret resources in Terraform, their values put once as a numbered step in `infra/README.md`, so no key lands in state or the repo. CloudWatch log groups with a retention period. An AWS Budgets alarm on Bedrock spend as a lagging backstop to the in-app budget |
-| 3 | A web client, if it comes | An IdP (Cognito, or Log In With Telegram over OIDC) issues ID tokens; `api/` verifies them (JWKS, `iss`, `aud`, `exp`) as a second kind of principal, `(web, sub)`. Same admission and caps. Linking accounts across clients is its own ADR |
+| 3 | A web client, if it comes | Two shapes. **With a web backend**: it logs the person in over OIDC, checks the ID token and calls the API with its own client key, so `api/` needs no OAuth2. Log In With Telegram fits only here: its ID token's `aud` is the bot, not this API. **Browser straight to the API**: an IdP such as Cognito issues access tokens for this API; `api/` verifies them (JWKS, `iss`, audience, `exp`) as a principal bound to one user, `(web, sub)`. This one also needs CORS and a public listener, which stage 2 does not have. Same admission and caps. Linking accounts across clients is its own ADR |
 
 **Out of scope until P7:** networking, Secrets Manager, log retention, a webhook (it would need
 public HTTPS and the secret-token check), and any quota increase. Out of scope until a launch:
@@ -188,6 +209,10 @@ channels; Mini App `initData` check (secret key `HMAC_SHA256(bot_token, "WebAppD
 Connect (authorization code with PKCE, issuer `https://oauth.telegram.org`, client id and secret
 from BotFather) and archives the widget at `widgets/login-legacy`; the Bot API is at 10.5
 (2026-11-22).
+
+Checked on 2026-12-19 for the OAuth2 rules: OpenID Connect Core (`sub` is unique within its
+issuer and at most 255 ASCII characters); RFC 9068 (an API must reject an access token whose
+`aud` does not name it); `core.telegram.org/widgets/login` (the ID token's `aud` is the bot id).
 
 **Not verified:** that the OIDC `id` claim equals the Bot API's `User.id` (the page does not say,
 and its example shows `sub` and `id` with different values), which matters only for stage 3's
