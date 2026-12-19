@@ -20,7 +20,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from art_curator.agent.location import Point
-from art_curator.agent.loop import Curator, Turn, curator_for
+from art_curator.agent.loop import Turn, curator_for
 from art_curator.agent.prompt import local_today
 from art_curator.agent.store import ConversationStore, StoredConversation
 from art_curator.agent.tools import to_json
@@ -1259,14 +1259,6 @@ def chat(
     with asyncio.Runner() as runner:
         try:
             user_id = runner.run(store.user(CLI_CLIENT, user))
-            curator = curator_for(
-                get_llm_client(),
-                get_sessionmaker(),
-                user_id,
-                model=settings.chat_model,
-                effort=settings.chat_effort,
-                embed_model=settings.embed_model,
-            )
             if at is not None:
                 runner.run(store.share_location(user_id, day, at))
                 typer.echo(_shared(at))
@@ -1275,16 +1267,18 @@ def chat(
                 typer.echo(f"Resuming conversation {stored.id} ({stored.saved} messages).")
             for text in _chat_input():
                 if text.startswith("/"):
-                    stored = runner.run(_chat_command(store, user_id, day, stored, text))
+                    stored = runner.run(_chat_command(store, user, day, stored, text))
                     continue
                 try:
                     # Replayed from the database every turn, as a server would, which also ends
-                    # a conversation that went idle while the prompt waited.
+                    # a conversation that went idle while the prompt waited. The user too:
+                    # /forget deletes the one the last turn had.
                     opened = stored.id
+                    user_id = runner.run(store.user(CLI_CLIENT, user))
                     stored = runner.run(store.current(user_id, day))
                     if stored.id != opened:
                         typer.echo("(the last conversation expired: this is a new one)")
-                    turn = runner.run(_chat_turn(curator, stored, user_id, text))
+                    turn = runner.run(_chat_turn(stored, user_id, text))
                     runner.run(store.save(stored, turn))
                 except Exception as exc:  # model calls are recorded; nothing was saved
                     typer.echo(f"error: {type(exc).__name__}: {exc}")
@@ -1296,9 +1290,18 @@ def chat(
             runner.run(get_engine().dispose())
 
 
-async def _chat_turn(curator: Curator, stored: StoredConversation, user_id: int, text: str) -> Turn:
+async def _chat_turn(stored: StoredConversation, user_id: int, text: str) -> Turn:
     """One turn, in the conversation's Langfuse session. Opened inside the coroutine: the runner
     runs it in a context of its own, which an outer `with` would not reach."""
+    settings = get_settings()
+    curator = curator_for(
+        get_llm_client(),
+        get_sessionmaker(),
+        user_id,
+        model=settings.chat_model,
+        effort=settings.chat_effort,
+        embed_model=settings.embed_model,
+    )
     with telemetry.conversation_attributes(stored.id, user_id):
         return await curator.turn(stored.conversation, text, notes=stored.notes)
 
@@ -1315,9 +1318,10 @@ def _chat_input() -> Iterator[str]:
 
 
 async def _chat_command(
-    store: ConversationStore, user_id: int, day: date, stored: StoredConversation, command: str
+    store: ConversationStore, user: str, day: date, stored: StoredConversation, command: str
 ) -> StoredConversation:
     """Run one of `cli chat`'s slash commands; returns the conversation to carry on with."""
+    user_id = await store.user(CLI_CLIENT, user)
     if command == "/new":
         await store.close(user_id)
         stored = await store.current(user_id, day)
@@ -1330,7 +1334,7 @@ async def _chat_command(
         typer.echo("\n".join(f"  [{f.id}] {f.topic}: {f.fact}" for f in facts) or "Nothing yet.")
     elif command == "/forget":
         await store.forget(user_id)
-        stored = await store.current(user_id, day)
+        stored = await store.current(await store.user(CLI_CLIENT, user), day)
         typer.echo(f"Forgotten: profile and conversations deleted. New conversation {stored.id}.")
     else:
         typer.echo(CHAT_HELP)

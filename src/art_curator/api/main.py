@@ -281,7 +281,8 @@ async def profile(client: str, user: str, store: Store) -> list[ProfileFact]:
 
 @app.delete("/users/{client}/{user}/profile", status_code=status.HTTP_204_NO_CONTENT)
 async def forget(client: str, user: str, store: Store) -> Response:
-    """Delete everything kept about the user: profile, conversations, messages and feedback."""
+    """Delete the user and everything kept about them: profile, conversations, messages and
+    feedback."""
     user_id = await store.find_user(client, user)
     if user_id is not None:
         await store.forget(user_id)

@@ -553,6 +553,7 @@ def test_the_profile_is_read_and_forgotten_over_http(db_api):
         "INSERT INTO profile_facts (user_id, topic, fact) SELECT id, 'media', 'Likes video art.' "
         "FROM users WHERE external_id = 'forget'",
     )
+    [[(user_id,)]] = run_sql(db_api.url, "SELECT id FROM users WHERE external_id = 'forget'")
 
     async def main(client: CuratorApi) -> tuple[list[Any], list[Any]]:
         before = await client.profile("forget")
@@ -564,12 +565,10 @@ def test_the_profile_is_read_and_forgotten_over_http(db_api):
 
     assert [(f.topic, f.fact) for f in before] == [("media", "Likes video art.")]
     assert after == []
-    [[(user_id,)], strangers] = run_sql(
-        db_api.url,
-        "SELECT id FROM users WHERE external_id = 'forget'",
-        "SELECT id FROM users WHERE external_id = 'stranger'",
+    [users] = run_sql(
+        db_api.url, "SELECT id FROM users WHERE external_id IN ('forget', 'stranger')"
     )
-    assert rows_of(db_api.url, user_id) == dict.fromkeys(USER_ROWS, 0) and strangers == []
+    assert rows_of(db_api.url, user_id) == dict.fromkeys(USER_ROWS, 0) and users == []
 
 
 def test_a_new_conversation_over_http_starts_from_its_context_alone(db_api):
