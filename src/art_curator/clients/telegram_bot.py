@@ -263,10 +263,11 @@ class TelegramCurator:
         self._turns: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     async def on_text(self, chat_id: int, user_id: int, message_id: int, text: str) -> None:
+        received = self._clock()
         if not await self._admit(chat_id, user_id):
             return
         async with self._turns[user_id]:
-            await self._turn(chat_id, str(user_id), text, draft_id=message_id)
+            await self._turn(chat_id, str(user_id), text, draft_id=message_id, received=received)
 
     async def on_start(self, chat_id: int, user_id: int) -> None:
         if await self._admit(chat_id, user_id):
@@ -392,11 +393,18 @@ class TelegramCurator:
         await self._sender.send_message(chat_id, REFUSAL)
         return False
 
-    async def _turn(self, chat_id: int, user: str, text: str, *, draft_id: int) -> None:
+    async def _turn(
+        self, chat_id: int, user: str, text: str, *, draft_id: int, received: float
+    ) -> None:
         """Send `text` as the user's next message and stream the reply into a draft, then send
-        it as messages. A failed turn sends `ERROR_LINE` instead: the server saved nothing."""
+        it as messages. A failed turn sends `ERROR_LINE` instead: the server saved nothing.
+        `received` is when the message reached the bot, before it waited for the person's
+        previous turn."""
+        started = self._clock()
         draft = Draft(self._sender, chat_id, draft_id, self._clock)
         await draft.show("")  # Telegram's "Thinking…"
+        drafted = self._clock()
+        first_text_at: float | None = None
         keeper = asyncio.create_task(self._keep_up(draft))
         reply, done = "", None
         try:
@@ -406,6 +414,8 @@ class TelegramCurator:
                         if not reply:
                             await draft.show(LOOKING)
                     case TextChunk(chunk):
+                        if first_text_at is None:
+                            first_text_at = self._clock()
                         reply += chunk
                         # The part still being written: the earlier ones are already full.
                         await draft.show(split_reply(reply)[-1])
@@ -424,6 +434,18 @@ class TelegramCurator:
         # The buttons go under the last part only: the reply is rated as a whole.
         await self._sender.send_message(
             chat_id, last, reply_markup=feedback_keyboard(done.message_id)
+        )
+        # The P4 sign-off's latency numbers. `queued` is how long the message waited for the
+        # same person's previous turn; the other three count from this turn's start, as P3's
+        # in-process latency did.
+        first_text = "none" if first_text_at is None else f"{first_text_at - started:.1f} s"
+        log.info(
+            "reply %s timing: queued %.1f s, draft %.1f s, first text %s, final message %.1f s",
+            done.message_id,
+            started - received,
+            drafted - started,
+            first_text,
+            self._clock() - started,
         )
 
     async def _keep_up(self, draft: Draft) -> None:

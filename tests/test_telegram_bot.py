@@ -210,6 +210,39 @@ def test_the_final_message_is_the_chunks_joined():
     assert api.calls == [("chat", str(ALLOWED), "what's on?")]
 
 
+def test_each_reply_logs_its_timing(caplog):
+    script = [(2.0, ToolStatus("search_events")), (9.5, TextChunk("Hola")), (3.0, DONE)]
+    curator, _, _ = _bot(script=script)
+    with caplog.at_level("INFO", logger="art_curator.clients.telegram_bot"):
+        _say(curator, "hola")
+    assert (
+        "reply 7 timing: queued 0.0 s, draft 0.0 s, first text 11.5 s, final message 14.5 s"
+        in caplog.text
+    )
+
+
+def test_a_message_sent_during_a_reply_logs_its_wait_apart(caplog):
+    hold = asyncio.Event()
+    script = [(2.0, ToolStatus("search_events")), (9.5, TextChunk("Hola")), (3.0, DONE)]
+    curator, _, _ = _bot(script=script, hold=hold)
+
+    async def two_messages() -> None:
+        first = asyncio.create_task(curator.on_text(CHAT, ALLOWED, message_id=42, text="hola"))
+        await asyncio.sleep(0)  # the first turn runs until it holds, at 11.5 s
+        second = asyncio.create_task(curator.on_text(CHAT, ALLOWED, message_id=43, text="i més?"))
+        await asyncio.sleep(0)  # the second arrives at 11.5 s and waits for the first
+        hold.set()  # the first finishes at 14.5 s; the second then runs its own 14.5 s
+        await asyncio.gather(first, second)
+
+    with caplog.at_level("INFO", logger="art_curator.clients.telegram_bot"):
+        asyncio.run(two_messages())
+    timings = [r.getMessage() for r in caplog.records if "timing" in r.getMessage()]
+    assert timings == [
+        "reply 7 timing: queued 0.0 s, draft 0.0 s, first text 11.5 s, final message 14.5 s",
+        "reply 7 timing: queued 3.0 s, draft 0.0 s, first text 11.5 s, final message 14.5 s",
+    ]
+
+
 def test_the_reply_carries_buttons_that_rate_it():
     curator, _, recorder = _bot(script=_chunks(["Hola"], every_s=0.1))
     _say(curator, "hola")
