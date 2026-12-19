@@ -161,7 +161,7 @@ All 20 resolve; 18 have a crawlable URL — ProjecteSD (blank profile URL) and #
 | **P1** | `sync-graf` | ~570 venue terms, ~556 with geometry (`0,0` → NULL); ≥145 joined to a website, ≤2 ambiguous; 20/20 pilots; a second run changes no ids, joins or `first_seen_at` |
 | **P2** | `crawl` + `extract` + gold-set eval + dev MCP server | Extraction scored against ~30 hand-checked pages, re-runnable |
 | **P3** | Agent loop, `/chat`, `cli chat`, profile, feedback, curation eval, pgvector ranking (gated) | `eval-curation` baseline (§ 8, P3 breakdown); cache hit >80% on calls past Opus 4.6's 4096-token minimum; cost within 2× estimate; `iteration_count` recorded; semantic ranking A/B'd, or skipped on measured evidence |
-| **P4** | Telegram bot | Streamed replies, location, 👍/👎, `/forget`: a live phone session where drafts stream, a shared location ranks from that point, each press is one `feedback` row, `/forget` leaves no conversation, message, feedback or profile rows, and cost stays within 2× § 6 (`docs/phases/p4.md`) |
+| **P4** | Telegram bot | Streamed replies, location, 👍/👎, `/forget`: a live phone session where drafts stream, a shared location ranks from that point, each press is one `feedback` row, `/forget` leaves no rows, and cost stays within 2× § 6 (`docs/phases/p4.md`) |
 | **P5** | `build_itinerary` | Ordered itinerary + working maps link |
 | **P6** | Nightly scheduler + `venue_pages` purge | Unattended refresh; cache ≤7 days |
 | **P7** | Move to AWS (RDS/Aurora, scheduled jobs) via Terraform | `terraform apply` from clean builds the environment; app is a connection-string swap |
