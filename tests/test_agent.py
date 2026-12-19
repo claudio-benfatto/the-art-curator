@@ -1085,6 +1085,7 @@ def test_a_correction_of_no_live_fact_is_an_error_and_writes_nothing(conversatio
 
 
 USER_ROWS = {
+    "users": "SELECT count(*) FROM users WHERE id = {user}",
     "profile_facts": "SELECT count(*) FROM profile_facts WHERE user_id = {user}",
     "conversations": "SELECT count(*) FROM conversations WHERE user_id = {user}",
     "messages": "SELECT count(*) FROM messages m JOIN conversations c "
@@ -1108,6 +1109,12 @@ def test_forget_leaves_no_rows_of_the_user(conversations_db):
         )
         stub.reply(content=[text("Archives, noted.")])
         remembering(conversations_db, stub, user, "I like archives")
+    run_sql(  # a replaced fact, which points at the one that replaced it
+        conversations_db,
+        "INSERT INTO profile_facts (user_id, topic, fact, superseded_by) "
+        "SELECT f.user_id, f.topic, 'Likes video.', f.id FROM profile_facts f "
+        "JOIN users u ON u.id = f.user_id WHERE u.external_id = 'forgotten'",
+    )
 
     async def main() -> tuple[int, int]:
         engine = create_async_engine(conversations_db)
@@ -1126,6 +1133,7 @@ def test_forget_leaves_no_rows_of_the_user(conversations_db):
 
     assert rows_of(conversations_db, forgotten) == dict.fromkeys(USER_ROWS, 0)
     assert rows_of(conversations_db, kept) == {
+        "users": 1,
         "profile_facts": 1,
         "conversations": 1,
         "messages": 4,
@@ -1149,11 +1157,39 @@ def test_cli_chat_shows_and_forgets_the_profile(chat):
     assert result.output.endswith("you> Nothing yet.\n\nyou> ")
     assert "media: Likes video art." in chat.stub.requests[0]["messages"][0]["content"][0]["text"]
     [[(user_id,)]] = run_sql(chat.url, "SELECT id FROM users WHERE external_id = 'forget'")
-    # Only the conversation /forget opened to carry on with, empty and knowing nothing.
+    # Only what /forget made to carry on with: a new user and a conversation, empty.
     assert rows_of(chat.url, user_id) == {
+        "users": 1,
         "profile_facts": 0,
         "conversations": 1,
         "messages": 0,
+        "feedback": 0,
+    }
+
+
+def test_cli_chat_carries_on_as_a_new_user_after_forget(chat, monkeypatch):
+    """What is said after /forget, and what `remember` keeps of it, is the new user's."""
+    monkeypatch.setattr(loop, "CuratorTools", CuratorTools)  # the real tools, bound to a user
+    user = "SELECT id FROM users WHERE external_id = 'carries-on'"
+    chat.stub.reply(content=[text("Hola!")])
+    chat("Hola\n", user="carries-on")
+    [[(forgotten,)]] = run_sql(chat.url, user)
+    chat.stub.reply(
+        content=[tool_use("a", "remember", topic="themes", fact="Likes archives.")],
+        stop_reason="tool_use",
+    )
+    chat.stub.reply(content=[text("Archives, noted.")])
+
+    result = chat("/forget\nI like archives\n", user="carries-on")
+
+    assert "Archives, noted." in result.output and "error" not in result.output, result.output
+    [[(carried_on,)]] = run_sql(chat.url, user)
+    assert rows_of(chat.url, forgotten) == dict.fromkeys(USER_ROWS, 0)
+    assert rows_of(chat.url, carried_on) == {
+        "users": 1,
+        "profile_facts": 1,
+        "conversations": 1,
+        "messages": 4,
         "feedback": 0,
     }
 

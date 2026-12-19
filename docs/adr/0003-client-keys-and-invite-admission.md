@@ -109,7 +109,7 @@ Four rules keep it that way:
 - **Revocation.** `cli user revoke CLIENT USER` sets `users.revoked_at`; the next request is a 403.
   `cli user admit CLIENT USER` admits without a code (the `cli` client's users, bootstrapping
   Claudio's own Telegram id, moving the current allowlist over).
-- **Forget deletes the `users` row too.** This is a change: today `profile.forget` keeps that row.
+- **Forget deletes the `users` row too** (Plan, step 1; before it, `profile.forget` kept that row).
   `DELETE /users/{user}/profile` needs only the key, not admission, so a revoked person can still
   erase their data. Admission goes with the row: to come back, a person needs a new invite. The
   redeemed invite row goes too (it cascades from the user); its hash is then unknown, so the code
