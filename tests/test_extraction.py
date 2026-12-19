@@ -36,11 +36,13 @@ from art_curator.ingest.extraction import (
 from art_curator.llm import extract
 from art_curator.llm.client import db_recorder
 from art_curator.llm.extract import EXTRACT_VERSION, Extraction
+from art_curator.llm.spec import ModelSpec
 from tests.db import alembic_config, run_sql
 from tests.llm_stub import StubLlm
 from tests.site_stub import HOST, LISTING
 
 HAIKU = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+HAIKU_SPEC = ModelSpec("bedrock-converse", HAIKU)
 VENUE = "Galeria Exemple"
 LISTING_URL = f"{HOST}/ca/exposicions/"
 AGENDA_URL = f"{HOST}/ca/agenda"
@@ -216,7 +218,7 @@ def test_a_page_that_fails_does_not_stop_the_rest():
     stub.tool_reply(extract.TOOL, {"exhibitions": [], "events": []})
 
     extracted = asyncio.run(
-        extraction.extract_pages(stub.client, HAIKU, [page(), page(AGENDA_URL)])
+        extraction.extract_pages(stub.client, HAIKU_SPEC, [page(), page(AGENDA_URL)])
     )
 
     assert [r.error.startswith("record_programme") for r in extracted.results] == [True, False]
@@ -229,24 +231,23 @@ def test_a_refused_call_stops_the_run_but_keeps_what_was_extracted():
     """The first page is paid for: losing it to the second page's refusal would pay twice."""
     stub = StubLlm()
     stub.tool_reply(extract.TOOL, {"exhibitions": [], "events": []})
-    stub.converse_stub.add_client_error(
-        "converse", service_error_code="ThrottlingException", service_message="Too many requests"
-    )
+    stub.refuse(429, "ThrottlingException")
 
     extracted = asyncio.run(
         extraction.extract_pages(
-            stub.client, HAIKU, [page(), page(AGENDA_URL), page(DETAIL_URL, listing=False)]
+            stub.client, HAIKU_SPEC, [page(), page(AGENDA_URL), page(DETAIL_URL, listing=False)]
         )
     )
 
     assert [r.page.url for r in extracted.results] == [LISTING_URL]
-    assert extracted.stopped.startswith("ThrottlingException: An error occurred")
-    assert [row.error_type for row in stub.calls] == [None, "ThrottlingException"]  # both recorded
+    assert extracted.stopped.startswith("ModelHTTPError: status_code: 429")
+    assert "ThrottlingException" in extracted.stopped
+    assert [row.error_type for row in stub.calls] == [None, "ModelHTTPError"]  # both recorded
 
     lines = extraction.report(PagePlan(to_extract=(page(), page(AGENDA_URL))), extracted.results,
                               extracted.stopped)  # fmt: skip
     assert "extracted   1   1 ok   1 left for the next run" in lines
-    assert lines[-1].startswith("stopped     the endpoint refused a call: ThrottlingException:")
+    assert lines[-1].startswith("stopped     the endpoint refused a call: ModelHTTPError:")
 
 
 def test_a_listing_gives_facts_and_a_show_page_its_description():
@@ -256,13 +257,13 @@ def test_a_listing_gives_facts_and_a_show_page_its_description():
     stub.tool_reply(extract.TOOL, _answer([described]))
 
     listing, detail = asyncio.run(
-        extraction.extract_pages(stub.client, HAIKU, [page(), page(DETAIL_URL, listing=False)])
+        extraction.extract_pages(stub.client, HAIKU_SPEC, [page(), page(DETAIL_URL, listing=False)])
     ).results
 
     assert [r.page.listing for r in (listing, detail)] == [True, False]
     assert [s.summary_en for s in listing.extraction.exhibitions] == [None]
     assert [s.summary_en for s in detail.extraction.exhibitions] == [OUR_SUMMARY]
-    systems = [request["system"][0]["text"] for request in stub.converse_requests]
+    systems = [sent.system for sent in stub.sent]
     assert systems == [extract.LISTING_SYSTEM, extract.DETAIL_SYSTEM]
 
 
@@ -548,7 +549,7 @@ def run(db, monkeypatch) -> Iterator[Callable[..., Any]]:
     """`run(*args)` invokes `extract` against `db`. `run.stub` is the model stub: queue its
     answers first."""
     monkeypatch.setenv("DATABASE_URL", db.render_as_string(hide_password=False))
-    for var in ("EXTRACT_MODEL", "LANGFUSE_ENABLED"):
+    for var in ("EXTRACT_MODEL", "LANGFUSE"):
         monkeypatch.delenv(var, raising=False)
     _clear_caches()
     stub = StubLlm(record=db_recorder(get_sessionmaker()))

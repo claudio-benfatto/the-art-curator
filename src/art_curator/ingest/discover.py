@@ -28,10 +28,13 @@ from typing import Any, Literal, Protocol
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
+from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
 from trafilatura import load_html
 
 from art_curator.llm.client import LlmClient
+from art_curator.llm.spec import ModelSpec
 from art_curator.llm.tools import (
+    ForcedTool,
     forced_tool,
     merged_input,
     tool_calls,
@@ -245,10 +248,10 @@ PASS1_TOOL = "choose_listing_links"
 PASS2_TOOL = "classify_page"
 
 
-PASS1_TOOL_CONFIG = forced_tool(
+PASS1_FORCED = forced_tool(
     PASS1_TOOL, "Record which links most likely lead to the venue's listing page.", LinkChoice
 )
-PASS2_TOOL_CONFIG = forced_tool(PASS2_TOOL, "Record what kind of page this is.", PageVerdict)
+PASS2_FORCED = forced_tool(PASS2_TOOL, "Record what kind of page this is.", PageVerdict)
 
 
 # --- prompts -------------------------------------------------------------------------------------
@@ -338,7 +341,7 @@ def pass2_prompt(venue_name: str, url: str, text: str, hints: GrafHints) -> str:
 
 async def pick_candidates(
     llm: LlmClient,
-    model: str,
+    model: ModelSpec,
     *,
     venue_name: str,
     page_url: str,
@@ -353,7 +356,7 @@ async def pick_candidates(
         model,
         system=PASS1_SYSTEM,
         prompt=pass1_prompt(venue_name, page_url, links, hints),
-        tool_config=PASS1_TOOL_CONFIG,
+        tool=PASS1_FORCED,
         output=LinkChoice,
         context={"link_count": len(links)},
     )
@@ -363,7 +366,7 @@ async def pick_candidates(
 
 async def classify_page(
     llm: LlmClient,
-    model: str,
+    model: ModelSpec,
     *,
     venue_name: str,
     url: str,
@@ -376,33 +379,33 @@ async def classify_page(
         model,
         system=PASS2_SYSTEM,
         prompt=pass2_prompt(venue_name, url, text, hints),
-        tool_config=PASS2_TOOL_CONFIG,
+        tool=PASS2_FORCED,
         output=PageVerdict,
     )
 
 
 async def _forced_tool[T: BaseModel](
     llm: LlmClient,
-    model: str,
+    model: ModelSpec,
     *,
     system: str,
     prompt: str,
-    tool_config: dict[str, Any],
+    tool: ForcedTool,
     output: type[T],
     context: dict[str, Any] | None = None,
 ) -> T:
     """Call the forced tool and validate its input, retrying once with the validation error
     handed back as a failed tool result."""
-    messages: list[dict[str, Any]] = [{"role": "user", "content": [{"text": prompt}]}]
+    messages: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart(prompt)])]
     error = "no attempt made"
     for _attempt in range(2):
-        response = await llm.converse_message(
+        response = await llm.request(
             purpose=PURPOSE,
             model=model,
-            system=[{"text": system}],
             messages=messages,
-            inferenceConfig={"maxTokens": MAX_OUTPUT_TOKENS, "temperature": 0},
-            toolConfig=tool_config,
+            system=system,
+            tools=[tool.definition],
+            settings={"max_tokens": MAX_OUTPUT_TOKENS, "temperature": 0, **tool.settings},
         )
         uses = tool_calls(response)
         if not uses:
@@ -413,8 +416,7 @@ async def _forced_tool[T: BaseModel](
         except ValidationError as exc:
             error = validation_feedback(exc)
         messages = with_failed_result(messages, response, error)
-    name = tool_config["toolChoice"]["tool"]["name"]
-    raise DiscoveryError(f"{name}: invalid after one retry ({error})")
+    raise DiscoveryError(f"{tool.definition.name}: invalid after one retry ({error})")
 
 
 # --- routing -------------------------------------------------------------------------------------

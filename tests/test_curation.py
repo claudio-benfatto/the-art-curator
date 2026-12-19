@@ -19,6 +19,14 @@ from typing import Any
 import pytest
 from alembic import command
 from pydantic import ValidationError
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    ThinkingPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from typer.testing import CliRunner
@@ -42,11 +50,15 @@ from art_curator.eval.curation import (
 from art_curator.llm import curation_judge
 from art_curator.llm.client import db_recorder
 from art_curator.llm.curation_judge import ToolUse, Verdict
+from art_curator.llm.spec import ModelSpec
 from tests.corpus import CORPUS
 from tests.db import alembic_config, run_sql
 from tests.llm_stub import StubLlm
 
 CHAT = "global.anthropic.claude-opus-4-6-v1"
+CHAT_SPEC = ModelSpec("bedrock-invoke", CHAT)
+# The judge's spec when JUDGE_MODEL is blank, as config makes it: the chat model over Converse.
+JUDGE_SPEC = ModelSpec("bedrock-converse", CHAT)
 WEDNESDAY = date(2026, 11, 4)  # in the corpus's week: Saturday is 2026-11-07
 
 
@@ -264,22 +276,22 @@ def test_scenario_places_are_listed_once():
 
 def test_tool_calls_are_paired_with_their_results_in_order():
     messages = [
-        {"role": "user", "content": [{"type": "text", "text": "<context>"}]},
-        {
-            "role": "assistant",
-            "content": [
-                {"type": "thinking", "thinking": "…", "signature": "s"},
-                {"type": "tool_use", "id": "a", "name": "search_events", "input": {"x": 1}},
-                {"type": "tool_use", "id": "b", "name": "get_events", "input": {"ids": []}},
-            ],
-        },
-        {
-            "role": "user",
-            "content": [
-                {"type": "tool_result", "tool_use_id": "a", "content": '{"events":[]}'},
-                {"type": "tool_result", "tool_use_id": "b", "content": "No.", "is_error": True},
-            ],
-        },
+        ModelRequest(parts=[UserPromptPart("<context>")]),
+        ModelResponse(
+            parts=[
+                ThinkingPart("…", signature="s"),
+                ToolCallPart("search_events", {"x": 1}, "a"),
+                ToolCallPart("get_events", '{"ids": []}', "b"),  # streamed: args as JSON text
+            ]
+        ),
+        ModelRequest(
+            parts=[
+                # Answered out of order: paired by id, reported in the order they were called.
+                ToolReturnPart("get_events", "No.", "b", outcome="retried"),
+                ToolReturnPart("search_events", '{"events":[]}', "a"),
+            ]
+        ),
+        ModelResponse(parts=[ToolCallPart("remember", {"topic": "area"}, "c")]),  # unanswered
     ]
 
     assert curation.tool_uses(messages) == [
@@ -581,7 +593,9 @@ def test_a_semantic_arm_says_so_and_counts_the_searches_that_passed_a_query():
     queried = ToolUse(
         "search_events", {"date_from": "2026-11-07", "query": "video art"}, search().result, False
     )
-    semantic = replace(INFO, arm="semantic", embed_model="cohere.embed-v4:0")
+    semantic = replace(
+        INFO, arm="semantic", embed_model=ModelSpec("bedrock-embed", "cohere.embed-v4:0")
+    )
 
     text = "\n".join(curation.report(semantic, [run(exchange(uses=(search(), queried)))]))
 
@@ -773,7 +787,8 @@ def queue_verdicts(stub: StubLlm, claims: tuple[str, ...] = ()) -> None:
         "reason": "Prova U is too far.",
         "unsupported_claims": list(claims),
     }
-    stub.tool_reply(curation_judge.TOOL, {"verdicts": [verdict]})
+    # Only the judge's call: the curator's turns are scripted over the wire (`queue_turn`).
+    stub.tool_reply(curation_judge.TOOL, {"verdicts": [verdict]}, spec=JUDGE_SPEC)
 
 
 def run_corpus(
@@ -791,10 +806,10 @@ def run_corpus(
             sessions,
             scenario,
             today=WEDNESDAY,
-            model=CHAT,
+            model=CHAT_SPEC,
             effort="medium",
             embed_model=None,
-            judge_model=CHAT if judge else None,
+            judge_model=JUDGE_SPEC if judge else None,
         )
 
     return _in_db(url, work)
@@ -831,8 +846,12 @@ def test_a_scenario_runs_through_the_curator_and_leaves_nothing_but_its_calls(ev
     assert done.verdicts == (Verdict("partly", "Prova U is too far.", ("at Annex Exemple first",)),)
     assert len(done.judge_calls) == 1 and not done.stopped
     assert eval_users(eval_db) == []
-    judged = stub.converse_requests[0]["messages"][0]["content"][0]["text"]
+    judged = stub.sent[0].prompt
     assert "Tool call: search_events" in judged and REPLY in judged
+    # The turns and the judge in one Langfuse session, the scenario's own.
+    assert {"chat.turn", "eval-curation.judge"} <= {s.name for s in stub.spans}
+    [session] = {s.attributes["langfuse.session.id"] for s in stub.spans}
+    assert session.startswith(f"eval-curation-{scenarios(SCENARIO).scenarios[0].id}-")
 
 
 # A shared point at Galeria Exemple (2.17, 41.38), ~3.3 km from the Annex: measured from it, Prova
@@ -861,8 +880,8 @@ def queue_search_and_reply(
     stub: StubLlm, tool_use_id: str, search_input: dict[str, Any], reply: str
 ) -> None:
     call = {"type": "tool_use", "id": tool_use_id, "name": "search_events", "input": search_input}
-    stub.reply(content=[call], stop_reason="tool_use")
-    stub.reply(content=[{"type": "text", "text": reply}])
+    stub.reply(content=[call], stop_reason="tool_use", input_tokens=10, output_tokens=5)
+    stub.reply(content=[{"type": "text", "text": reply}], input_tokens=10, output_tokens=5)
 
 
 def test_a_located_scenario_shares_its_point_as_the_api_does_and_orders_from_it(eval_db):
@@ -906,7 +925,7 @@ def test_a_refused_call_stops_the_run_and_still_deletes_the_user(eval_db):
 
     done = run_corpus(eval_db, stub_for, judge=True)
 
-    assert done.exchanges == () and "InternalServerError" in done.stopped
+    assert done.exchanges == () and "ModelServerError" in done.stopped
     assert done.verdicts is None
     assert eval_users(eval_db) == []
 
@@ -973,8 +992,14 @@ def test_cli_eval_curation_refuses_what_it_cannot_run_before_calling_a_model(mon
         return CliRunner().invoke(cli.app, ["eval-curation", *args])
 
     unknown = run("--scenario", "nope")
-    unpriced = run("--model", "global.anthropic.claude-unpriced-v1")
+    unpriced = run("--model", "bedrock-invoke:global.anthropic.claude-unpriced-v1")
+    bare = run("--model", "global.anthropic.claude-opus-4-6-v1")
+    not_messages = run("--model", "bedrock-converse:global.anthropic.claude-opus-4-6-v1")
+    not_mantle = run("--model", "bedrock-mantle:global.anthropic.claude-opus-4-6-v1")
 
     assert unknown.exit_code == 1 and "no scenario called ['nope']" in unknown.output
     assert unpriced.exit_code == 1 and "no price in pricing.yaml" in unpriced.output
+    assert bare.exit_code == 2  # Typer's usage error: the message is test_smoke's to check
+    assert not_messages.exit_code == 1 and "CLAUDE.md § 4" in not_messages.output
+    assert not_mantle.exit_code == 1 and "write bedrock-invoke:" in not_mantle.output
     assert stub.requests == []

@@ -1,6 +1,7 @@
 """Architecture invariants from CLAUDE.md, checked by scanning source text.
 
-§2: model clients are constructed and called only in `llm/client.py`.
+§2: model clients are constructed and called only in `llm/client.py`, and so is Pydantic AI's
+model layer; its agent framework is used nowhere (ADR 0002).
 §3: `api/` and `agent/` never reference Telegram, and `queries/` knows nothing of who asks: no
 agent, API, client, MCP or CLI imports, so the dev MCP server and the agent tools share it as is.
 The agent knows no transport (no web framework, API or client imports); the API knows no client;
@@ -15,12 +16,32 @@ import pytest
 PKG = Path(__file__).resolve().parents[1] / "src" / "art_curator"
 MODEL_CLIENT = PKG / "llm" / "client.py"
 
+# `bedrock-runtime` is boto3's service name. Mantle is matched by its endpoint's host only
+# (`bedrock-mantle.<region>…`): `bedrock-mantle` alone is also a provider in a model spec
+# (`llm/spec.py`), which config and the CLI name.
 MODEL_ACCESS = re.compile(
     r"AnthropicBedrock|AnthropicBedrockMantle|\bAnthropic\s*\("
-    r"|bedrock-runtime|bedrock-mantle"
+    r"|bedrock-runtime|bedrock-mantle\."
     r"|\.messages\.(create|stream)\b|\.converse(_stream)?\s*\(|\.invoke_model\w*\s*\("
 )
 TELEGRAM = re.compile(r"telegram", re.IGNORECASE)
+
+# ADR 0002: Pydantic AI's model layer reaches a model, so like the SDKs it is used only in
+# `llm/client.py`. Its message, tool and exception types are allowed everywhere: callers speak
+# them.
+PYDANTIC_AI_FACADE = re.compile(
+    r"\bpydantic_ai\.(direct|models|providers|embeddings)\b"
+    r"|^\s*from\s+pydantic_ai\s+import\b.*\b(direct|models|providers|embeddings)\b"
+    r"|\bEmbedder\b|\bmodel_request\w*"
+)
+# ADR 0002: the framework around that layer is used nowhere. The agent loop stays our own
+# (§ 7), and its spans and costs stay `llm/client.py`'s (§ 2). `Agent` is matched where it is
+# imported or built, not as a word: "User-Agent" is one.
+PYDANTIC_AI_FRAMEWORK = re.compile(
+    r"\bAgent\s*[(\[]|\bpydantic_ai\.(Agent|agent|toolsets|capabilities|durable_exec|ext)\b"
+    r"|^\s*from\s+pydantic_ai\s+import\b.*\b(Agent|agent|toolsets|capabilities|durable_exec|ext)\b"
+    r"|\bpydantic_graph\b|\bpydantic_evals\b|\binstrument_all\b|\blogfire\b"
+)
 
 
 def _imports(*, packages: tuple[str, ...] = (), ours: tuple[str, ...]) -> re.Pattern[str]:
@@ -61,6 +82,15 @@ def _violations(files: list[Path], pattern: re.Pattern[str]) -> list[str]:
 def test_model_access_only_in_llm_client():
     files = [p for p in _sources(PKG) if p != MODEL_CLIENT]
     assert not _violations(files, MODEL_ACCESS), "model access outside llm/client.py"
+
+
+def test_pydantic_ai_model_layer_only_in_llm_client():
+    files = [p for p in _sources(PKG) if p != MODEL_CLIENT]
+    assert not _violations(files, PYDANTIC_AI_FACADE), "Pydantic AI's model layer outside client"
+
+
+def test_pydantic_ai_framework_is_used_nowhere():
+    assert not _violations(_sources(PKG), PYDANTIC_AI_FRAMEWORK), "Pydantic AI's framework used"
 
 
 @pytest.mark.parametrize("layer", ["api", "agent"])
@@ -142,7 +172,68 @@ def test_import_patterns_let_through(pattern, line):
         "resp = await chat.messages.create(model=m)",
         "brt.converse(modelId=m, messages=msgs)",
         "brt.invoke_model_with_response_stream(body=b)",
+        'base_url = "https://bedrock-mantle.eu-west-1.api.aws/v1"',
     ],
 )
 def test_model_access_pattern_catches(line):
     assert MODEL_ACCESS.search(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'CHAT_PROVIDERS = ("bedrock-invoke", "bedrock-mantle")',
+        "chat_model = ModelSpec.parse('bedrock-mantle:anthropic.claude-opus-5')",
+    ],
+)
+def test_model_access_pattern_lets_a_provider_name_through(line):
+    assert not MODEL_ACCESS.search(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "from pydantic_ai.direct import model_request",
+        "from pydantic_ai.models.anthropic import AnthropicModel",
+        "from pydantic_ai.providers.bedrock import BedrockProvider",
+        "from pydantic_ai import Embedder",
+        "from pydantic_ai import models",
+        "response = await model_request_stream(model, messages)",
+        "import pydantic_ai.embeddings",
+    ],
+)
+def test_pydantic_ai_facade_pattern_catches(line):
+    assert PYDANTIC_AI_FACADE.search(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "from pydantic_ai import Agent",
+        "agent = Agent('bedrock:x', tools=[t])",
+        "agent = pydantic_ai.Agent(model)",
+        "from pydantic_ai.toolsets import FunctionToolset",
+        "from pydantic_ai.durable_exec.temporal import TemporalAgent",
+        "from pydantic_graph import Graph",
+        "from pydantic_evals import Dataset",
+        "Agent.instrument_all()",
+        "import logfire",
+    ],
+)
+def test_pydantic_ai_framework_pattern_catches(line):
+    assert PYDANTIC_AI_FRAMEWORK.search(line)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "line"),
+    [
+        (PYDANTIC_AI_FACADE, "from pydantic_ai.messages import ModelRequest, UserPromptPart"),
+        (PYDANTIC_AI_FACADE, "from pydantic_ai.tools import ToolDefinition"),
+        (PYDANTIC_AI_FACADE, "from pydantic_ai.exceptions import ModelAPIError"),
+        (PYDANTIC_AI_FACADE, "class QueryEmbedder:"),
+        (PYDANTIC_AI_FRAMEWORK, 'headers={"User-Agent": policy.user_agent}'),
+        (PYDANTIC_AI_FRAMEWORK, "from pydantic_ai.messages import ModelResponse"),
+    ],
+)
+def test_pydantic_ai_patterns_let_through(pattern, line):
+    assert not pattern.search(line)

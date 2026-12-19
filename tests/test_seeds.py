@@ -43,11 +43,13 @@ from art_curator.ingest.seeds import (
     load_overrides,
 )
 from art_curator.llm.client import db_recorder
+from art_curator.llm.spec import ModelSpec
 from tests.db import alembic_config, run_sql
-from tests.llm_stub import StubLlm
+from tests.llm_stub import Sent, StubLlm
 from tests.site_stub import HOST, LISTING, POLICY, FakeSite, html, no_sleep
 
 HAIKU = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+HAIKU_SPEC = ModelSpec("bedrock-converse", HAIKU)
 VENUE = "Galeria Exemple"
 LISTING_URL = f"{HOST}/ca/exposicions/"
 AGENDA_URL = f"{HOST}/ca/agenda"
@@ -63,15 +65,16 @@ def _verdict(page_type: str, confidence: str = "high", dated_items: int = 3) -> 
     )
 
 
-def _prompt(request: dict) -> str:
-    blocks = [*request["system"], *(b for m in request["messages"] for b in m["content"])]
-    return "\n".join(b["text"] for b in blocks if "text" in b)
+def _prompt(sent: Sent) -> str:
+    return sent.prompt
 
 
 def _discover(site: Site, fake: FakeSite, stub: StubLlm) -> SiteResult:
     async def main() -> SiteResult:
         async with open_client(POLICY, transport=fake.transport, sleep=no_sleep) as client:
-            return await seeds.discover_site(client, RobotsPolicy(client), stub.client, HAIKU, site)
+            return await seeds.discover_site(
+                client, RobotsPolicy(client), stub.client, HAIKU_SPEC, site
+            )
 
     return asyncio.run(main())
 
@@ -253,7 +256,7 @@ def test_site_with_a_plain_listing_is_accepted():
     assert result.skipped == (Skipped(AGENDA_URL, "error (HTTP 404)"),)
     assert fake.paths() == ["/robots.txt", "/", "/ca/exposicions/", "/ca/agenda"]
 
-    pass1, pass2 = (_prompt(request) for request in stub.converse_requests)
+    pass1, pass2 = (_prompt(sent) for sent in stub.sent)
     assert f"[{LISTING_LINK}] (nav) Exposicions — {LISTING_URL}" in pass1
     assert "Segona mostra Col·lectiu Fictici 03.10.2026 – 10.01.2027" in pass2
     assert {call.purpose for call in stub.calls} == {"discover"}
@@ -277,7 +280,7 @@ def test_pinned_site_is_not_discovered():
     result = _discover(Site(1, VENUE, f"{HOST}/", pinned=(LISTING_URL,)), fake, stub)
 
     assert result.outcome is SiteOutcome.PINNED
-    assert fake.requests == [] and stub.converse_requests == []
+    assert fake.requests == [] and stub.sent == []
 
 
 def test_rejected_url_is_never_shown_to_the_model():
@@ -287,7 +290,7 @@ def test_rejected_url_is_never_shown_to_the_model():
 
     result = _discover(Site(1, VENUE, f"{HOST}/", rejected=(rejected,)), fake, stub)
 
-    [pass1] = (_prompt(request) for request in stub.converse_requests)
+    [pass1] = (_prompt(sent) for sent in stub.sent)
     assert "/ca/agenda" not in pass1
     assert f"[{AGENDA_LINK}] (nav) Artistes" in pass1  # renumbered: no gap to choose
     # The model chose nothing: a person decides, and nothing is stored.
@@ -317,7 +320,7 @@ def test_thin_candidate_is_skipped_without_a_model_call():
 
     assert (result.outcome, result.detail) == (SiteOutcome.AMBIGUOUS, seeds.NOTHING_CLASSIFIED)
     assert result.skipped == (Skipped(LISTING_URL, "thin (HTTP 200)"),)
-    assert len(stub.converse_requests) == 1
+    assert len(stub.sent) == 1
 
 
 @pytest.mark.parametrize(
@@ -340,7 +343,7 @@ def test_unreadable_homepage_is_an_outcome_and_costs_nothing(pages_, outcome, de
     result = _discover(SITE, FakeSite(pages_), stub)
 
     assert (result.outcome, result.detail) == (outcome, detail)
-    assert result.candidates == () and stub.converse_requests == []
+    assert result.candidates == () and stub.sent == []
 
 
 def test_model_that_keeps_inventing_links_is_an_error_not_a_guess():
@@ -594,7 +597,7 @@ def run(db, monkeypatch) -> Iterator[Callable[..., Any]]:
     """`run(*args, site=FakeSite(), overrides="")` invokes `discover` against `db`. `run.stub` is
     the model stub: queue its answers first."""
     monkeypatch.setenv("DATABASE_URL", db.render_as_string(hide_password=False))
-    for var in ("EXTRACT_MODEL", "LANGFUSE_ENABLED"):
+    for var in ("EXTRACT_MODEL", "LANGFUSE"):
         monkeypatch.delenv(var, raising=False)
     _clear_caches()
     stub = StubLlm(record=db_recorder(get_sessionmaker()))

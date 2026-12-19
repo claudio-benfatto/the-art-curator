@@ -22,7 +22,7 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -34,9 +34,11 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
 
 from art_curator.llm.client import LlmClient
 from art_curator.llm.extract import SUMMARY_CHARS
+from art_curator.llm.spec import ModelSpec
 from art_curator.llm.tools import (
     forced_tool,
     merged_input,
@@ -150,7 +152,7 @@ class VerdictsDraft(BaseModel):
         return self
 
 
-TOOL_CONFIG = forced_tool(TOOL, "Record a verdict for every numbered summary.", VerdictsDraft)
+FORCED = forced_tool(TOOL, "Record a verdict for every numbered summary.", VerdictsDraft)
 
 
 # --- prompt --------------------------------------------------------------------------------------
@@ -191,7 +193,7 @@ def judge_prompt(venue_name: str, url: str, text: str, summaries: Sequence[Summa
 
 async def judge_summaries(
     llm: LlmClient,
-    model: str,
+    model: ModelSpec,
     *,
     venue_name: str,
     url: str,
@@ -204,23 +206,23 @@ async def judge_summaries(
     Raises `JudgeError` when neither of the two answers is usable, or the first is cut off."""
     if not summaries:
         return []
-    messages: list[dict[str, Any]] = [
-        {"role": "user", "content": [{"text": judge_prompt(venue_name, url, text, summaries)}]}
+    messages: list[ModelMessage] = [
+        ModelRequest(parts=[UserPromptPart(judge_prompt(venue_name, url, text, summaries))])
     ]
     context = {"summaries": [summary.text for summary in summaries]}
     error = "no attempt made"
     calls = 0
     while calls < 2:
         calls += 1
-        response = await llm.converse_message(
+        response = await llm.request(
             purpose=PURPOSE,
             model=model,
-            system=[{"text": SYSTEM}],
             messages=messages,
-            inferenceConfig={"maxTokens": MAX_OUTPUT_TOKENS, "temperature": 0},
-            toolConfig=TOOL_CONFIG,
+            system=SYSTEM,
+            tools=[FORCED.definition],
+            settings={"max_tokens": MAX_OUTPUT_TOKENS, "temperature": 0, **FORCED.settings},
         )
-        if response.get("stopReason") == "max_tokens":
+        if response.finish_reason == "length":
             error = f"the answer was cut off at {MAX_OUTPUT_TOKENS} output tokens"
             break
         uses = tool_calls(response)

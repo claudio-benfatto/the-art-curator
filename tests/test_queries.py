@@ -35,6 +35,7 @@ from tests.corpus import (
     list_tools,
     vector,
 )
+from tests.db import run_sql
 
 ON = date(2026, 10, 31)
 
@@ -308,6 +309,51 @@ def test_search_shows_only_what_the_latest_sync_saw(corpus_db):
     result = _search(corpus_db, date_from=date(2026, 11, 6), date_to=date(2026, 11, 6))
 
     assert _ids(result) == ["x:4", "g:7", "x:1", "x:3"]
+
+
+# A second event source (ADR 0001): its ids are GRAF's own (term 101, post 9001), its venue
+# carries GRAF's profile id 501, and it synced a day after GRAF did. It has an Arxiu, run through
+# the same days as GRAF's g:7, extracted at its venue.
+ANOTHER_SOURCE = [
+    """
+    INSERT INTO venues (id, source, source_venue_id, source_profile_id, name, slug, city)
+    OVERRIDING SYSTEM VALUE VALUES (10, 'altra', 101, 501, 'Espai Altre', 'espai-altre', 'Girona')
+    """,
+    f"""
+    INSERT INTO exhibitions (id, venue_id, title, title_key, start_date, end_date, at_venue,
+                             confidence, source_url, content_hash, model, extract_version)
+    OVERRIDING SYSTEM VALUE VALUES
+      (10, 10, 'Arxiu', 'arxiu', '2026-11-03', '2026-11-19', true, 'high',
+       'https://espai-altre.test/', '{"f" * 64}', 'haiku', 3)
+    """,
+    """
+    INSERT INTO event_snapshots (id, source, source_event_id, venue_id, title, source_category_id,
+                                 source_url, last_seen_at)
+    OVERRIDING SYSTEM VALUE VALUES
+      (10, 'altra', 9001, 10, 'Altra Font', 103, 'https://altra.test/e/9001',
+       '2026-10-31 03:00+00')
+    """,
+    """
+    INSERT INTO event_occurrences (id, source, event_id, source_occurrence_id, starts_at, ends_at,
+                                   last_seen_at)
+    OVERRIDING SYSTEM VALUE VALUES
+      (10, 'altra', 10, 1, '2026-11-05 10:00+00', '2026-11-08 18:00+00', '2026-10-31 03:00+00')
+    """,
+]
+
+
+def test_another_sources_rows_leave_grafs_alone(writable_corpus_db):
+    """GRAF's rows are searched as if the other source were not there: its later sync does not
+    take GRAF's events out of the window, and its Arxiu, under the same profile id in another
+    source, is not g:7's twin. Its own event is not read as GRAF's: no source has candidates for
+    it yet, so it is in no list, and its occurrence's id hydrates nothing."""
+    run_sql(writable_corpus_db, *ANOTHER_SOURCE)
+
+    result = _search(writable_corpus_db, **WEEKEND)
+
+    assert _ids(result) == ["a:2", "g:4", "x:4", "x:10", "g:7", "x:1", "x:3"]
+    assert "Altra Font" not in [row.title for row in _query(writable_corpus_db, q.graf_events)]
+    assert _query(writable_corpus_db, q.get_events, ids=["g:10"]) == []
 
 
 def test_a_radius_keeps_what_is_near_and_nothing_without_a_place(corpus_db):

@@ -11,7 +11,7 @@ strings the client picks, and the API holds no client types. One bearer token pe
     status  {"tool": "search_events"}      a tool is about to run
     text    {"text": "Two shows"}          the next piece of the reply, as the model writes it
     done    {"message_id": 41, "iteration_count": 1, "stop_reason": "end_turn"}
-    error   {"error": "APIStatusError", "message": "..."}
+    error   {"error": "ModelAPIError", "message": "..."}
 
 `done` or `error` is always the last event. The turn is saved just before `done`, and
 `message_id` is the reply `POST /feedback` rates. A turn that fails, or whose client disconnects
@@ -29,15 +29,16 @@ measures from it; the coordinates never reach the model (`agent/location.py`).
 
 import logging
 import secrets
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator, MutableMapping
 from contextlib import asynccontextmanager
 from datetime import date
 from functools import lru_cache
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
+from fastapi.telemetry import TelemetryConfig
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -83,6 +84,14 @@ def require_token(
         )
 
 
+def _is_health_check(scope: MutableMapping[str, Any]) -> bool:
+    return scope.get("path") == "/health"
+
+
+# FastAPI traces every request itself. Compose's health check asks GET /health every 10 s: traced,
+# its 8,600 traces a day would bury the chats in Langfuse and spend a cloud project's quota.
+API_TELEMETRY: TelemetryConfig = {"exclude": _is_health_check}
+
 # No /docs or /openapi.json: FastAPI serves them outside the app's dependencies, so they would be
 # the only routes the token does not guard.
 app = FastAPI(
@@ -90,6 +99,7 @@ app = FastAPI(
     lifespan=lifespan,
     dependencies=[Depends(require_token)],
     openapi_url=None,
+    telemetry=API_TELEMETRY,
 )
 
 Sessions = Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)]
@@ -165,7 +175,7 @@ class Health(BaseModel):
     # The migration the database is at. Migrations run from the host, not the image, so a
     # database left behind the code shows here first.
     database_revision: str
-    chat_model: str
+    chat_model: str  # provider:model_id, as CHAT_MODEL names it
     requests_per_minute: int  # what the API paces its model calls to
 
 
@@ -189,7 +199,7 @@ async def health(
     return Health(
         status="ok",
         database_revision=revision,
-        chat_model=settings.chat_model,
+        chat_model=str(settings.chat_model),
         requests_per_minute=settings.requests_per_minute,
     )
 
@@ -214,20 +224,22 @@ async def chat(
             effort=settings.chat_effort,
             embed_model=settings.embed_model,
         )
-        async for event in curator.events(stored.conversation, request.text, notes=stored.notes):
-            match event:
-                case ToolRunning(name):
-                    yield ServerSentEvent(event="status", data={"tool": name})
-                case TextDelta(text):
-                    yield ServerSentEvent(event="text", data={"text": text})
-                case TurnDone(turn):
-                    message_id = await store.save(stored, turn)
-                    done = {
-                        "message_id": message_id,
-                        "iteration_count": turn.iteration_count,
-                        "stop_reason": turn.stop_reason,
-                    }
-                    yield ServerSentEvent(event="done", data=done)
+        events = curator.events(stored.conversation, request.text, notes=stored.notes)
+        with telemetry.conversation_attributes(stored.id, user_id):
+            async for event in events:
+                match event:
+                    case ToolRunning(name):
+                        yield ServerSentEvent(event="status", data={"tool": name})
+                    case TextDelta(text):
+                        yield ServerSentEvent(event="text", data={"text": text})
+                    case TurnDone(turn):
+                        message_id = await store.save(stored, turn)
+                        done = {
+                            "message_id": message_id,
+                            "iteration_count": turn.iteration_count,
+                            "stop_reason": turn.stop_reason,
+                        }
+                        yield ServerSentEvent(event="done", data=done)
     except Exception as exc:  # the stream has begun: the status code is already 200
         log.exception("chat turn failed")
         error = {"error": type(exc).__name__, "message": str(exc)}
@@ -269,7 +281,8 @@ async def profile(client: str, user: str, store: Store) -> list[ProfileFact]:
 
 @app.delete("/users/{client}/{user}/profile", status_code=status.HTTP_204_NO_CONTENT)
 async def forget(client: str, user: str, store: Store) -> Response:
-    """Delete everything kept about the user: profile, conversations, messages and feedback."""
+    """Delete the user and everything kept about them: profile, conversations, messages and
+    feedback."""
     user_id = await store.find_user(client, user)
     if user_id is not None:
         await store.forget(user_id)

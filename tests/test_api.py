@@ -20,6 +20,10 @@ import httpx2
 import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
+from fastapi import FastAPI
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from sqlalchemy.engine import URL
 from typer.testing import CliRunner
 
@@ -30,7 +34,7 @@ from art_curator.agent.loop import Conversation, Turn
 from art_curator.agent.prompt import LOCATION_SHARED, conversation_context
 from art_curator.agent.store import StoredConversation
 from art_curator.agent.tools import CuratorTools
-from art_curator.api.main import app, get_pacer, get_store, lifespan
+from art_curator.api.main import API_TELEMETRY, app, get_pacer, get_store, lifespan
 from art_curator.clients.api import (
     ChatFailed,
     CuratorApi,
@@ -43,7 +47,7 @@ from art_curator.config import get_settings
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.llm.client import RequestPacer, get_llm_client
 from tests.db import alembic_config, run_sql
-from tests.llm_stub import StubLlm
+from tests.llm_stub import ChatStub, StubLlm
 from tests.test_agent import (
     ANSWER,
     CHAT,
@@ -104,7 +108,7 @@ def api(monkeypatch) -> Iterator[StubLlm]:
     """The app with API_TOKEN set, the model stubbed and the tools faked; yields the stub."""
     monkeypatch.setenv("API_TOKEN", TOKEN)
     _clear_caches()
-    stub = StubLlm()
+    stub = ChatStub()
     app.dependency_overrides[get_llm_client] = lambda: stub.client
     # A quota no test reaches, and no `llm_calls` history to read; the pacing tests set their own.
     app.dependency_overrides[get_pacer] = lambda: RequestPacer(1000)
@@ -286,10 +290,25 @@ def test_a_turn_streams_its_tools_and_text_then_done(api, memory):
     assert stored.saved == len(stored.conversation.messages) == 4
 
 
+def test_every_span_of_a_turn_is_in_the_conversations_langfuse_session(api, memory):
+    api.stream_reply(content=LOOKING, stop_reason="tool_use", model=CHAT)
+    api.stream_reply(ANSWER, model=CHAT)
+
+    chat_events("in-a-session", "Saturday near Poblenou?")
+
+    user_id = memory.users[("test", "in-a-session")]
+    [stored] = memory.conversations.values()
+    assert {"chat.turn", "llm.chat", "tool.search_events"} <= {s.name for s in api.spans}
+    for span in api.spans:
+        assert span.attributes["langfuse.session.id"] == f"conversation-{stored.id}"
+        # Our own id: the client's (a Telegram user id) never leaves the database.
+        assert span.attributes["langfuse.user.id"] == f"user-{user_id}"
+
+
 def test_a_failed_turn_ends_in_an_error_event_and_saves_nothing(api, memory):
     api.stream_reply(ANSWER, model=CHAT, break_after=3)
 
-    with pytest.raises(ChatFailed, match="APIStatusError"):
+    with pytest.raises(ChatFailed, match="ModelAPIError"):
         chat_events("broken", "Saturday?")
     assert memory.saved == []
     [stored] = memory.conversations.values()
@@ -328,7 +347,7 @@ def test_cli_chat_over_the_api_prints_the_reply_as_it_streams(api, memory, monke
     assert f"Let me look.\n  · search_events\n{ANSWER}\n\n  [1 tool rounds · message 101]" in (
         result.output
     )
-    assert "error: ChatFailed: APIStatusError" in result.output
+    assert "error: ChatFailed: ModelAPIError" in result.output
     assert len(memory.saved) == 1
 
 
@@ -392,6 +411,28 @@ def test_health_is_503_when_the_database_is_unreachable(api, monkeypatch):
     assert "unreachable or not migrated" in response.json()["detail"]
 
 
+def test_health_checks_are_not_traced_and_other_requests_are(api):
+    # Compose asks GET /health every 10 s: traced, it would bury the chats in Langfuse. The app's
+    # own telemetry settings and routes, on a private provider instead of the global one.
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    traced = FastAPI(telemetry={**API_TELEMETRY, "tracer_provider": provider})
+    traced.router.routes.extend(app.router.routes)
+
+    async def main() -> None:
+        transport = httpx2.ASGITransport(app=traced)
+        async with httpx2.AsyncClient(transport=transport, base_url=BASE) as c:
+            assert (await c.get("/health")).status_code == 401
+            assert (await c.get("/users/test/someone/profile")).status_code == 401
+
+    asyncio.run(main())
+
+    names = {span.name for span in exporter.get_finished_spans()}
+    assert "GET /users/{client}/{user}/profile" in names
+    assert not any("/health" in name for name in names)
+
+
 def test_health_is_503_until_the_database_is_migrated(api, fresh_database, monkeypatch):
     with fresh_database() as url:
         monkeypatch.setenv("DATABASE_URL", url.render_as_string(hide_password=False))
@@ -407,7 +448,7 @@ def test_health_is_503_until_the_database_is_migrated(api, fresh_database, monke
     assert migrated.json() == {
         "status": "ok",
         "database_revision": head,
-        "chat_model": settings.chat_model,
+        "chat_model": str(settings.chat_model),  # provider:model_id
         "requests_per_minute": settings.requests_per_minute,
     }
 
@@ -512,6 +553,7 @@ def test_the_profile_is_read_and_forgotten_over_http(db_api):
         "INSERT INTO profile_facts (user_id, topic, fact) SELECT id, 'media', 'Likes video art.' "
         "FROM users WHERE external_id = 'forget'",
     )
+    [[(user_id,)]] = run_sql(db_api.url, "SELECT id FROM users WHERE external_id = 'forget'")
 
     async def main(client: CuratorApi) -> tuple[list[Any], list[Any]]:
         before = await client.profile("forget")
@@ -523,12 +565,10 @@ def test_the_profile_is_read_and_forgotten_over_http(db_api):
 
     assert [(f.topic, f.fact) for f in before] == [("media", "Likes video art.")]
     assert after == []
-    [[(user_id,)], strangers] = run_sql(
-        db_api.url,
-        "SELECT id FROM users WHERE external_id = 'forget'",
-        "SELECT id FROM users WHERE external_id = 'stranger'",
+    [users] = run_sql(
+        db_api.url, "SELECT id FROM users WHERE external_id IN ('forget', 'stranger')"
     )
-    assert rows_of(db_api.url, user_id) == dict.fromkeys(USER_ROWS, 0) and strangers == []
+    assert rows_of(db_api.url, user_id) == dict.fromkeys(USER_ROWS, 0) and users == []
 
 
 def test_a_new_conversation_over_http_starts_from_its_context_alone(db_api):
@@ -570,7 +610,7 @@ def test_a_shared_location_reaches_the_search_and_never_the_model(db_api, monkey
     asked, answered = db_api.requests
     assert user_texts(asked) == [conversation_context(TODAY), LOCATION_SHARED, "Near me?"]
     [result] = answered["messages"][-1]["content"]
-    assert "is_error" not in result  # the point was found
+    assert result["is_error"] is False  # the point was found
     assert coordinates_in(asked) == coordinates_in(answered) == []
     assert run_sql(db_api.url, POINTS.format(user="located"))[0] == [(False, HERE.lat, HERE.lon)]
 

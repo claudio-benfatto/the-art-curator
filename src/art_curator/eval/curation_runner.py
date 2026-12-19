@@ -26,8 +26,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date
 
-from anthropic import APIError
-from botocore.exceptions import BotoCoreError, ClientError
+from pydantic_ai.exceptions import ModelAPIError
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -40,6 +39,7 @@ from art_curator.eval import curation
 from art_curator.eval.curation import CallUsage, Constraints, Named, OffConstraint, ScenarioRun
 from art_curator.llm import curation_judge
 from art_curator.llm.client import LlmClient
+from art_curator.llm.spec import ModelSpec
 from art_curator.obs import telemetry
 from art_curator.queries import events as q
 
@@ -63,22 +63,26 @@ async def run_scenario(
     scenario: curation.Scenario,
     *,
     today: date,
-    model: str,
+    model: ModelSpec,
     effort: str,
-    embed_model: str | None,
-    judge_model: str | None,
+    embed_model: ModelSpec | None,
+    judge_model: ModelSpec | None,
 ) -> ScenarioRun:
     """Run `scenario` as a new user whose calendar starts on `today`, check every exchange, and
     judge the conversation if `judge_model` is given. With `embed_model`, the curator's searches
     may rank by a `query` (semantic ranking); without, it has the filters alone."""
-    user_id = await ConversationStore(sessions).user(
-        EVAL_CLIENT, f"{scenario.id}-{uuid.uuid4().hex[:8]}"
-    )
+    external_id = f"{scenario.id}-{uuid.uuid4().hex[:8]}"
+    user_id = await ConversationStore(sessions).user(EVAL_CLIENT, external_id)
     waited_before = _quota_waits(llm)
+    # The turns and the judge in one Langfuse session, named for the run of this scenario.
+    session = telemetry.trace_attributes(session_id=f"eval-curation-{external_id}")
     try:
-        run = await _converse(llm, sessions, scenario, user_id, today, model, effort, embed_model)
-        if judge_model is not None and not run.stopped and run.exchanges:
-            run = await _judge(llm, sessions, judge_model, run)
+        with session:
+            run = await _converse(
+                llm, sessions, scenario, user_id, today, model, effort, embed_model
+            )
+            if judge_model is not None and not run.stopped and run.exchanges:
+                run = await _judge(llm, sessions, judge_model, run)
         return replace(run, waited_seconds=_quota_waits(llm) - waited_before)
     finally:
         async with sessions() as session, session.begin():
@@ -91,9 +95,9 @@ async def _converse(
     scenario: curation.Scenario,
     user_id: int,
     today: date,
-    model: str,
+    model: ModelSpec,
     effort: str,
-    embed_model: str | None,
+    embed_model: ModelSpec | None,
 ) -> ScenarioRun:
     async with sessions() as session, session.begin():
         for fact in scenario.profile:
@@ -117,7 +121,7 @@ async def _converse(
         waited_before = _quota_waits(llm)
         try:
             done = await curator.turn(conversation, turn.user, notes=notes)
-        except APIError as exc:
+        except ModelAPIError as exc:
             stopped = f"{type(exc).__name__}: {exc}"
             break
         notes = ()
@@ -163,7 +167,7 @@ def _quota_waits(llm: LlmClient) -> float:
 
 
 async def _judge(
-    llm: LlmClient, sessions: async_sessionmaker[AsyncSession], model: str, run: ScenarioRun
+    llm: LlmClient, sessions: async_sessionmaker[AsyncSession], model: ModelSpec, run: ScenarioRun
 ) -> ScenarioRun:
     with llm.tracer.start_as_current_span("eval-curation.judge") as span:
         trace_id, _ = telemetry.span_ids(span)
@@ -177,7 +181,7 @@ async def _judge(
             )
         except curation_judge.CurationJudgeError as exc:
             judged = replace(run, judge_error=str(exc))
-        except (BotoCoreError, ClientError) as exc:
+        except ModelAPIError as exc:
             judged = replace(run, stopped=f"{type(exc).__name__}: {exc}")
         else:
             judged = replace(run, verdicts=tuple(verdicts))

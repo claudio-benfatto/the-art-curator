@@ -53,6 +53,7 @@ from pathlib import Path
 
 import pytest
 from mcp.types import TextContent
+from pydantic_core import to_json
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from art_curator.agent.tools import TOOL_DEFINITIONS, CuratorTools, ToolResult
@@ -63,6 +64,7 @@ from art_curator.ingest import embedding
 from art_curator.ingest.graf import DROP_KEYS, DROP_PREFIXES, banned_keys, scrub
 from art_curator.llm import extract, judge
 from art_curator.llm.extract import MAX_SHARED_WORDS, longest_shared_run
+from art_curator.llm.spec import ModelSpec
 from tests.corpus import LINK_MARKER, LISTING_URL, PAGE_MARKER, call_tools, list_tools
 from tests.db import run_sql
 from tests.llm_stub import StubLlm
@@ -358,7 +360,7 @@ def _extract(stub: StubLlm) -> extract.Extraction:
     return asyncio.run(
         extract.extract_page(
             stub.client,
-            "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+            ModelSpec("bedrock-converse", "global.anthropic.claude-haiku-4-5-20251001-v1:0"),
             venue_name="Galeria Exemple",
             url="https://www.exemple.cat/ca/exposicions",
             text=PAGE_TEXT,
@@ -428,12 +430,12 @@ def test_copied_summary_is_sent_back_once_and_a_rewrite_is_kept():
 
     assert result.exhibitions[0].summary_en == OWN_SUMMARY
     assert result.summaries_dropped == 0
-    feedback = stub.converse_requests[1]["messages"][2]["content"][0]["toolResult"]
-    assert (feedback["toolUseId"], feedback["status"]) == ("use_1", "error")
-    [told] = feedback["content"]
-    assert "exhibitions.0.summary_en" in told["text"]
-    assert f"repeats {len(PASSAGE.split())} consecutive words" in told["text"]
-    assert _span(5) not in told["text"]  # where and how long, never the span
+    [feedback] = stub.sent[1].messages[2].parts
+    assert (feedback.tool_call_id, feedback.outcome) == ("use_1", "retried")
+    told = feedback.content
+    assert "exhibitions.0.summary_en" in told
+    assert f"repeats {len(PASSAGE.split())} consecutive words" in told
+    assert _span(5) not in told  # where and how long, never the span
 
 
 def test_summary_may_come_back_null_instead():
@@ -499,7 +501,7 @@ def _judge(stub: StubLlm) -> list[judge.Judgement]:
     return asyncio.run(
         judge.judge_summaries(
             stub.client,
-            "global.anthropic.claude-opus-4-6-v1",
+            ModelSpec("bedrock-converse", "global.anthropic.claude-opus-4-6-v1"),
             venue_name="Galeria Exemple",
             url="https://www.exemple.cat/ca/exposicions/prova-u",
             text=PAGE_TEXT,
@@ -517,7 +519,7 @@ def test_a_claim_quoted_from_the_page_is_sent_back_without_the_quote():
     [judgement] = _judge(stub)
 
     assert judgement.claims == (own_claim,)
-    feedback = json.dumps(stub.converse_requests[1]["messages"][2])
+    feedback = to_json(stub.sent[1].messages[2]).decode()  # the whole retry message
     assert "not copied from summary 1" in feedback
     assert _span(4) not in feedback
 
@@ -622,7 +624,7 @@ WRITE_ONLY_TOOLS = {"remember"}
 
 
 def test_every_agent_tool_is_scanned():
-    assert {tool["name"] for tool in TOOL_DEFINITIONS} == set(AGENT_CALLS) | WRITE_ONLY_TOOLS
+    assert {tool.name for tool in TOOL_DEFINITIONS} == set(AGENT_CALLS) | WRITE_ONLY_TOOLS
 
 
 def test_no_agent_tool_returns_page_text(corpus_db):

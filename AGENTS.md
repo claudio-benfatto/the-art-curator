@@ -114,7 +114,7 @@ uv run python -m art_curator.cli config             # print effective settings
 docker compose up -d db langfuse
 uv run alembic upgrade head
 
-uv run python -m art_curator.cli smoke              # traced test call, verifies cost recording; --model, --via converse|messages|stream|embed
+uv run python -m art_curator.cli smoke              # traced test call, verifies cost recording; --model PROVIDER:ID, --via request|stream|embed
 uv run python -m art_curator.cli sync-graf          # pull GRAF facts, snapshot events; --dry-run rolls back
 uv run python -m art_curator.cli load-places        # barris, districts, municipalities from open data -> places; --dry-run
 uv run python -m art_curator.cli discover           # find each pilot site's listing page (model calls); --venue, --dry-run

@@ -9,10 +9,12 @@ from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 from pydantic import ValidationError
+from pydantic_ai.messages import ModelRequest, UserPromptPart
+from pydantic_ai.settings import ModelSettings
 from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +44,13 @@ from art_curator.ingest.sync import (
 )
 from art_curator.llm.client import EMBED_DIMENSIONS, RequestPacer, db_history, get_llm_client
 from art_curator.llm.pricing import UnknownModelError, Usage, cost_usd, price_for
+from art_curator.llm.spec import (
+    CHAT_PROVIDERS,
+    ModelSpec,
+    ModelSpecError,
+    Provider,
+    chat_model_problem,
+)
 from art_curator.obs import telemetry
 
 app = typer.Typer(no_args_is_help=True)
@@ -50,12 +59,33 @@ SMOKE_PROMPT = "Reply with the single word: ok"
 
 
 class SmokeVia(StrEnum):
-    """How `smoke` reaches the model: the client method each kind of call goes through."""
+    """How `smoke` reaches the model: the client method each kind of call goes through. The
+    spec's provider picks the transport."""
 
-    converse = "converse"  # Converse: extraction, discovery, judge
-    messages = "messages"  # Messages API: InvokeModel for a `global.` profile (chat), else Mantle
-    stream = "stream"  # Messages API streamed (/chat): InvokeModelWithResponseStream for a profile
+    request = "request"  # one call: chat on the Messages API, extraction and judge on Converse
+    stream = "stream"  # one streamed call (/chat): InvokeModelWithResponseStream for a profile
     embed = "embed"  # InvokeModel with an embedding model's own body
+
+
+# The providers each client method can reach. Only the chat model is granted streaming.
+SMOKE_PROVIDERS: dict[SmokeVia, tuple[Provider, ...]] = {
+    SmokeVia.request: (*CHAT_PROVIDERS, "bedrock-converse"),
+    SmokeVia.stream: CHAT_PROVIDERS,
+    SmokeVia.embed: ("bedrock-embed",),
+}
+
+# A Messages-API model is asked the way chat asks it, with adaptive thinking and the cache
+# settings the client adds, so a green leg proves the endpoint takes chat's request shape. Haiku
+# 4.5 over Converse takes no adaptive thinking (CLAUDE.md § 5), so it is asked plainly.
+SMOKE_CHAT_SETTINGS: dict[str, Any] = {"thinking": "low"}
+
+
+def _model_option(text: str) -> ModelSpec:
+    """`--model`'s parser: a spec, `provider:model_id`, as the *_MODEL settings take."""
+    try:
+        return ModelSpec.parse(text)
+    except ModelSpecError as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
 
 @app.command()
@@ -71,10 +101,17 @@ def config() -> None:
 
 @app.command()
 def smoke(
-    model: Annotated[str | None, typer.Option(help="Model ID. Defaults to EXTRACT_MODEL.")] = None,
+    model: Annotated[
+        ModelSpec | None,
+        typer.Option(
+            parser=_model_option,
+            metavar="PROVIDER:MODEL_ID",
+            help="The model, as the *_MODEL settings name one. Defaults to EXTRACT_MODEL.",
+        ),
+    ] = None,
     via: Annotated[
         SmokeVia, typer.Option(help="The client method to call the model through.")
-    ] = SmokeVia.converse,
+    ] = SmokeVia.request,
 ) -> None:
     """Make one real, recorded model call and check its llm_calls row. Costs a fraction of a cent.
 
@@ -82,6 +119,11 @@ def smoke(
     matches pricing.yaml for the recorded tokens; an embedding must also be EMBED_DIMENSIONS long.
     """
     model = model or get_settings().extract_model
+    if model.provider not in SMOKE_PROVIDERS[via]:
+        typer.echo(
+            f"FAIL: --via {via} reaches {' or '.join(SMOKE_PROVIDERS[via])} models, not {model}."
+        )
+        raise typer.Exit(1)
     result = asyncio.run(_smoke(model, via=via))
     row, error = result.row, result.error
 
@@ -141,40 +183,40 @@ class SmokeResult:
     dimensions: int | None = None  # an embedding's length; None for the other calls
 
 
-async def _smoke(model: str, *, via: SmokeVia) -> SmokeResult:
+async def _smoke(model: ModelSpec, *, via: SmokeVia) -> SmokeResult:
     client = get_llm_client()
     error: str | None = None
     dimensions: int | None = None
+    messages = [ModelRequest(parts=[UserPromptPart(SMOKE_PROMPT)])]
+    settings: dict[str, Any] = {"max_tokens": 16}
+    if model.provider in CHAT_PROVIDERS:
+        settings |= SMOKE_CHAT_SETTINGS
     try:
         with client.tracer.start_as_current_span("smoke") as span:
             trace_id, _ = telemetry.span_ids(span)
             try:
                 match via:
-                    case SmokeVia.converse:
-                        await client.converse_message(
+                    case SmokeVia.request:
+                        await client.request(
                             purpose="smoke",
                             model=model,
-                            messages=[{"role": "user", "content": [{"text": SMOKE_PROMPT}]}],
-                            inferenceConfig={"maxTokens": 16},
-                        )
-                    case SmokeVia.messages:
-                        await client.create_message(
-                            purpose="smoke",
-                            model=model,
-                            max_tokens=16,
-                            messages=[{"role": "user", "content": SMOKE_PROMPT}],
+                            messages=messages,
+                            settings=ModelSettings(**settings),
                         )
                     case SmokeVia.stream:
-                        async with client.stream_message(
+                        async with client.stream(
                             purpose="smoke",
                             model=model,
-                            max_tokens=16,
-                            messages=[{"role": "user", "content": SMOKE_PROMPT}],
-                        ) as stream:
-                            await stream.until_done()
+                            messages=messages,
+                            settings=ModelSettings(**settings),
+                        ):
+                            pass  # the client reads the stream to its end for the row
                     case SmokeVia.embed:
                         vector = await client.embed(
-                            purpose="smoke", model=model, text=SMOKE_PROMPT, input_type="query"
+                            purpose="smoke",
+                            model=model,
+                            text=SMOKE_PROMPT,
+                            input_type="query",
                         )
                         dimensions = len(vector)
             except Exception as exc:  # the client has already recorded it
@@ -378,7 +420,7 @@ async def _discover(
                 ]
 
         async with get_sessionmaker()() as session:
-            written = await seeds.write_seeds(session, results, model)
+            written = await seeds.write_seeds(session, results, model.model_id)
             await (session.rollback() if dry_run else session.commit())
             # Spend is recorded in its own transactions, so a dry run's rollback leaves it.
             calls, cost = (
@@ -539,7 +581,8 @@ class _ExtractRun:
 
 
 async def _extract(venue: str | None, limit: int | None, *, dry_run: bool) -> _ExtractRun | None:
-    model = get_settings().extract_model
+    spec = get_settings().extract_model
+    model = spec.model_id  # what a page's extraction is marked with
     llm = get_llm_client()
     try:
         # Short transactions rather than one held open across minutes of model calls.
@@ -555,7 +598,7 @@ async def _extract(venue: str | None, limit: int | None, *, dry_run: bool) -> _E
 
         with llm.tracer.start_as_current_span("extract") as span:
             trace_id, _ = telemetry.span_ids(span)
-            extracted = await extraction.extract_pages(llm, model, plan.to_extract[:limit])
+            extracted = await extraction.extract_pages(llm, spec, plan.to_extract[:limit])
 
         async with get_sessionmaker()() as session:
             written = await extraction.write_results(session, extracted.results, model)
@@ -612,16 +655,17 @@ def embed(per_minute: PerMinute = None) -> None:
     embedded by another model, is sent. A call the endpoint refuses exits 1 *after* committing
     what was embedded before it.
     """
-    model = get_settings().embed_model
-    if model is None:
+    spec = get_settings().embed_model
+    if spec is None:
         typer.echo("FAIL: EMBED_MODEL is not set. eval-retrieval is what chooses it.")
         raise typer.Exit(1)
+    model = spec.model_id
     try:
         price_for(model)
     except UnknownModelError as exc:
         typer.echo(f"FAIL: {model} has no price in pricing.yaml, so its cost is unknown.")
         raise typer.Exit(1) from exc
-    planned, run, calls, cost = asyncio.run(_embed(model, _pacer(per_minute)))
+    planned, run, calls, cost = asyncio.run(_embed(spec, _pacer(per_minute)))
     typer.echo("Embed")
     for line in embedding.report(model, planned, run):
         typer.echo(f"  {line}")
@@ -631,8 +675,9 @@ def embed(per_minute: PerMinute = None) -> None:
 
 
 async def _embed(
-    model: str, pacer: RequestPacer | None
+    spec: ModelSpec, pacer: RequestPacer | None
 ) -> tuple[embedding.Plan, embedding.EmbedRun, int, Decimal]:
+    model = spec.model_id  # what the stored vectors are marked with
     llm = get_llm_client()
     llm.pacer = pacer
     try:
@@ -640,7 +685,7 @@ async def _embed(
             planned = embedding.plan(await embedding.load_items(session), model)
         with llm.tracer.start_as_current_span("embed") as span:
             trace_id, _ = telemetry.span_ids(span)
-            run = await embedding.embed_items(llm, model, planned.to_embed)
+            run = await embedding.embed_items(llm, spec, planned.to_embed)
         async with get_sessionmaker()() as session:
             await embedding.write_embeddings(session, model, run.embedded)
             await session.commit()
@@ -660,8 +705,10 @@ async def _embed(
 @app.command("eval-retrieval")
 def eval_retrieval(
     model: Annotated[
-        list[str] | None,
+        list[ModelSpec] | None,
         typer.Option(
+            parser=_model_option,
+            metavar="bedrock-embed:MODEL_ID",
             help="Only this embedding model; repeat it for more than one. Default: every "
             "candidate the app role may call.",
         ),
@@ -689,15 +736,20 @@ def eval_retrieval(
     except ValidationError as exc:
         typer.echo(f"FAIL: eval/gold/retrieval.yaml is invalid.\n{exc}")
         raise typer.Exit(1) from exc
-    models = model or list(retrieval.CANDIDATES)
-    for candidate in models:
+    specs = model or [ModelSpec("bedrock-embed", candidate) for candidate in retrieval.CANDIDATES]
+    if wrong := [str(spec) for spec in specs if spec.provider != "bedrock-embed"]:
+        typer.echo(f"FAIL: {', '.join(wrong)}: an embedding model's provider is bedrock-embed.")
+        raise typer.Exit(1)
+    for spec in specs:
         try:
-            price_for(candidate)
+            price_for(spec.model_id)
         except UnknownModelError as exc:
-            typer.echo(f"FAIL: {candidate} has no price in pricing.yaml, so its cost is unknown.")
+            typer.echo(
+                f"FAIL: {spec.model_id} has no price in pricing.yaml, so its cost is unknown."
+            )
             raise typer.Exit(1) from exc
 
-    pool, runs = asyncio.run(_eval_retrieval(gold, models, _pacer(per_minute)))
+    pool, runs = asyncio.run(_eval_retrieval(gold, specs, _pacer(per_minute)))
     if not pool:
         typer.echo("FAIL: no exhibition or event has a summary. Run extract first.")
         raise typer.Exit(1)
@@ -712,7 +764,7 @@ def eval_retrieval(
 
 
 async def _eval_retrieval(
-    gold: retrieval.RetrievalGold, models: list[str], pacer: RequestPacer | None
+    gold: retrieval.RetrievalGold, specs: list[ModelSpec], pacer: RequestPacer | None
 ) -> tuple[list[embedding.Item], list[retrieval.ModelRun]]:
     llm = get_llm_client()
     llm.pacer = pacer
@@ -722,10 +774,7 @@ async def _eval_retrieval(
             pool = await embedding.load_items(session)
         if not pool:
             return [], []
-        runs = [
-            await retrieval_runner.run_model(llm, sessions, candidate, gold, pool)
-            for candidate in models
-        ]
+        runs = [await retrieval_runner.run_model(llm, sessions, spec, gold, pool) for spec in specs]
         return pool, runs
     finally:
         telemetry.setup_telemetry().force_flush()
@@ -881,7 +930,9 @@ def _eval_draft(gold: evaluation.GoldSet, venue: str | None, path: Path) -> None
         typer.echo("FAIL: no crawled page with text is left to label. Run crawl --pilot first.")
         raise typer.Exit(1)
 
-    path.write_text(eval_runner.draft_yaml(run.results, model, run.today), encoding="utf-8")
+    path.write_text(
+        eval_runner.draft_yaml(run.results, model.model_id, run.today), encoding="utf-8"
+    )
     drafted = [r for r in run.results if r.extraction is not None]
     typer.echo("Eval extraction (draft)")
     typer.echo(f"  {'drafted':<11} {len(drafted)} pages to {path}, every one unconfirmed")
@@ -904,7 +955,7 @@ class _DraftRun:
     stopped: str = ""
 
 
-async def _draft(gold: evaluation.GoldSet, venue: str | None, model: str) -> _DraftRun:
+async def _draft(gold: evaluation.GoldSet, venue: str | None, model: ModelSpec) -> _DraftRun:
     llm = get_llm_client()
     try:
         async with get_sessionmaker()() as session:
@@ -946,10 +997,12 @@ def eval_curation(
         typer.Option(help="Only this scenario, by id. Repeat it for more than one."),
     ] = None,
     model: Annotated[
-        str | None,
+        ModelSpec | None,
         typer.Option(
-            help="The chat model to run instead of CHAT_MODEL. It needs a price in pricing.yaml "
-            "and a grant in the app role's IAM.",
+            parser=_model_option,
+            metavar="PROVIDER:MODEL_ID",
+            help="The chat model to run instead of CHAT_MODEL, named as CHAT_MODEL is. It needs a "
+            "price in pricing.yaml and a grant in the app role's IAM.",
         ),
     ] = None,
     effort: Annotated[
@@ -1017,8 +1070,13 @@ def eval_curation(
     except ValueError as exc:
         typer.echo(f"FAIL: {exc}")
         raise typer.Exit(1) from exc
-    model = model or settings.chat_model
-    judge_model = settings.judge_model if judge else None
+    chat = model or settings.chat_model
+    if problem := chat_model_problem(chat):
+        typer.echo(f"FAIL: {problem}.")
+        raise typer.Exit(1)
+    # The run is reported, and the stored vectors are matched, by the bare IDs.
+    model_id = chat.model_id
+    judge_model = settings.judge_model.model_id if judge else None
     if semantic is None:
         semantic = settings.embed_model is not None
     if semantic and settings.embed_model is None:
@@ -1026,7 +1084,7 @@ def eval_curation(
         raise typer.Exit(1)
     embed_model = settings.embed_model if semantic else None
     arm = arm or ("semantic" if semantic else "filters")
-    for priced in filter(None, (model, judge_model)):
+    for priced in filter(None, (model_id, judge_model)):
         try:
             price_for(priced)
         except UnknownModelError as exc:
@@ -1038,7 +1096,7 @@ def eval_curation(
         per_minute = settings.requests_per_minute
     info = curation.RunInfo(
         day,
-        model,
+        model_id,
         effort or settings.chat_effort,
         arm,
         judge_model,
@@ -1052,7 +1110,7 @@ def eval_curation(
         )
 
     typer.echo("Eval curation")
-    runs, problems = asyncio.run(_eval_curation(scenarios, info))
+    runs, problems = asyncio.run(_eval_curation(scenarios, chat, info))
     if problems:
         typer.echo("FAIL: the scenarios cannot be run as asked.")
         for problem in problems:
@@ -1067,10 +1125,11 @@ def eval_curation(
 
 
 async def _eval_curation(
-    scenarios: list[curation.Scenario], info: curation.RunInfo
+    scenarios: list[curation.Scenario], chat: ModelSpec, info: curation.RunInfo
 ) -> tuple[list[curation.ScenarioRun], list[str]]:
-    """Every scenario's run, or none and why not: a place the scenarios name that cannot be
-    checked, or a semantic arm with nothing embedded by its model to rank."""
+    """Every scenario's run with the curator on `chat`, or none and why not: a place the
+    scenarios name that cannot be checked, or a semantic arm with nothing embedded by its model
+    to rank."""
     llm = get_llm_client()
     sessions = get_sessionmaker()
     if info.per_minute is not None:
@@ -1082,7 +1141,7 @@ async def _eval_curation(
             )
             if info.embed_model is not None:
                 items = await embedding.load_items(session)
-                if not any(item.embedded_with(info.embed_model) for item in items):
+                if not any(item.embedded_with(info.embed_model.model_id) for item in items):
                     problems.append(
                         f"No summary is embedded with {info.embed_model}, so a query would rank "
                         "nothing: run embed first."
@@ -1096,10 +1155,11 @@ async def _eval_curation(
                 sessions,
                 scenario,
                 today=info.today,
-                model=info.model,
+                model=chat,
                 effort=info.effort,
                 embed_model=info.embed_model,
-                judge_model=info.judge_model,
+                # The report names the judge by its bare ID; the call needs its spec.
+                judge_model=get_settings().judge_model if info.judge_model else None,
             )
             typer.echo(f"  {curation.progress_line(run)}")
             runs.append(run)
@@ -1199,14 +1259,6 @@ def chat(
     with asyncio.Runner() as runner:
         try:
             user_id = runner.run(store.user(CLI_CLIENT, user))
-            curator = curator_for(
-                get_llm_client(),
-                get_sessionmaker(),
-                user_id,
-                model=settings.chat_model,
-                effort=settings.chat_effort,
-                embed_model=settings.embed_model,
-            )
             if at is not None:
                 runner.run(store.share_location(user_id, day, at))
                 typer.echo(_shared(at))
@@ -1215,16 +1267,18 @@ def chat(
                 typer.echo(f"Resuming conversation {stored.id} ({stored.saved} messages).")
             for text in _chat_input():
                 if text.startswith("/"):
-                    stored = runner.run(_chat_command(store, user_id, day, stored, text))
+                    stored = runner.run(_chat_command(store, user, day, stored, text))
                     continue
                 try:
                     # Replayed from the database every turn, as a server would, which also ends
-                    # a conversation that went idle while the prompt waited.
+                    # a conversation that went idle while the prompt waited. The user too:
+                    # /forget deletes the one the last turn had.
                     opened = stored.id
+                    user_id = runner.run(store.user(CLI_CLIENT, user))
                     stored = runner.run(store.current(user_id, day))
                     if stored.id != opened:
                         typer.echo("(the last conversation expired: this is a new one)")
-                    turn = runner.run(curator.turn(stored.conversation, text, notes=stored.notes))
+                    turn = runner.run(_chat_turn(stored, user_id, text))
                     runner.run(store.save(stored, turn))
                 except Exception as exc:  # model calls are recorded; nothing was saved
                     typer.echo(f"error: {type(exc).__name__}: {exc}")
@@ -1234,6 +1288,22 @@ def chat(
         finally:
             telemetry.setup_telemetry().force_flush()
             runner.run(get_engine().dispose())
+
+
+async def _chat_turn(stored: StoredConversation, user_id: int, text: str) -> Turn:
+    """One turn, in the conversation's Langfuse session. Opened inside the coroutine: the runner
+    runs it in a context of its own, which an outer `with` would not reach."""
+    settings = get_settings()
+    curator = curator_for(
+        get_llm_client(),
+        get_sessionmaker(),
+        user_id,
+        model=settings.chat_model,
+        effort=settings.chat_effort,
+        embed_model=settings.embed_model,
+    )
+    with telemetry.conversation_attributes(stored.id, user_id):
+        return await curator.turn(stored.conversation, text, notes=stored.notes)
 
 
 def _chat_input() -> Iterator[str]:
@@ -1248,9 +1318,10 @@ def _chat_input() -> Iterator[str]:
 
 
 async def _chat_command(
-    store: ConversationStore, user_id: int, day: date, stored: StoredConversation, command: str
+    store: ConversationStore, user: str, day: date, stored: StoredConversation, command: str
 ) -> StoredConversation:
     """Run one of `cli chat`'s slash commands; returns the conversation to carry on with."""
+    user_id = await store.user(CLI_CLIENT, user)
     if command == "/new":
         await store.close(user_id)
         stored = await store.current(user_id, day)
@@ -1263,7 +1334,7 @@ async def _chat_command(
         typer.echo("\n".join(f"  [{f.id}] {f.topic}: {f.fact}" for f in facts) or "Nothing yet.")
     elif command == "/forget":
         await store.forget(user_id)
-        stored = await store.current(user_id, day)
+        stored = await store.current(await store.user(CLI_CLIENT, user), day)
         typer.echo(f"Forgotten: profile and conversations deleted. New conversation {stored.id}.")
     else:
         typer.echo(CHAT_HELP)

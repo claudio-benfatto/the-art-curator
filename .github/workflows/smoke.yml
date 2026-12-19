@@ -3,7 +3,9 @@ name: Smoke
 # The only workflow that calls a model (CLAUDE.md #10). Manual, because it costs money
 # (a fraction of a cent per run). One leg per grant the app role has in
 # infra/terraform/bedrock.tf, each through the client method the app uses for it: one per model,
-# and two for the chat model, whose streamed calls are an IAM action of their own. A green run
+# and two for the chat model, whose streamed calls are an IAM action of their own. The model's
+# provider prefix picks the transport; a chat model is asked with chat's thinking and cache
+# settings, so a green leg proves the endpoint takes chat's request shape. A green run
 # proves every grant through the smoke role, which carries the app's Bedrock policy. A leg
 # passes when one real call is recorded in llm_calls with tokens, a trace id and the cost
 # pricing.yaml predicts. tests/test_config.py checks this list against the Terraform defaults.
@@ -24,22 +26,22 @@ jobs:
       matrix:
         include:
           - use: extract
-            model: global.anthropic.claude-haiku-4-5-20251001-v1:0
-            via: converse
+            model: bedrock-converse:global.anthropic.claude-haiku-4-5-20251001-v1:0
+            via: request
           - use: chat
-            model: global.anthropic.claude-opus-4-6-v1
-            via: messages
+            model: bedrock-invoke:global.anthropic.claude-opus-4-6-v1
+            via: request
           - use: chat streamed
-            model: global.anthropic.claude-opus-4-6-v1
+            model: bedrock-invoke:global.anthropic.claude-opus-4-6-v1
             via: stream
           - use: chat candidate
-            model: global.anthropic.claude-sonnet-4-6
-            via: messages
+            model: bedrock-invoke:global.anthropic.claude-sonnet-4-6
+            via: request
           - use: embed candidate
-            model: amazon.titan-embed-text-v2:0
+            model: bedrock-embed:amazon.titan-embed-text-v2:0
             via: embed
           - use: embed candidate
-            model: cohere.embed-v4:0
+            model: bedrock-embed:cohere.embed-v4:0
             via: embed
     runs-on: ubuntu-latest
     # The smoke role trusts only this environment's OIDC subject (github_oidc.tf).

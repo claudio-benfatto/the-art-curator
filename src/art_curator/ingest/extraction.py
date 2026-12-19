@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
-from botocore.exceptions import BotoCoreError, ClientError
+from pydantic_ai.exceptions import ModelAPIError
 from sqlalchemy import Date, case, cast, func, select, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,6 +59,7 @@ from art_curator.llm.extract import (
     ExtractionError,
     extract_page,
 )
+from art_curator.llm.spec import ModelSpec
 
 PAGES = VenuePage.__table__
 VENUES = Venue.__table__
@@ -236,7 +237,9 @@ class Extracted:
     stopped: str = ""  # what the endpoint said when it refused a call; the pages after it wait
 
 
-async def extract_pages(llm: LlmClient, model: str, pages: Sequence[PageToExtract]) -> Extracted:
+async def extract_pages(
+    llm: LlmClient, model: ModelSpec, pages: Sequence[PageToExtract]
+) -> Extracted:
     """Extract every page. An answer that stays unusable fails that page and the run goes on. A
     call the endpoint refuses (credentials, throttling, a malformed request) stops the run there,
     with the pages already extracted kept for writing."""
@@ -255,7 +258,7 @@ async def extract_pages(llm: LlmClient, model: str, pages: Sequence[PageToExtrac
             )
         except ExtractionError as exc:
             results.append(PageResult(page, error=str(exc)))
-        except (BotoCoreError, ClientError) as exc:
+        except ModelAPIError as exc:
             return Extracted(results, stopped=f"{type(exc).__name__}: {exc}")
         else:
             results.append(PageResult(page, extraction))

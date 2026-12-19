@@ -12,7 +12,7 @@ remembered mid-conversation is seen through its tool result and joins the contex
 next conversation: re-rendering would edit the start of the history and break the cache from
 there on (CLAUDE.md § 6).
 
-`forget` deletes the profile and every conversation it was learned from.
+`forget` deletes the user: the profile, and every conversation it was learned from.
 """
 
 from dataclasses import dataclass
@@ -20,8 +20,7 @@ from dataclasses import dataclass
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from art_curator.db.models import PROFILE_TOPICS, ProfileFact
-from art_curator.db.models import Conversation as ConversationRow
+from art_curator.db.models import PROFILE_TOPICS, ProfileFact, User
 
 
 @dataclass(frozen=True)
@@ -92,7 +91,6 @@ async def _why_not_live(session: AsyncSession, user_id: int, fact_id: int) -> st
 
 
 async def forget(session: AsyncSession, user_id: int) -> None:
-    """Delete the user's profile and conversations, and with them their messages and feedback.
-    The `users` row stays: it holds only the client's id for the person."""
-    await session.execute(delete(ProfileFact).where(ProfileFact.user_id == user_id))
-    await session.execute(delete(ConversationRow).where(ConversationRow.user_id == user_id))
+    """Delete the user. The profile, conversations, messages and feedback cascade from the
+    `users` row, so `user_id` names nobody afterwards: a client's next turn is a new user's."""
+    await session.execute(delete(User).where(User.id == user_id))

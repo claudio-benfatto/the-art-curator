@@ -137,7 +137,7 @@ def test_a_query_asked_twice_is_refused():
 @pytest.fixture
 def retrieval_cli(writable_corpus_db, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", writable_corpus_db.render_as_string(hide_password=False))
-    monkeypatch.delenv("LANGFUSE_ENABLED", raising=False)
+    monkeypatch.delenv("LANGFUSE", raising=False)
     _clear_caches()
     stub = StubLlm(record=db_recorder(get_sessionmaker()))
     monkeypatch.setattr(cli, "get_llm_client", lambda: stub.client)
@@ -167,7 +167,8 @@ def test_cli_eval_retrieval_embeds_in_memory_and_drafts(
     draft = tmp_path / "draft.yaml"
 
     result = CliRunner().invoke(
-        cli.app, ["eval-retrieval", "--model", EMBEDDED_BY, "--draft", str(draft)]
+        cli.app,
+        ["eval-retrieval", "--model", f"bedrock-embed:{EMBEDDED_BY}", "--draft", str(draft)],
     )
 
     assert result.exit_code == 0, result.output
