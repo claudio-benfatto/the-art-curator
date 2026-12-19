@@ -3,6 +3,8 @@ databases on the same server and drop them afterwards.
 
 No reachable server → DB tests skip, so `uv run pytest` works without Compose. CI sets
 REQUIRE_DB=1, which turns that skip into a failure — the schema must never go untested there.
+
+Tests never export to Langfuse either, whatever the local `.env` says.
 """
 
 import os
@@ -17,6 +19,10 @@ from sqlalchemy.engine import URL, make_url
 from art_curator.config import Settings
 from tests.corpus import CORPUS
 from tests.db import alembic_config, run_sql
+
+# Set, not deleted: with the variable gone, settings read `LANGFUSE` from the local `.env`, and
+# the code under test sends its spans to that Langfuse. So no test may delete it either.
+os.environ["LANGFUSE"] = "off"
 
 
 @pytest.fixture(scope="session")
