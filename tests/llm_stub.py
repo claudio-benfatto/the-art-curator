@@ -60,6 +60,7 @@ from pydantic_ai.usage import RequestUsage
 from art_curator.db.models import LlmCall
 from art_curator.llm.client import LlmClient, Recorder, http_client
 from art_curator.llm.spec import ModelSpec
+from art_curator.obs import telemetry
 
 REGION = "eu-west-1"
 STRING_HEADER = b"\x07"  # an event-stream header's value type: string
@@ -156,6 +157,7 @@ class StubLlm:
         # A private provider, so tests never touch the global one.
         self.exporter = InMemorySpanExporter()
         provider = TracerProvider()
+        provider.add_span_processor(telemetry.TraceAttributes())
         provider.add_span_processor(SimpleSpanProcessor(self.exporter))
         self.client = LlmClient(
             mantle=mantle,

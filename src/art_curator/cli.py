@@ -20,7 +20,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from art_curator.agent.location import Point
-from art_curator.agent.loop import Turn, curator_for
+from art_curator.agent.loop import Curator, Turn, curator_for
 from art_curator.agent.prompt import local_today
 from art_curator.agent.store import ConversationStore, StoredConversation
 from art_curator.agent.tools import to_json
@@ -1284,7 +1284,7 @@ def chat(
                     stored = runner.run(store.current(user_id, day))
                     if stored.id != opened:
                         typer.echo("(the last conversation expired: this is a new one)")
-                    turn = runner.run(curator.turn(stored.conversation, text, notes=stored.notes))
+                    turn = runner.run(_chat_turn(curator, stored, user_id, text))
                     runner.run(store.save(stored, turn))
                 except Exception as exc:  # model calls are recorded; nothing was saved
                     typer.echo(f"error: {type(exc).__name__}: {exc}")
@@ -1294,6 +1294,13 @@ def chat(
         finally:
             telemetry.setup_telemetry().force_flush()
             runner.run(get_engine().dispose())
+
+
+async def _chat_turn(curator: Curator, stored: StoredConversation, user_id: int, text: str) -> Turn:
+    """One turn, in the conversation's Langfuse session. Opened inside the coroutine: the runner
+    runs it in a context of its own, which an outer `with` would not reach."""
+    with telemetry.conversation_attributes(stored.id, user_id):
+        return await curator.turn(stored.conversation, text, notes=stored.notes)
 
 
 def _chat_input() -> Iterator[str]:

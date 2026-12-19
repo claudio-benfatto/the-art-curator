@@ -762,7 +762,7 @@ def run(db, monkeypatch) -> Iterator[Callable[..., Any]]:
     """`run(*args, gold=GoldSet)` invokes `eval-extraction` against `db` with that gold set.
     `run.stub` is the model stub, `run.site` the fake venue site."""
     monkeypatch.setenv("DATABASE_URL", db.render_as_string(hide_password=False))
-    for var in ("EXTRACT_MODEL", "CHAT_MODEL", "JUDGE_MODEL", "LANGFUSE_ENABLED"):
+    for var in ("EXTRACT_MODEL", "CHAT_MODEL", "JUDGE_MODEL", "LANGFUSE"):
         monkeypatch.delenv(var, raising=False)
     _clear_caches()
     stub = StubLlm(record=db_recorder(get_sessionmaker()))

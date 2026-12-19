@@ -29,15 +29,16 @@ measures from it; the coordinates never reach the model (`agent/location.py`).
 
 import logging
 import secrets
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator, MutableMapping
 from contextlib import asynccontextmanager
 from datetime import date
 from functools import lru_cache
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
+from fastapi.telemetry import TelemetryConfig
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -83,6 +84,14 @@ def require_token(
         )
 
 
+def _is_health_check(scope: MutableMapping[str, Any]) -> bool:
+    return scope.get("path") == "/health"
+
+
+# FastAPI traces every request itself. Compose's health check asks GET /health every 10 s: traced,
+# its 8,600 traces a day would bury the chats in Langfuse and spend a cloud project's quota.
+API_TELEMETRY: TelemetryConfig = {"exclude": _is_health_check}
+
 # No /docs or /openapi.json: FastAPI serves them outside the app's dependencies, so they would be
 # the only routes the token does not guard.
 app = FastAPI(
@@ -90,6 +99,7 @@ app = FastAPI(
     lifespan=lifespan,
     dependencies=[Depends(require_token)],
     openapi_url=None,
+    telemetry=API_TELEMETRY,
 )
 
 Sessions = Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)]
@@ -214,20 +224,22 @@ async def chat(
             effort=settings.chat_effort,
             embed_model=settings.embed_model,
         )
-        async for event in curator.events(stored.conversation, request.text, notes=stored.notes):
-            match event:
-                case ToolRunning(name):
-                    yield ServerSentEvent(event="status", data={"tool": name})
-                case TextDelta(text):
-                    yield ServerSentEvent(event="text", data={"text": text})
-                case TurnDone(turn):
-                    message_id = await store.save(stored, turn)
-                    done = {
-                        "message_id": message_id,
-                        "iteration_count": turn.iteration_count,
-                        "stop_reason": turn.stop_reason,
-                    }
-                    yield ServerSentEvent(event="done", data=done)
+        events = curator.events(stored.conversation, request.text, notes=stored.notes)
+        with telemetry.conversation_attributes(stored.id, user_id):
+            async for event in events:
+                match event:
+                    case ToolRunning(name):
+                        yield ServerSentEvent(event="status", data={"tool": name})
+                    case TextDelta(text):
+                        yield ServerSentEvent(event="text", data={"text": text})
+                    case TurnDone(turn):
+                        message_id = await store.save(stored, turn)
+                        done = {
+                            "message_id": message_id,
+                            "iteration_count": turn.iteration_count,
+                            "stop_reason": turn.stop_reason,
+                        }
+                        yield ServerSentEvent(event="done", data=done)
     except Exception as exc:  # the stream has begun: the status code is already 200
         log.exception("chat turn failed")
         error = {"error": type(exc).__name__, "message": str(exc)}

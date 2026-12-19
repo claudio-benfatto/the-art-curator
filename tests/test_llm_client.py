@@ -41,6 +41,7 @@ from art_curator.llm.client import (
     db_history,
     db_recorder,
     is_profile_model,
+    messages_clients,
     static_prefix,
 )
 from art_curator.llm.pricing import UnknownModelError
@@ -1266,3 +1267,15 @@ def test_each_request_is_one_span_of_ours():
     assert {s.attributes["art_curator.provider"] for s in stub.spans} == {"bedrock-invoke"}
     # Chat and Smoke carry their bodies; Pydantic AI's parts serialise.
     assert '"hi"' in stub.spans[0].attributes["langfuse.observation.input"]
+
+
+def test_the_sdk_adds_no_spans_of_its_own_even_when_the_environment_asks(monkeypatch):
+    # Ours (`llm.<purpose>`) already carry the usage and, for chat only, the bodies (§ 1). The
+    # SDK's would count each call twice in Langfuse, and this variable would put any purpose's
+    # messages in them.
+    monkeypatch.setenv("ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE", "content")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+
+    for client in messages_clients("eu-west-1"):
+        assert client.open_telemetry["traces"]["enabled"] is False
