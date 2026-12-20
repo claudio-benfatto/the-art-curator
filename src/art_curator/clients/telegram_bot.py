@@ -84,7 +84,12 @@ FORGET_ASK = (
     "Forget everything? This deletes what I remember about you and every conversation, "
     "and cannot be undone."
 )
-FORGOTTEN = "Forgotten: what I remembered about you and every conversation are deleted."
+# Sent once the database is empty. Langfuse deletes in its own time, if it holds anything: the API
+# does not say (`obs/turn_traces.py`).
+FORGOTTEN = (
+    "Forgotten: what I remembered about you and every conversation are deleted. "
+    "Copies in my technical logs are deleted too, which can take a little longer."
+)
 FORGET_KEPT = "Nothing deleted."
 
 Rating = Literal["good", "bad"]

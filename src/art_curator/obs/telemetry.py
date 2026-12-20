@@ -10,7 +10,10 @@ third-party prose that must not reach a persistent store (CLAUDE.md § 1). Langf
 those are masked.
 
 A chat turn's spans carry its Langfuse session and user (`trace_attributes`), every one of them:
-Langfuse v4 filters observations, not traces.
+Langfuse v4 filters observations, not traces. `obs/turn_traces.py` deletes a forgotten user's.
+
+FastAPI's request spans carry the URL path, and ours name the person (`/users/telegram/<id>/...`),
+so `HideUrlPath` blanks it: a client's id for someone never leaves the database.
 """
 
 import base64
@@ -131,12 +134,22 @@ class TraceAttributes(SpanProcessor):
             span.set_attributes(attributes)
 
 
+class HideUrlPath(SpanProcessor):
+    """Blanks the path FastAPI puts on a request's span, which has the client's id for the user in
+    it. The span's name and `http.route` still give the route, as a template."""
+
+    def on_start(self, span: SdkSpan, parent_context: context.Context | None = None) -> None:
+        if span.attributes and "url.path" in span.attributes:
+            span.set_attribute("url.path", "hidden")
+
+
 @lru_cache
 def setup_telemetry() -> TracerProvider:
     """Install the global tracer provider, once per process."""
     settings = get_settings()
     provider = TracerProvider(resource=Resource.create({"service.name": SERVICE_NAME}))
     provider.add_span_processor(TraceAttributes())
+    provider.add_span_processor(HideUrlPath())
     if (target := langfuse_target(settings)) is not None:
         provider.add_span_processor(BatchSpanProcessor(langfuse_exporter(target)))
     trace.set_tracer_provider(provider)

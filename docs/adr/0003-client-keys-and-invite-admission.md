@@ -193,8 +193,11 @@ admission, before the stream starts, so they can still set a status code and no 
   `users` row".
 - **Personal data.** A Telegram id is personal data. After this the database holds ids only of
   people who redeemed a code, `/forget` removes the id with everything else, and the bot stops
-  logging strangers' ids. Spans carry no user id today, so Langfuse holds none. A privacy notice,
-  lawful basis and export stay in PLAN.md § 10, before any launch.
+  logging strangers' ids. Langfuse, when it is on, holds what people type and the replies, under
+  our internal ids (`user-<id>`, `conversation-<id>`; PR #98), and `/forget` deletes those traces
+  too (`obs/turn_traces.py`, P4). It is not meant to hold the Telegram id, but until 2026-12-19
+  the API's request spans carried it in their URL path; it is now blanked before export. A privacy
+  notice, lawful basis and export stay in PLAN.md § 10, before any launch.
 
 ## Staged path
 

@@ -122,7 +122,8 @@ class ConversationStore:
 
     async def forget(self, user_id: int) -> None:
         """Delete the user and everything kept about them: profile, conversations, messages,
-        feedback. `user_id` is gone with them; `user` makes a new one."""
+        feedback. `user_id` is gone with them; `user` makes a new one. Their Langfuse traces are
+        left for `obs.turn_traces.erase_forgotten`, which the caller runs next."""
         async with self._sessions() as session, session.begin():
             await profile.forget(session, user_id)
 

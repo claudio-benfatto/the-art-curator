@@ -9,6 +9,9 @@ validation, the event stream and a failed turn. The rest run on a migrated datab
 
 P4, PR 38: a location shared over HTTP is on the user's conversation exactly, the next turn is
 told of it, `near_me` searches from it, and no request to the model contains it.
+
+With Langfuse on, forgetting someone also deletes the traces of all their turns, failed ones
+included, and nobody else's; Langfuse being down delays that and nothing else.
 """
 
 import asyncio
@@ -46,7 +49,9 @@ from art_curator.clients.api import (
 from art_curator.config import get_settings
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.llm.client import RequestPacer, get_llm_client
+from art_curator.obs.turn_traces import erase_forgotten
 from tests.db import alembic_config, run_sql
+from tests.langfuse_stub import LangfuseStub, exporting_to
 from tests.llm_stub import ChatStub, StubLlm
 from tests.test_agent import (
     ANSWER,
@@ -569,6 +574,79 @@ def test_the_profile_is_read_and_forgotten_over_http(db_api):
         db_api.url, "SELECT id FROM users WHERE external_id IN ('forget', 'stranger')"
     )
     assert rows_of(db_api.url, user_id) == dict.fromkeys(USER_ROWS, 0) and users == []
+
+
+@pytest.fixture
+def langfuse(db_api, monkeypatch) -> LangfuseStub:
+    """Langfuse on for the routes, and a stub in its place."""
+    settings = exporting_to(get_settings())
+    app.dependency_overrides[get_settings] = lambda: settings
+    return LangfuseStub(monkeypatch)
+
+
+def forget(user: str) -> None:
+    async def main(client: CuratorApi) -> None:
+        await client.forget(user)
+
+    over_http(main)
+
+
+def traced_turns(db_api: StubLlm, user: str) -> set[str | None]:
+    """One answered turn and one that fails, as `user`: their trace ids."""
+    before = len(db_api.calls)
+    db_api.stream_reply(content=[text("Two picks.")])
+    chat_events(user, "Saturday?")
+    db_api.stream_reply(ANSWER, model=CHAT, break_after=3)
+    with pytest.raises(ChatFailed):
+        chat_events(user, "I live on Carrer de Pujades")
+    trace_ids = {call.trace_id for call in db_api.calls[before:]}
+    assert len(trace_ids) == 2 and None not in trace_ids
+    return trace_ids
+
+
+def test_forget_deletes_every_trace_of_the_user_and_no_others(db_api, langfuse):
+    mine = traced_turns(db_api, "traced")
+    traced_turns(db_api, "still-here")
+
+    forget("traced")
+
+    [sent] = langfuse.sent
+    assert set(sent) == mine and len(sent) == 2  # the failed turn's too
+
+
+def test_forget_with_langfuse_down_deletes_the_rows_and_sends_the_traces_later(
+    db_api, langfuse, caplog
+):
+    mine = traced_turns(db_api, "offline")
+    [[(user_id,)]] = run_sql(db_api.url, "SELECT id FROM users WHERE external_id = 'offline'")
+    langfuse.down = True
+
+    forget("offline")  # raises on anything but a success
+
+    assert rows_of(db_api.url, user_id) == dict.fromkeys(USER_ROWS, 0)
+    assert langfuse.attempts == 1 and langfuse.sent == []
+    assert "will be sent again: ConnectError" in caplog.text
+
+    langfuse.down = False
+
+    async def next_run() -> None:
+        await erase_forgotten(get_sessionmaker(), exporting_to(get_settings()))
+        await get_engine().dispose()
+
+    asyncio.run(next_run())
+    [sent] = langfuse.sent
+    assert set(sent) == mine
+
+
+def test_with_langfuse_off_forget_records_and_requests_nothing(db_api, monkeypatch):
+    langfuse = LangfuseStub(monkeypatch)
+    trace_ids = traced_turns(db_api, "untraced")
+
+    forget("untraced")
+
+    assert langfuse.attempts == 0
+    [recorded] = run_sql(db_api.url, "SELECT trace_id FROM turn_traces")
+    assert not trace_ids & {trace_id for (trace_id,) in recorded}
 
 
 def test_a_new_conversation_over_http_starts_from_its_context_alone(db_api):

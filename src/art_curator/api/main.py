@@ -25,8 +25,13 @@ turn that would be one call too many in a minute takes longer instead of failing
 `PUT /users/{client}/{user}/location` keeps where the person is on their open conversation, with
 no model call. The next turn is told a location was shared, and `search_events(near_me=true)`
 measures from it; the coordinates never reach the model (`agent/location.py`).
+
+`DELETE /users/{client}/{user}/profile` forgets the person: the database at once, then their
+Langfuse traces, after the response. What Langfuse does not take then is sent again by a task that
+runs for as long as the API does (`obs/turn_traces.py`).
 """
 
+import asyncio
 import logging
 import secrets
 from collections.abc import AsyncIterable, AsyncIterator, MutableMapping
@@ -35,7 +40,7 @@ from datetime import date
 from functools import lru_cache
 from typing import Annotated, Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Response, status
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Path, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.telemetry import TelemetryConfig
@@ -51,17 +56,26 @@ from art_curator.config import Settings, get_settings
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.llm.client import LlmClient, RequestPacer, db_history, get_llm_client
 from art_curator.obs import telemetry
+from art_curator.obs.turn_traces import (
+    erase_forgotten,
+    erase_forgotten_periodically,
+    trace_recorder,
+)
 
 log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    if get_settings().api_token is None:
+    settings = get_settings()
+    if settings.api_token is None:
         raise RuntimeError("API_TOKEN is not set: the API has no unauthenticated mode")
+    erasing = asyncio.create_task(erase_forgotten_periodically(get_sessionmaker(), settings))
     try:
         yield
     finally:
+        erasing.cancel()
+        await asyncio.gather(erasing, return_exceptions=True)
         telemetry.setup_telemetry().force_flush()
         await get_engine().dispose()
 
@@ -223,6 +237,7 @@ async def chat(
             model=settings.chat_model,
             effort=settings.chat_effort,
             embed_model=settings.embed_model,
+            record_trace=trace_recorder(sessions, user_id, settings),
         )
         events = curator.events(stored.conversation, request.text, notes=stored.notes)
         with telemetry.conversation_attributes(stored.id, user_id):
@@ -280,12 +295,20 @@ async def profile(client: str, user: str, store: Store) -> list[ProfileFact]:
 
 
 @app.delete("/users/{client}/{user}/profile", status_code=status.HTTP_204_NO_CONTENT)
-async def forget(client: str, user: str, store: Store) -> Response:
+async def forget(
+    client: str,
+    user: str,
+    store: Store,
+    sessions: Sessions,
+    settings: Annotated[Settings, Depends(get_settings)],
+    background: BackgroundTasks,
+) -> Response:
     """Delete the user and everything kept about them: profile, conversations, messages and
-    feedback."""
+    feedback; then, after the response, their Langfuse traces."""
     user_id = await store.find_user(client, user)
     if user_id is not None:
         await store.forget(user_id)
+        background.add_task(erase_forgotten, sessions, settings)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

@@ -110,7 +110,13 @@ async def _converse(
     conversation, context = opened.conversation, opened.conversation.context
     notes = opened.notes  # the first turn's: LOCATION_SHARED after a share, as the API sends it
     curator = curator_for(
-        llm, sessions, user_id, model=model, effort=effort, embed_model=embed_model
+        llm,
+        sessions,
+        user_id,
+        model=model,
+        effort=effort,
+        embed_model=embed_model,
+        record_trace=None,  # nobody's conversation: deleting its user keeps its traces
     )
 
     exchanges = []

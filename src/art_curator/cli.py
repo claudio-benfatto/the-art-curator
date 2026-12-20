@@ -52,6 +52,7 @@ from art_curator.llm.spec import (
     chat_model_problem,
 )
 from art_curator.obs import telemetry
+from art_curator.obs.turn_traces import erase_forgotten, trace_recorder
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -1193,6 +1194,10 @@ CHAT_HELP = (
     "/new starts a new conversation, /good and /bad rate the last reply, /profile shows what is "
     "remembered about you, /forget deletes it and every conversation, Ctrl-D quits."
 )
+FORGOTTEN = (
+    "Forgotten: profile and conversations deleted. Their traces are deleted too, which can take a "
+    "little longer."
+)
 
 
 @app.command()
@@ -1258,6 +1263,8 @@ def chat(
     # outside it, so Ctrl-C at the prompt stops the program at once.
     with asyncio.Runner() as runner:
         try:
+            # Whatever an earlier /forget could not delete from Langfuse.
+            runner.run(erase_forgotten(get_sessionmaker(), settings))
             user_id = runner.run(store.user(CLI_CLIENT, user))
             if at is not None:
                 runner.run(store.share_location(user_id, day, at))
@@ -1301,6 +1308,7 @@ async def _chat_turn(stored: StoredConversation, user_id: int, text: str) -> Tur
         model=settings.chat_model,
         effort=settings.chat_effort,
         embed_model=settings.embed_model,
+        record_trace=trace_recorder(get_sessionmaker(), user_id, settings),
     )
     with telemetry.conversation_attributes(stored.id, user_id):
         return await curator.turn(stored.conversation, text, notes=stored.notes)
@@ -1335,7 +1343,8 @@ async def _chat_command(
     elif command == "/forget":
         await store.forget(user_id)
         stored = await store.current(await store.user(CLI_CLIENT, user), day)
-        typer.echo(f"Forgotten: profile and conversations deleted. New conversation {stored.id}.")
+        typer.echo(f"{FORGOTTEN} New conversation {stored.id}.")
+        await erase_forgotten(get_sessionmaker(), get_settings())
     else:
         typer.echo(CHAT_HELP)
     return stored
@@ -1405,7 +1414,7 @@ async def _api_command(
         typer.echo("\n".join(f"  [{f.id}] {f.topic}: {f.fact}" for f in facts) or "Nothing yet.")
     elif command == "/forget":
         await api.forget(user)
-        typer.echo("Forgotten: profile and conversations deleted.")
+        typer.echo(FORGOTTEN)
         return None
     else:
         typer.echo(CHAT_HELP)

@@ -12,7 +12,8 @@ remembered mid-conversation is seen through its tool result and joins the contex
 next conversation: re-rendering would edit the start of the history and break the cache from
 there on (CLAUDE.md § 6).
 
-`forget` deletes the user: the profile, and every conversation it was learned from.
+`forget` deletes the user: the profile, and every conversation it was learned from. Their Langfuse
+traces are then due for deletion too (`obs/turn_traces.py`).
 """
 
 from dataclasses import dataclass
@@ -92,5 +93,6 @@ async def _why_not_live(session: AsyncSession, user_id: int, fact_id: int) -> st
 
 async def forget(session: AsyncSession, user_id: int) -> None:
     """Delete the user. The profile, conversations, messages and feedback cascade from the
-    `users` row, so `user_id` names nobody afterwards: a client's next turn is a new user's."""
+    `users` row, so `user_id` names nobody afterwards: a client's next turn is a new user's.
+    Their `turn_traces` rows stay with no user, which is what `erase_forgotten` looks for."""
     await session.execute(delete(User).where(User.id == user_id))

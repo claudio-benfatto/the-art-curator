@@ -53,6 +53,7 @@ from art_curator.agent.tools import TOOL_DEFINITIONS, CuratorTools, ToolResult, 
 from art_curator.llm.client import LlmClient
 from art_curator.llm.spec import ModelSpec
 from art_curator.obs import telemetry
+from art_curator.obs.turn_traces import RecordTrace
 
 MAX_TOOL_ROUNDS = 4
 # Room for adaptive thinking plus a reply, and under the SDK's limit for a call that is not
@@ -136,14 +137,17 @@ class Curator:
         model: ModelSpec,
         effort: str,
         tool_definitions: Sequence[ToolDefinition] = TOOL_DEFINITIONS,
+        record_trace: RecordTrace | None = None,
     ) -> None:
         """`tool_definitions` are what the model is sent; they must match what `run_tool` runs
-        (`CuratorTools.definitions`)."""
+        (`CuratorTools.definitions`). `record_trace` is given each turn's trace id before its
+        first model call."""
         self._llm = llm
         self._run_tool = run_tool
         self._model = model
         self._effort = effort
         self._tool_definitions = tool_definitions
+        self._record_trace = record_trace
 
     async def turn(
         self, conversation: Conversation, text: str, *, notes: Sequence[str] = ()
@@ -175,6 +179,8 @@ class Curator:
         rounds = 0
         with self._llm.tracer.start_as_current_span("chat.turn") as span:
             trace_id, _ = telemetry.span_ids(span)
+            if self._record_trace is not None and trace_id is not None:
+                await self._record_trace(trace_id)
             while True:
                 final = rounds == MAX_TOOL_ROUNDS
                 request = {
@@ -250,11 +256,21 @@ def curator_for(
     model: ModelSpec,
     effort: str,
     embed_model: ModelSpec | None,
+    record_trace: RecordTrace | None,
 ) -> Curator:
     """The curator over its own tools, bound to one user: what `cli chat`, `/chat` and the eval
-    run. With `embed_model`, `search_events` takes a `query` ranked by that model's vectors."""
+    run. With `embed_model`, `search_events` takes a `query` ranked by that model's vectors.
+    `record_trace` has no default: a caller with a real person passes `trace_recorder`'s, or
+    forgetting them leaves their traces in Langfuse (`obs/turn_traces.py`)."""
     tools = CuratorTools(sessions, user_id, query_embedder(llm, embed_model))
-    return Curator(llm, tools, model=model, effort=effort, tool_definitions=tools.definitions)
+    return Curator(
+        llm,
+        tools,
+        model=model,
+        effort=effort,
+        tool_definitions=tools.definitions,
+        record_trace=record_trace,
+    )
 
 
 def stop_reason(response: ModelResponse) -> str | None:
