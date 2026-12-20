@@ -420,7 +420,10 @@ class Place(Base):
 class User(Base):
     """Someone talking to the curator, as a client knows them. `client` is an opaque string, the
     name the client's API key is listed under ("cli", say), and `external_id` its id for the
-    person: the backend never learns what the client is (CLAUDE.md § 3)."""
+    person: the backend never learns what the client is (CLAUDE.md § 3).
+
+    A row means the person is admitted to the API, unless `revoked_at` is set
+    (`agent/admission.py`)."""
 
     __tablename__ = "users"
 
@@ -428,8 +431,29 @@ class User(Base):
     client: Mapped[str]
     external_id: Mapped[str]
     created_at: Mapped[datetime] = _created_at()
+    revoked_at: Mapped[datetime | None]
 
     __table_args__ = (UniqueConstraint("client", "external_id"),)
+
+
+class Invite(Base):
+    """A single-use code that admits one person (`agent/admission.py`), kept as its hash. It names
+    no client: the one that redeems it decides whose user the person is."""
+
+    __tablename__ = "invites"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    code_sha256: Mapped[str] = mapped_column(unique=True)
+    note: Mapped[str | None]  # the admin's own reminder of who it is for
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime]
+    redeemed_at: Mapped[datetime | None]
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+
+    __table_args__ = (
+        CheckConstraint("(redeemed_at IS NULL) = (user_id IS NULL)", name="redeemed_marker"),
+        Index("ix_invites_user_id", "user_id"),
+    )
 
 
 class Conversation(Base):

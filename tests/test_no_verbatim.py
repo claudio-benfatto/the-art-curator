@@ -79,8 +79,9 @@ SOURCE_TABLES = {"venues", "event_snapshots", "event_occurrences", "places"}
 # `raw_text`, so one purge covers both (tests/test_crawl.py).
 PROSE_CACHE = {"venue_pages": {"raw_text", "links"}}
 # Our data; no third-party text. `venue_seeds` is enums, counts and URLs (tests/test_seeds.py);
-# `turn_traces` is ids and times (migration 0014).
-OWN_TABLES = {"llm_calls", "venue_seeds", "turn_traces"}
+# `turn_traces` is ids and times (migration 0014); `invites` is hashes, ids, times and the admin's
+# own `note` (migration 0015).
+OWN_TABLES = {"llm_calls", "venue_seeds", "turn_traces", "invites"}
 # Facts read off a page, plus prose that is ours: `summary_en`, and nothing else that could hold
 # a sentence, passed `longest_shared_run` before it was written (`test_extraction_tables_*`).
 OWN_PROSE = {"exhibitions": {"summary_en"}, "art_events": {"summary_en"}}

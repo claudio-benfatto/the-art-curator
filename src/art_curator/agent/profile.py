@@ -92,7 +92,8 @@ async def _why_not_live(session: AsyncSession, user_id: int, fact_id: int) -> st
 
 
 async def forget(session: AsyncSession, user_id: int) -> None:
-    """Delete the user. The profile, conversations, messages and feedback cascade from the
-    `users` row, so `user_id` names nobody afterwards: a client's next turn is a new user's.
+    """Delete the user. The profile, conversations, messages, feedback and the invite they used
+    cascade from the `users` row, so `user_id` names nobody afterwards, and the API no longer
+    admits them (`agent/admission.py`).
     Their `turn_traces` rows stay with no user, which is what `erase_forgotten` looks for."""
     await session.execute(delete(User).where(User.id == user_id))

@@ -34,7 +34,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from art_curator.agent import profile
+from art_curator.agent import admission, profile
 from art_curator.agent.location import Point, as_geography
 from art_curator.agent.loop import Conversation, Turn
 from art_curator.agent.prompt import LOCATION_SHARED, conversation_context
@@ -64,7 +64,9 @@ class ConversationStore:
         self._sessions = sessions
 
     async def user(self, client: str, external_id: str) -> int:
-        """The id of the user `client` knows as `external_id`, created on first sight."""
+        """The id of the user `client` knows as `external_id`, created on first sight: for callers
+        that decide for themselves who may talk, as `cli chat` in-process and the evals do. The
+        API admits people instead (`find_admitted`, `redeem`)."""
         async with self._sessions() as session, session.begin():
             await session.execute(
                 insert(User)
@@ -77,12 +79,23 @@ class ConversationStore:
             return found.scalar_one()
 
     async def find_user(self, client: str, external_id: str) -> int | None:
-        """The id of the user `client` knows as `external_id`, or None if never seen: for requests
-        that should not create a user, such as forgetting one."""
+        """The id of the user `client` knows as `external_id`, admitted or revoked, or None if
+        there is none: for forgetting them, which a revoked person may still ask for."""
         async with self._sessions() as session:
             return await session.scalar(
                 select(User.id).where(User.client == client, User.external_id == external_id)
             )
+
+    async def find_admitted(self, client: str, external_id: str) -> int | None:
+        """The id of the user `client` knows as `external_id`, or None if they are not admitted."""
+        async with self._sessions() as session:
+            return await admission.find_admitted(session, client, external_id)
+
+    async def redeem(self, client: str, external_id: str, code: str) -> bool:
+        """Admit the person with an invite `code`. Whether they are admitted now: someone who was
+        already is, whatever the code, and does not use it up."""
+        async with self._sessions() as session, session.begin():
+            return await admission.redeem(session, client, external_id, code)
 
     async def current(self, user_id: int, today: date) -> StoredConversation:
         """The user's open conversation, replayed from its messages; or, if it has expired or
@@ -122,7 +135,7 @@ class ConversationStore:
 
     async def forget(self, user_id: int) -> None:
         """Delete the user and everything kept about them: profile, conversations, messages,
-        feedback. `user_id` is gone with them; `user` makes a new one. Their Langfuse traces are
+        feedback, and their admission. `user_id` is gone with them. Their Langfuse traces are
         left for `obs.turn_traces.erase_forgotten`, which the caller runs next."""
         async with self._sessions() as session, session.begin():
             await profile.forget(session, user_id)

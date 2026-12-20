@@ -38,9 +38,10 @@ The HTTP API (`POST /chat` and the rest) is what every client talks to. Compose 
 
    It answers with the database's migration revision, the chat model and the requests-per-minute pace. A 503 names what is wrong: usually a database that needs `alembic upgrade head`.
 
-4. **Talk to it.** `cli chat --api` sends each message to the API and prints the reply as it streams. Each exchange calls the chat model and costs a few cents:
+4. **Talk to it.** The API answers only people it has admitted, so admit yourself first: `local` is who `cli chat` says you are, unless you pass `--user`. Then `cli chat --api` sends each message to the API and prints the reply as it streams. Each exchange calls the chat model and costs a few cents:
 
    ```bash
+   uv run python -m art_curator.cli user admit cli local
    uv run python -m art_curator.cli chat --api http://127.0.0.1:8000
    ```
 
@@ -55,12 +56,11 @@ The API paces its model calls to `REQUESTS_PER_MINUTE` (5 for Opus 4.6 on this a
 
 ## Running the Telegram bot
 
-The bot is another client of the same API: each message you send it is one `POST /chat` turn, and the reply streams into the chat as it is written. It polls Telegram, so nothing needs to be reachable from outside. It answers only the Telegram accounts on its allowlist, and only in private chats.
+The bot is another client of the same API: each message you send it is one `POST /chat` turn, and the reply streams into the chat as it is written. It polls Telegram, so nothing needs to be reachable from outside. It answers only people who were sent an invite, and only in private chats.
 
 1. **A bot.** Ask [@BotFather](https://t.me/BotFather) for a new bot (`/newbot`) and put its token in `.env` as `TELEGRAM_BOT_TOKEN`.
 2. **Its key to the API.** `uv run python -m art_curator.cli api-key telegram`: the key goes in `CURATOR_API_KEY`, and its entry is added to `API_CLIENT_KEYS`. Keep the name `telegram`: the API finds the bot's users under it.
-3. **Who may use it.** `TELEGRAM_ALLOWED_USERS` takes numeric Telegram user ids, comma-separated. To find yours, start the bot with the list blank and message it: it refuses you and logs `refused Telegram user <id>`.
-4. **Start it** with the API it talks to (the API steps above first, for `.env` and the migrated database):
+3. **Start it** with the API it talks to (the API steps above first, for `.env` and the migrated database):
 
    ```bash
    docker compose up -d --build bot
@@ -69,4 +69,12 @@ The bot is another client of the same API: each message you send it is one `POST
 
    Compose starts `bot` once `api` is `healthy`. To run it from the host instead, against the API on `127.0.0.1:8000`: `uv run python -m art_curator.clients.telegram_bot`.
 
-`/start` says hello, `/new` starts a new conversation, `/profile` shows what the curator remembers about you and `/forget` deletes it and every conversation, after asking. 👍/👎 under a reply rates it; pressing the other one changes the rating. Sharing a location (📎 → Location) lets the curator search near you until the conversation ends, without a model call. A live location keeps the point up to date as you move. Each exchange costs what one through `cli chat --api` does, and shows up in `llm_calls` the same way.
+4. **Invite people**, yourself included. Anyone who talked to the bot before invites existed is admitted already.
+
+   ```bash
+   uv run python -m art_curator.cli invite create --note "who it is for"   # --expires 12h; 7d by default
+   ```
+
+   It prints a code once. Send the person `https://t.me/<your bot's username>?start=<code>`: opening the link and pressing Start lets them in. Each code admits one person. To take that back, `uv run python -m art_curator.cli user revoke telegram <their Telegram id>`; `user admit` with the same arguments lets someone in without a code. Nothing limits what an admitted person spends until ADR 0003's step 4 is built: send no invites to other people before that.
+
+`/new` starts a new conversation, `/profile` shows what the curator remembers about you and `/forget` deletes it and every conversation, after asking. It ends your access too: coming back takes a new invite. 👍/👎 under a reply rates it; pressing the other one changes the rating. Sharing a location (📎 → Location) lets the curator search near you until the conversation ends, without a model call. A live location keeps the point up to date as you move. Each exchange costs what one through `cli chat --api` does, and shows up in `llm_calls` the same way.

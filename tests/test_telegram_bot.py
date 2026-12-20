@@ -2,8 +2,10 @@
 `CuratorApi` by a scripted stream on a fake clock. No network, no model, no database."""
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -11,9 +13,17 @@ import yaml
 from pydantic import ValidationError
 from telegram import Bot, InlineKeyboardMarkup, Update, User
 from telegram.error import BadRequest
-from telegram.ext import ApplicationBuilder
+from telegram.ext import ApplicationBuilder, ContextTypes
 
-from art_curator.clients.api import ChatFailed, ProfileFact, ReplyDone, TextChunk, ToolStatus
+from art_curator.clients import telegram_bot
+from art_curator.clients.api import (
+    ChatFailed,
+    NotAdmitted,
+    ProfileFact,
+    ReplyDone,
+    TextChunk,
+    ToolStatus,
+)
 from art_curator.clients.telegram_bot import (
     COMMAND_FAILED,
     DRAFT_INTERVAL_S,
@@ -24,6 +34,7 @@ from art_curator.clients.telegram_bot import (
     FORGET_NO,
     FORGET_YES,
     FORGOTTEN,
+    HELP,
     LOCATION_SAVED,
     LOOKING,
     MESSAGE_LIMIT,
@@ -31,6 +42,7 @@ from art_curator.clients.telegram_bot import (
     RATED,
     RATING_GONE,
     REFUSAL,
+    WELCOME,
     BotSettings,
     Draft,
     TelegramCurator,
@@ -40,8 +52,7 @@ from art_curator.clients.telegram_bot import (
     split_reply,
 )
 
-ALLOWED = 1001
-STRANGER = 2002
+PERSON = 1001
 CHAT = 1001  # a private chat's id is its user's
 DONE = ReplyDone(message_id=7, iteration_count=2, stop_reason="end_turn")
 
@@ -135,6 +146,9 @@ class ScriptedApi:
         if self.fail_with is not None:
             raise self.fail_with
 
+    async def redeem_invite(self, user, code):
+        await self._call("redeem_invite", user, code)
+
     async def new_conversation(self, user):
         await self._call("new_conversation", user)
 
@@ -162,11 +176,11 @@ def _bot(**api) -> tuple[TelegramCurator, ScriptedApi, Recorder]:
     clock = Clock()
     scripted, recorder = ScriptedApi(clock, **api), Recorder(clock)
     # tick_s of an hour: the keep-up task never fires inside a test; `Draft.tick` is tested alone.
-    curator = TelegramCurator(scripted, recorder, frozenset({ALLOWED}), clock=clock, tick_s=3600)
+    curator = TelegramCurator(scripted, recorder, clock=clock, tick_s=3600)
     return curator, scripted, recorder
 
 
-def _say(curator: TelegramCurator, text: str, user: int = ALLOWED) -> None:
+def _say(curator: TelegramCurator, text: str, user: int = PERSON) -> None:
     asyncio.run(curator.on_text(CHAT, user, message_id=42, text=text))
 
 
@@ -210,7 +224,7 @@ def test_the_final_message_is_the_chunks_joined():
     _say(curator, "what's on?")
     assert recorder.messages() == ["".join(chunks)]
     assert recorder.sent[-1].method == "message"
-    assert api.calls == [("chat", str(ALLOWED), "what's on?")]
+    assert api.calls == [("chat", str(PERSON), "what's on?")]
 
 
 def test_each_reply_logs_its_timing(caplog):
@@ -230,9 +244,9 @@ def test_a_message_sent_during_a_reply_logs_its_wait_apart(caplog):
     curator, _, _ = _bot(script=script, hold=hold)
 
     async def two_messages() -> None:
-        first = asyncio.create_task(curator.on_text(CHAT, ALLOWED, message_id=42, text="hola"))
+        first = asyncio.create_task(curator.on_text(CHAT, PERSON, message_id=42, text="hola"))
         await asyncio.sleep(0)  # the first turn runs until it holds, at 11.5 s
-        second = asyncio.create_task(curator.on_text(CHAT, ALLOWED, message_id=43, text="i més?"))
+        second = asyncio.create_task(curator.on_text(CHAT, PERSON, message_id=43, text="i més?"))
         await asyncio.sleep(0)  # the second arrives at 11.5 s and waits for the first
         hold.set()  # the first finishes at 14.5 s; the second then runs its own 14.5 s
         await asyncio.gather(first, second)
@@ -322,31 +336,55 @@ def test_tick_sends_what_show_held_back_and_keeps_the_draft_up():
     ]
 
 
-# --- Allowlist and commands --------------------------------------------------------------------
+# --- Admission and commands --------------------------------------------------------------------
 
 
-def test_an_unlisted_user_makes_zero_api_calls():
-    curator, api, recorder = _bot(script=_chunks(["Hola"], every_s=0.1))
+def test_someone_the_api_does_not_admit_is_refused_everywhere(caplog):
+    curator, _, recorder = _bot(fail=NotAdmitted(), fail_with=NotAdmitted())
 
     async def run() -> None:
-        await curator.on_text(CHAT, STRANGER, 42, "what's on?")
-        await curator.on_start(CHAT, STRANGER)
-        await curator.on_new(CHAT, STRANGER)
-        await curator.on_profile(CHAT, STRANGER)
-        await curator.on_help(CHAT, STRANGER)
-        await curator.on_location(CHAT, STRANGER, 41.4, 2.2)
-        await curator.on_forget(CHAT, STRANGER)
-        # Not refused out loud: updates every few seconds, and buttons never sent to them.
-        await curator.on_live_location(STRANGER, 41.4, 2.2)
-        await curator.on_feedback("q1", CHAT, STRANGER, 50, "fb:7:good")
-        await curator.on_forget_answer("q2", CHAT, STRANGER, 51, FORGET_YES)
+        await curator.on_text(CHAT, PERSON, 42, "what's on?")
+        await curator.on_start(CHAT, PERSON, "")
+        await curator.on_new(CHAT, PERSON)
+        await curator.on_profile(CHAT, PERSON)
+        await curator.on_location(CHAT, PERSON, 41.4, 2.2)
+        await curator.on_feedback("q1", CHAT, PERSON, 50, "fb:7:good")
+        # Not refused out loud: it comes every few seconds.
+        await curator.on_live_location(PERSON, 41.4, 2.2)
+
+    with caplog.at_level("INFO"):
+        asyncio.run(run())
+    assert recorder.messages() == [REFUSAL] * 5
+    assert [a.text for a in recorder.of("answer")] == [REFUSAL]
+    assert len(REFUSAL) <= 200  # Telegram's limit for the text over a button press
+    assert recorder.of("edit_markup") == []
+    assert str(PERSON) not in caplog.text  # a stranger's id is kept nowhere, the log included
+
+
+def test_an_invite_link_is_redeemed_once_and_welcomes():
+    curator, api, recorder = _bot()
+    asyncio.run(curator.on_start(CHAT, PERSON, "the-code"))
+    assert api.calls == [("redeem_invite", str(PERSON), "the-code")]
+    assert recorder.messages() == [WELCOME]
+
+
+def test_a_start_that_cannot_reach_the_api_says_so():
+    curator, _, recorder = _bot(fail_with=httpx2.ConnectError("refused"))
+    asyncio.run(curator.on_start(CHAT, PERSON, "the-code"))
+    assert recorder.messages() == [COMMAND_FAILED]  # not a refusal: the link still works
+
+
+def test_help_and_forget_answer_anyone():
+    # So that someone whose access was withdrawn can find /forget, and use it.
+    curator, api, recorder = _bot(fail_with=NotAdmitted())
+
+    async def run() -> None:
+        await curator.on_help(CHAT, PERSON)
+        await curator.on_forget(CHAT, PERSON)
 
     asyncio.run(run())
     assert api.calls == []
-    assert recorder.drafts() == []
-    assert recorder.messages() == [REFUSAL] * 7
-    assert [a.text for a in recorder.of("answer")] == ["", ""]  # each press answered, silently
-    assert recorder.of("edit_text") == recorder.of("edit_markup") == []
+    assert recorder.messages() == [HELP, FORGET_ASK]
 
 
 def test_new_and_profile_make_one_call_each():
@@ -354,11 +392,11 @@ def test_new_and_profile_make_one_call_each():
     curator, api, recorder = _bot(facts=facts)
 
     async def run() -> None:
-        await curator.on_new(CHAT, ALLOWED)
-        await curator.on_profile(CHAT, ALLOWED)
+        await curator.on_new(CHAT, PERSON)
+        await curator.on_profile(CHAT, PERSON)
 
     asyncio.run(run())
-    assert api.calls == [("new_conversation", str(ALLOWED)), ("profile", str(ALLOWED))]
+    assert api.calls == [("new_conversation", str(PERSON)), ("profile", str(PERSON))]
     assert recorder.messages() == ["New conversation.", "• media: likes photography"]
 
 
@@ -369,7 +407,7 @@ def test_a_failed_command_says_so():
         raise httpx2.ConnectError("refused")
 
     api.profile = boom
-    asyncio.run(curator.on_profile(CHAT, ALLOWED))
+    asyncio.run(curator.on_profile(CHAT, PERSON))
     assert recorder.messages() == [COMMAND_FAILED]
 
 
@@ -378,26 +416,26 @@ def test_a_failed_command_says_so():
 
 def test_a_shared_location_is_one_call_and_no_turn():
     curator, api, recorder = _bot(script=_chunks(["Hola"], every_s=0.1))
-    asyncio.run(curator.on_location(CHAT, ALLOWED, 41.40371, 2.20412))
-    assert api.calls == [("share_location", str(ALLOWED), 41.40371, 2.20412)]  # as sent
+    asyncio.run(curator.on_location(CHAT, PERSON, 41.40371, 2.20412))
+    assert api.calls == [("share_location", str(PERSON), 41.40371, 2.20412)]  # as sent
     assert recorder.messages() == [LOCATION_SAVED]
     assert recorder.drafts() == []
 
 
 def test_a_live_location_update_is_saved_silently():
     curator, api, recorder = _bot()
-    asyncio.run(curator.on_live_location(ALLOWED, 41.40371, 2.20412))
-    assert api.calls == [("share_location", str(ALLOWED), 41.40371, 2.20412)]
+    asyncio.run(curator.on_live_location(PERSON, 41.40371, 2.20412))
+    assert api.calls == [("share_location", str(PERSON), 41.40371, 2.20412)]
     assert recorder.sent == []
 
 
 def test_a_location_the_api_refuses_says_so():
     curator, _, recorder = _bot(fail_with=httpx2.ConnectError("refused"))
-    asyncio.run(curator.on_location(CHAT, ALLOWED, 41.4, 2.2))
+    asyncio.run(curator.on_location(CHAT, PERSON, 41.4, 2.2))
     assert recorder.messages() == [COMMAND_FAILED]
 
     curator, _, recorder = _bot(fail_with=httpx2.ConnectError("refused"))
-    asyncio.run(curator.on_live_location(ALLOWED, 41.4, 2.2))
+    asyncio.run(curator.on_live_location(PERSON, 41.4, 2.2))
     assert recorder.sent == []  # a live update that fails is only logged
 
 
@@ -411,14 +449,14 @@ def test_each_press_is_one_feedback_call_and_marks_its_button():
     curator, api, recorder = _bot()
 
     async def run() -> None:
-        await curator.on_feedback("q1", CHAT, ALLOWED, REPLY_MESSAGE, "fb:7:good")
-        await curator.on_feedback("q2", CHAT, ALLOWED, REPLY_MESSAGE, "fb:7:bad")
+        await curator.on_feedback("q1", CHAT, PERSON, REPLY_MESSAGE, "fb:7:good")
+        await curator.on_feedback("q2", CHAT, PERSON, REPLY_MESSAGE, "fb:7:bad")
 
     asyncio.run(run())
     # The second press sends its own rating; the API replaces the first (test_api.py).
     assert api.calls == [
-        ("feedback", str(ALLOWED), 7, "good"),
-        ("feedback", str(ALLOWED), 7, "bad"),
+        ("feedback", str(PERSON), 7, "good"),
+        ("feedback", str(PERSON), 7, "bad"),
     ]
     assert [a.text for a in recorder.of("answer")] == [RATED, RATED]
     edits = recorder.of("edit_markup")
@@ -434,22 +472,22 @@ def test_each_press_is_one_feedback_call_and_marks_its_button():
 def test_the_same_button_twice_is_still_rated():
     curator, api, recorder = _bot()
     recorder.refuse_edits = True  # Telegram: the keyboard is already as asked
-    asyncio.run(curator.on_feedback("q1", CHAT, ALLOWED, REPLY_MESSAGE, "fb:7:good"))
-    assert api.calls == [("feedback", str(ALLOWED), 7, "good")]
+    asyncio.run(curator.on_feedback("q1", CHAT, PERSON, REPLY_MESSAGE, "fb:7:good"))
+    assert api.calls == [("feedback", str(PERSON), 7, "good")]
     assert [a.text for a in recorder.of("answer")] == [RATED]
 
 
 @pytest.mark.parametrize(
     ("failure", "says"),
     [
-        (_status_error(404), RATING_GONE),  # e.g. after /forget
+        (_status_error(404), RATING_GONE),  # from before a /forget
         (_status_error(500), COMMAND_FAILED),
         (httpx2.ConnectError("refused"), COMMAND_FAILED),
     ],
 )
 def test_a_rating_the_api_refuses_leaves_the_buttons(failure, says):
     curator, api, recorder = _bot(fail_with=failure)
-    asyncio.run(curator.on_feedback("q1", CHAT, ALLOWED, REPLY_MESSAGE, "fb:7:good"))
+    asyncio.run(curator.on_feedback("q1", CHAT, PERSON, REPLY_MESSAGE, "fb:7:good"))
     assert len(api.calls) == 1
     assert [a.text for a in recorder.of("answer")] == [says]
     assert recorder.of("edit_markup") == []
@@ -458,7 +496,7 @@ def test_a_rating_the_api_refuses_leaves_the_buttons(failure, says):
 @pytest.mark.parametrize("data", ["fb:", "fb:x:good", "fb:7:meh", "fb:7", "fb:-7:good"])
 def test_a_malformed_button_makes_no_call(data):
     curator, api, recorder = _bot()
-    asyncio.run(curator.on_feedback("q1", CHAT, ALLOWED, REPLY_MESSAGE, data))
+    asyncio.run(curator.on_feedback("q1", CHAT, PERSON, REPLY_MESSAGE, data))
     assert api.calls == []
     assert [a.text for a in recorder.of("answer")] == [""]
 
@@ -473,8 +511,8 @@ def test_forget_asks_first_and_deletes_nothing_until_confirmed():
     curator, api, recorder = _bot()
 
     async def run() -> None:
-        await curator.on_forget(CHAT, ALLOWED)
-        await curator.on_forget_answer("q1", CHAT, ALLOWED, QUESTION_MESSAGE, FORGET_NO)
+        await curator.on_forget(CHAT, PERSON)
+        await curator.on_forget_answer("q1", CHAT, PERSON, QUESTION_MESSAGE, FORGET_NO)
 
     asyncio.run(run())
     assert api.calls == []
@@ -488,8 +526,8 @@ def test_forget_asks_first_and_deletes_nothing_until_confirmed():
 
 def test_confirmed_forget_is_one_call():
     curator, api, recorder = _bot()
-    asyncio.run(curator.on_forget_answer("q1", CHAT, ALLOWED, QUESTION_MESSAGE, FORGET_YES))
-    assert api.calls == [("forget", str(ALLOWED))]
+    asyncio.run(curator.on_forget_answer("q1", CHAT, PERSON, QUESTION_MESSAGE, FORGET_YES))
+    assert api.calls == [("forget", str(PERSON))]
     assert [a.text for a in recorder.of("answer")] == [""]
     [edit] = recorder.of("edit_text")
     assert (edit.message_id, edit.text, edit.markup) == (QUESTION_MESSAGE, FORGOTTEN, None)
@@ -497,14 +535,14 @@ def test_confirmed_forget_is_one_call():
 
 def test_a_failed_forget_says_so():
     curator, _, recorder = _bot(fail_with=httpx2.ConnectError("refused"))
-    asyncio.run(curator.on_forget_answer("q1", CHAT, ALLOWED, QUESTION_MESSAGE, FORGET_YES))
+    asyncio.run(curator.on_forget_answer("q1", CHAT, PERSON, QUESTION_MESSAGE, FORGET_YES))
     assert [e.text for e in recorder.of("edit_text")] == [COMMAND_FAILED]
 
 
 def test_a_question_that_cannot_be_edited_is_answered_anew():
     curator, _, recorder = _bot()
     recorder.refuse_edits = True
-    asyncio.run(curator.on_forget_answer("q1", CHAT, ALLOWED, QUESTION_MESSAGE, FORGET_YES))
+    asyncio.run(curator.on_forget_answer("q1", CHAT, PERSON, QUESTION_MESSAGE, FORGET_YES))
     assert recorder.messages() == [FORGOTTEN]
 
 
@@ -513,10 +551,10 @@ def test_forget_waits_for_the_turn_in_flight():
     curator, api, recorder = _bot(script=_chunks(["Hola"], every_s=0.1), hold=hold)
 
     async def run() -> None:
-        turn = asyncio.create_task(curator.on_text(CHAT, ALLOWED, 42, "hola"))
+        turn = asyncio.create_task(curator.on_text(CHAT, PERSON, 42, "hola"))
         await asyncio.sleep(0)  # the turn starts and waits before its `done`
         forget = asyncio.create_task(
-            curator.on_forget_answer("q1", CHAT, ALLOWED, QUESTION_MESSAGE, FORGET_YES)
+            curator.on_forget_answer("q1", CHAT, PERSON, QUESTION_MESSAGE, FORGET_YES)
         )
         await asyncio.sleep(0)
         assert [c[0] for c in api.calls] == ["chat"]  # forget is waiting
@@ -530,7 +568,7 @@ def test_forget_waits_for_the_turn_in_flight():
 # --- PTB wiring --------------------------------------------------------------------------------
 
 
-USER = {"id": ALLOWED, "is_bot": False, "first_name": "A"}
+USER = {"id": PERSON, "is_bot": False, "first_name": "A"}
 POINT = {"latitude": 41.40371, "longitude": 2.20412}
 
 
@@ -539,7 +577,8 @@ def _message(chat_type: str, text: str | None = None, **more) -> dict:
     if text is not None:
         message["text"] = text
         if text.startswith("/"):
-            message["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text)}]
+            command = text.split()[0]
+            message["entities"] = [{"type": "bot_command", "offset": 0, "length": len(command)}]
     return message | more
 
 
@@ -572,6 +611,7 @@ def _first_handler(application, update: Update) -> str:
     [
         ("hola", "text"),
         ("/start", "/start"),
+        ("/start kY3_-code", "/start"),  # an invite link, opened
         ("/new", "/new"),
         ("/profile", "/profile"),
         ("/forget", "/forget"),
@@ -581,6 +621,23 @@ def _first_handler(application, update: Update) -> str:
 )
 def test_private_messages_reach_their_handler(application, text, runs):
     assert _first_handler(application, _update(application.bot, "private", text)) == runs
+
+
+@pytest.mark.parametrize(("text", "code"), [("/start kY3_-code", "kY3_-code"), ("/start", "")])
+def test_start_hands_over_the_links_code(text, code):
+    application = ApplicationBuilder().token("123:not-a-real-token").build()
+    application.bot._bot_user = User(123, "Curator", is_bot=True, username="curator_bot")
+    curator, api, _ = _bot()
+    add_handlers(application, curator)
+    update = _update(application.bot, "private", text)
+    start = application.handlers[0][0]
+
+    async def run() -> None:
+        context = ContextTypes.DEFAULT_TYPE(application)
+        await start.handle_update(update, application, start.check_update(update), context)
+
+    asyncio.run(run())
+    assert api.calls == [("redeem_invite", str(PERSON), code)]
 
 
 @pytest.mark.parametrize("chat_type", ["group", "supergroup"])
@@ -659,13 +716,16 @@ def test_compose_gives_the_bot_its_own_settings_and_no_other_clients_key():
     assert blanked == {"CURATOR_API_KEY", "CLI_API_KEY", "TELEGRAM_BOT_TOKEN"}
 
 
-def test_settings_read_the_allowlist_as_ids(monkeypatch):
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
-    monkeypatch.setenv("CURATOR_API_KEY", "secret")
-    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "1001, 2002")
-    settings = BotSettings(_env_file=None)
-    assert settings.telegram_allowed_users == {1001, 2002}
-    assert settings.curator_api_url == "http://127.0.0.1:8000"
+def test_the_bot_logs_no_request_urls(monkeypatch):
+    # One carries the bot's token, the other the person's Telegram id.
+    monkeypatch.setattr(
+        telegram_bot, "build_application", lambda _: SimpleNamespace(run_polling=list)
+    )
+    monkeypatch.setattr(telegram_bot, "BotSettings", lambda: None)
+    loggers = [logging.getLogger(name) for name in ("httpx", "httpx2")]
+    for logger in loggers:
+        monkeypatch.setattr(logger, "level", logging.NOTSET)
 
-    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "")
-    assert BotSettings(_env_file=None).telegram_allowed_users == frozenset()
+    telegram_bot.main()
+
+    assert [logger.isEnabledFor(logging.INFO) for logger in loggers] == [False, False]

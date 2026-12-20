@@ -3,9 +3,9 @@
 import asyncio
 import re
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
@@ -19,13 +19,21 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from art_curator.agent import admission
 from art_curator.agent.location import Point
 from art_curator.agent.loop import Turn, curator_for
 from art_curator.agent.prompt import local_today
 from art_curator.agent.store import ConversationStore, StoredConversation
 from art_curator.agent.tools import to_json
 from art_curator.api.auth import key_hash, new_key
-from art_curator.clients.api import ChatFailed, CuratorApi, ReplyDone, TextChunk, ToolStatus
+from art_curator.clients.api import (
+    ChatFailed,
+    CuratorApi,
+    NotAdmitted,
+    ReplyDone,
+    TextChunk,
+    ToolStatus,
+)
 from art_curator.config import CLIENT_NAME, Effort, get_settings
 from art_curator.db.models import LlmCall
 from art_curator.db.session import get_engine, get_sessionmaker
@@ -56,6 +64,10 @@ from art_curator.obs import telemetry
 from art_curator.obs.turn_traces import erase_forgotten, trace_recorder
 
 app = typer.Typer(no_args_is_help=True)
+invite_app = typer.Typer(no_args_is_help=True, help="Invites to the HTTP API (ADR 0003).")
+user_app = typer.Typer(no_args_is_help=True, help="Who the HTTP API admits (ADR 0003).")
+app.add_typer(invite_app, name="invite")
+app.add_typer(user_app, name="user")
 
 SMOKE_PROMPT = "Reply with the single word: ok"
 
@@ -1245,7 +1257,9 @@ def chat(
     With --api, the same conversation goes through the HTTP API, as any other client's would: the
     same user, so a conversation begun in-process carries on over HTTP. The line after each reply
     then gives only the tool rounds and the reply's message id (costs stay on the server), and
-    /good and /bad rate the last reply of this session.
+    /good and /bad rate the last reply of this session. The API answers only users it has
+    admitted: one who has talked in-process is, and `user admit cli NAME` admits another. /forget
+    ends that too.
 
     With --at, the point is shared before the first message, so it is on the conversation that
     message joins: the open one, or a new one. /new and /forget end that conversation, and the
@@ -1372,8 +1386,17 @@ def _chat_over_api(url: str, user: str, day: date | None, at: Point | None) -> N
                         last_reply = runner.run(_api_command(api, user, last_reply, text))
                     else:
                         last_reply = runner.run(_api_turn(api, user, text, day))
+                except NotAdmitted:
+                    raise
                 except Exception as exc:  # the server saved nothing of a failed turn
                     typer.echo(f"error: {type(exc).__name__}: {exc}")
+        except NotAdmitted:
+            typer.echo(
+                f"The API does not admit {user!r}. To admit them: "
+                f"`art_curator.cli user admit {CLI_CLIENT} {user}`",
+                err=True,
+            )
+            raise typer.Exit(1) from None
         finally:
             runner.run(api.aclose())
 
@@ -1417,7 +1440,7 @@ async def _api_command(
         typer.echo("\n".join(f"  [{f.id}] {f.topic}: {f.fact}" for f in facts) or "Nothing yet.")
     elif command == "/forget":
         await api.forget(user)
-        typer.echo(FORGOTTEN)
+        typer.echo(f"{FORGOTTEN} The API no longer admits {user!r}.")
         return None
     else:
         typer.echo(CHAT_HELP)
@@ -1465,6 +1488,66 @@ def api_key(
         "Its entry in the API's API_CLIENT_KEYS (comma-separated; replaces any entry of the same "
         f"name; restart the API after):\n\n  {name}:{key_hash(key)}"
     )
+
+
+def _expiry(value: str) -> timedelta:
+    """`--expires`: a number of days or hours, as `7d` or `12h`."""
+    if not (match := re.fullmatch(r"([1-9]\d{0,2})([dh])", value)):
+        raise typer.BadParameter(f"{value!r}: a number of days or hours, as 7d or 12h")
+    number = int(match[1])
+    return timedelta(days=number) if match[2] == "d" else timedelta(hours=number)
+
+
+async def _in_transaction[T](work: Callable[[AsyncSession], Awaitable[T]]) -> T:
+    """Run `work` in one transaction on a pool of its own, for a command that does only that."""
+    try:
+        async with get_sessionmaker()() as session, session.begin():
+            return await work(session)
+    finally:
+        await get_engine().dispose()
+
+
+@invite_app.command("create")
+def invite_create(
+    expires: Annotated[
+        timedelta,
+        typer.Option(parser=_expiry, metavar="7d|12h", help="How long the code works, unused."),
+    ] = "7d",  # type: ignore[assignment]  # read by the parser, like an option typed in
+    note: Annotated[
+        str | None,
+        typer.Option(help="A short reminder of who it is for, kept until they are forgotten."),
+    ] = None,
+) -> None:
+    """Make an invite code, which admits one person, once, through any client of the HTTP API.
+    Only its hash is stored: the code is shown once."""
+    code = asyncio.run(_in_transaction(lambda s: admission.create_invite(s, expires, note)))
+    until = datetime.now().astimezone() + expires
+    typer.echo(f"The code, for one person, until {until:%Y-%m-%d %H:%M %Z}:\n\n  {code}")
+
+
+ClientName = Annotated[
+    str, typer.Argument(help="The client, as API_CLIENT_KEYS lists it: telegram, cli.")
+]
+ClientsUser = Annotated[str, typer.Argument(help="The client's own id for the person.")]
+
+
+@user_app.command("admit")
+def user_admit(client: ClientName, user: ClientsUser) -> None:
+    """Admit someone without an invite, or again after `user revoke`."""
+    if not CLIENT_NAME.fullmatch(client):
+        raise typer.BadParameter(f"{client!r} is no client's name", param_hint="CLIENT")
+    admitted = asyncio.run(_in_transaction(lambda s: admission.admit(s, client, user)))
+    typer.echo(f"{client} {user}: " + ("was already admitted" if admitted is None else "admitted"))
+
+
+@user_app.command("revoke")
+def user_revoke(client: ClientName, user: ClientsUser) -> None:
+    """Refuse someone from their next request on. What is stored about them stays, and they can
+    still have it forgotten."""
+    if not asyncio.run(_in_transaction(lambda s: admission.revoke(s, client, user))):
+        typer.echo(f"{client} has no user {user}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"{client} {user}: revoked")
 
 
 @app.command("purge-pages")

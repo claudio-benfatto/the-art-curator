@@ -1,5 +1,5 @@
 ---
-status: accepted (2026-12-19); stage 1 in progress, steps 1 and 2 built, see Plan
+status: accepted (2026-12-19); stage 1 in progress, steps 1 to 3 built, see Plan
 ---
 
 # Clients authenticate with their own key; people are admitted by invite
@@ -107,7 +107,8 @@ Four rules keep it that way:
   is no oracle. Someone already admitted who sends a code succeeds and the code stays unused; a
   revoked person who redeems a valid one is admitted again (`revoked_at` is cleared). For
   Telegram, Telegram sends the bot `/start <code>` when the person opens the link, and the bot
-  forwards it. `/start` without a code, from someone not admitted, gets the refusal line.
+  forwards it. `/start` without a code, from someone not admitted, gets the refusal line: the bot
+  sends an empty code, which admits nobody and so only asks whether the person is admitted.
 - **Revocation.** `cli user revoke CLIENT USER` sets `users.revoked_at`; the next request is a 403.
   `cli user admit CLIENT USER` admits without a code (the `cli` client's users, bootstrapping
   Claudio's own Telegram id, moving the current allowlist over).
@@ -184,7 +185,8 @@ admission, before the stream starts, so they can still set a status code and no 
 - **`clients/`**: `CuratorApi` sends the key, no `client`, and raises a typed error for 403
   `not_admitted`, 429 and 503. The bot drops `TELEGRAM_ALLOWED_USERS` and the refusal log of
   strangers' ids; `/start <code>` calls the admission route; the three errors become three fixed
-  lines. It still keeps no state. A stranger's message now costs one API request and one indexed
+  lines. It still keeps no state. `/help` and `/forget`'s question answer
+  anyone, with no request, so a revoked person can find `/forget` and use it. A stranger's message now costs one API request and one indexed
   lookup instead of zero; if that is ever a problem, the bot can remember refusals in memory for
   a few minutes.
 - **`cli`**: `api-key`, `invite create`, `user admit`, `user revoke`, run where the database is
