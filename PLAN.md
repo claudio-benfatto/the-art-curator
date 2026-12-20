@@ -165,7 +165,7 @@ All 20 resolve; 18 have a crawlable URL — ProjecteSD (blank profile URL) and #
 | **P4** | Telegram bot | Streamed replies, location, 👍/👎, `/forget`: a live phone session where drafts stream, a shared location ranks from that point, each press is one `feedback` row, `/forget` leaves no rows, and cost stays within 2× § 6 (`docs/phases/p4.md`) |
 | **P5** | `build_itinerary` | Ordered itinerary + working maps link |
 | **P6** | Nightly scheduler + `venue_pages` purge | Unattended refresh; cache ≤7 days |
-| **P7** | Move to AWS (RDS/Aurora, scheduled jobs) via Terraform | `terraform apply` from clean builds the environment; app is a connection-string swap |
+| **P7** | Move to AWS (RDS/Aurora, scheduled jobs) via Terraform, with ADR 0003's stage 2: API and bot in private subnets, the bot's token and key in Secrets Manager, log retention, a Bedrock budget alarm | `terraform apply` from clean builds the environment; app is a connection-string swap; only the bot can reach the API |
 
 **P3 is the real checkpoint.** If the curator isn't good over 20 venues, scaling won't fix it.
 

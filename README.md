@@ -75,7 +75,7 @@ The bot is another client of the same API: each message you send it is one `POST
    uv run python -m art_curator.cli invite create --note "who it is for"   # --expires 12h; 7d by default
    ```
 
-   It prints a code once. Send the person `https://t.me/<your bot's username>?start=<code>`: opening the link and pressing Start lets them in. Each code admits one person. To take that back, `uv run python -m art_curator.cli user revoke telegram <their Telegram id>`; `user admit` with the same arguments lets someone in without a code.
+   It prints a code once. Send the person `https://t.me/<your bot's username>?start=<code>`: opening the link and pressing Start lets them in. Each code admits one person; opening a used or expired link gets a line that says so. To take that back, `uv run python -m art_curator.cli user revoke telegram <their Telegram id>`; `user admit` with the same arguments lets someone in without a code.
 
    Two limits hold until midnight in Barcelona: each person may send `USER_TURNS_PER_DAY` messages (20), and once everyone's chat has cost `CHAT_BUDGET_USD_PER_DAY` ($3, ~40 exchanges) the bot answers nobody. Either way the bot says to come back tomorrow, and no model is called. To give one person more or fewer turns, `uv run python -m art_curator.cli user limit telegram <their Telegram id> 50`, from their next message; `default` in place of the number puts them back on `USER_TURNS_PER_DAY`. The budget still holds for them. In-process `cli chat` spends the same budget without being stopped by it; `eval-curation` does not spend it.
 
