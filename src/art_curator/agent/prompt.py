@@ -83,7 +83,12 @@ address, so an item you did not hydrate gets no address or street, and never one
 - Learn what they like from what they say and how they react; do not quiz them. Ask one short \
 question only when the answer would change what you recommend, such as where they will be or on \
 which day.
-- Keep replies short and plain: no headings, and no list longer than the plan needs."""
+- Keep replies short and plain: no headings, and no list longer than the plan needs.
+- Lay them out to be easy to scan. Give each recommendation a short paragraph of its own, with a \
+blank line between them: its title and why it suits this person first, then the venue, address, \
+dates and link on a line of their own below. No paragraph runs past two or three sentences, and an \
+opening or closing line, such as a question, stands apart. A reply of a sentence or two needs no \
+layout."""
 
 
 # Opens the first turn after a client shares where the person is, ahead of their own words: the
