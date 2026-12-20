@@ -79,24 +79,35 @@ class Sent:
     text: str
     markup: InlineKeyboardMarkup | None = None
     message_id: int | None = None  # the message an edit is on
+    parse_mode: str | None = None
 
 
 @dataclass
 class Recorder:
     """Stands in for PTB's `Bot`: records each call and when it happened. `refuse_edits` makes
-    every edit fail as Telegram's "message is not modified" would."""
+    every edit fail as Telegram's "message is not modified" would; `refuse_html` makes every
+    HTML message and draft fail as unparsable HTML would."""
 
     clock: Clock
     sent: list[Sent] = field(default_factory=list)
     refuse_edits: bool = False
+    refuse_html: bool = False
 
-    async def send_message_draft(self, chat_id: int, draft_id: int, text: str | None = None):
+    def _check_parse_mode(self, parse_mode: str | None) -> None:
+        if self.refuse_html and parse_mode == "HTML":
+            raise BadRequest("Bad Request: can't parse entities: unexpected end tag at byte 9")
+
+    async def send_message_draft(
+        self, chat_id: int, draft_id: int, text: str | None = None, parse_mode=None
+    ):
         assert chat_id == CHAT and draft_id != 0
-        self.sent.append(Sent(self.clock.now, "draft", text or ""))
+        self._check_parse_mode(parse_mode)
+        self.sent.append(Sent(self.clock.now, "draft", text or "", parse_mode=parse_mode))
         return True
 
-    async def send_message(self, chat_id: int, text: str, reply_markup=None):
-        self.sent.append(Sent(self.clock.now, "message", text, reply_markup))
+    async def send_message(self, chat_id: int, text: str, reply_markup=None, parse_mode=None):
+        self._check_parse_mode(parse_mode)
+        self.sent.append(Sent(self.clock.now, "message", text, reply_markup, parse_mode=parse_mode))
 
     async def edit_message_text(self, text: str, chat_id: int, message_id: int, reply_markup=None):
         if self.refuse_edits:
@@ -274,6 +285,36 @@ def test_the_reply_carries_buttons_that_rate_it():
     assert labels == ["👍", "👎"]
     data = [b.callback_data for b in reply.markup.inline_keyboard[0]]
     assert [parse_feedback(d) for d in data] == [(DONE.message_id, "good"), (7, "bad")]
+
+
+def test_the_reply_and_its_draft_go_as_html_from_the_models_markdown():
+    chunks = ["**Fundació Miró** ", "& *friends*"]
+    curator, _, recorder = _bot(script=_chunks(chunks, every_s=1.5))
+    _say(curator, "what's on?")
+    html = "<b>Fundació Miró</b> &amp; <i>friends</i>"
+    assert recorder.messages() == [html]
+    assert recorder.of("message")[0].parse_mode == "HTML"
+    # A draft caught between the markers shows them as they are, escaped.
+    assert [d.text for d in recorder.drafts()] == ["", "<b>Fundació Miró</b> ", html]
+    assert {d.parse_mode for d in recorder.drafts()} == {"HTML"}
+
+
+def test_html_telegram_cannot_parse_goes_again_as_plain_text(caplog):
+    curator, _, recorder = _bot(script=_chunks(["**a *b** c*"], every_s=1.5))
+    recorder.refuse_html = True
+    with caplog.at_level("WARNING", logger="art_curator.clients.telegram_bot"):
+        _say(curator, "what's on?")
+    assert recorder.messages() == ["**a *b** c*"]
+    assert recorder.of("message")[0].parse_mode is None
+    assert recorder.of("message")[0].markup is not None  # the buttons survive the fallback
+    assert "reply sent as plain text" in caplog.text
+
+
+def test_fixed_lines_stay_plain_text():
+    curator, _, recorder = _bot(script=[], fail=ChatFailed("boom"))
+    _say(curator, "hola")
+    assert recorder.messages() == [ERROR_LINE]
+    assert recorder.of("message")[0].parse_mode is None
 
 
 def test_a_long_reply_arrives_as_two_messages():
