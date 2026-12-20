@@ -39,6 +39,7 @@ from art_curator.clients.telegram_bot import (
     FORGET_YES,
     FORGOTTEN,
     HELP,
+    INVITE_REFUSED,
     LOCATION_SAVED,
     LOOKING,
     MESSAGE_LIMIT,
@@ -380,6 +381,14 @@ def test_an_invite_link_is_redeemed_once_and_welcomes():
     asyncio.run(curator.on_start(CHAT, PERSON, "the-code"))
     assert api.calls == [("redeem_invite", str(PERSON), "the-code")]
     assert recorder.messages() == [WELCOME]
+
+
+def test_a_refused_invite_link_says_the_link_is_the_problem():
+    # Used, expired or unknown: the API does not say which, so neither does the bot.
+    curator, api, recorder = _bot(fail_with=NotAdmitted())
+    asyncio.run(curator.on_start(CHAT, PERSON, "a-used-code"))
+    assert api.calls == [("redeem_invite", str(PERSON), "a-used-code")]
+    assert recorder.messages() == [INVITE_REFUSED]
 
 
 def test_a_start_that_cannot_reach_the_api_says_so():

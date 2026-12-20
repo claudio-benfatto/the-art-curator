@@ -1,5 +1,5 @@
 ---
-status: accepted (2026-12-19); stage 1 in progress, steps 1 to 4 built, see Plan
+status: accepted (2026-12-19); stage 1 done (2026-12-20), see Plan
 ---
 
 # Clients authenticate with their own key; people are admitted by invite
@@ -241,6 +241,29 @@ step 3 lands. Someone on the allowlist who never wrote to the bot needs `cli use
 The cap and the budget start at 20 turns a person and $3 in total a day. $3 is ~40 exchanges, so two
 people at their cap use it up; step 5 is the time to revisit both. One person's cap can be changed
 without changing everyone's: `cli user limit`.
+
+**Step 5, live (2026-12-20)**, on a phone through the bot, against the Compose stack at migration
+0016 (step 4's build), Opus 4.6 at effort `medium`. Each step was checked in the database and the
+API's log:
+
+- **Invite.** A code from `cli invite create`, opened as a `t.me` link, admitted the person (first
+  on step 3's build, then again below on step 4's).
+- **Chat and the cap.** With `cli user limit telegram <id> 3`, three messages were answered and
+  the fourth got a 429 and the bot's daily-limit line; `turns_today` stopped at 3 and no model call
+  followed the refusal. The three turns made 6 chat calls, no errors, **$0.172**: $0.057 an
+  exchange, under § 6's $0.078.
+- **Revoke.** After `cli user revoke`, a message got a 403 and the refusal line, with no model call.
+- **Forget.** `/forget` while revoked answered 204 and left no `users`, `invites`, conversation,
+  profile or feedback row. Langfuse Cloud refused to delete the 6 traces (403): the project's key
+  still lacks `traces:delete` (p4.md, PR 42). They stay queued until the key is replaced.
+- **Coming back.** Opening the used link again got the same 403. The bot answered it with the
+  private-bot line, which did not say the link was the problem, so a refused `/start <code>` now
+  gets a line of its own (`INVITE_REFUSED`). It still cannot tell used, expired and unknown codes
+  apart, because the API does not. A new code admitted the person again, with no turns counted.
+
+Each works, which meets step 5's done-when, at 3 exchanges and $0.17 rather than the ~$0.80
+estimated. One run of three exchanges does not justify changing the cap or the budget: at the
+measured rate $3 is ~50 exchanges a day.
 
 ## Sources checked (2026-12-13)
 

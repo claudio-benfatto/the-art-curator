@@ -79,6 +79,12 @@ REFUSAL = (
     "Sorry, this is a private bot: you need an invite link to talk to it, and each link works "
     "once, for a limited time. /forget deletes anything I kept about you."
 )
+# To an invite link the API refuses. The API answers unknown, used and expired codes alike (ADR
+# 0003), so this line cannot tell them apart either; it only says the link was the problem.
+INVITE_REFUSED = (
+    "This invite link doesn't work: it has been used already, or it has expired. "
+    "Ask whoever sent it to you for a new one. /forget deletes anything I kept about you."
+)
 # The API's two daily limits: this person's turns, and what everyone's chat may cost.
 DAILY_LIMIT = "That's all the messages I can answer for you today. Write to me again tomorrow."
 BUDGET_SPENT = "I've answered all I can for everyone today. Write to me again tomorrow."
@@ -286,11 +292,12 @@ class TelegramCurator:
 
     async def on_start(self, chat_id: int, user_id: int, code: str) -> None:
         """`/start`, with the invite code of the link that was opened, or an empty one: the API
-        then only says whether the person is admitted already."""
+        then only says whether the person is admitted already. A refused link gets its own line,
+        so that whoever opened it knows the link, not the bot, is what stopped them."""
         try:
             await self._api.redeem_invite(str(user_id), code)
         except NotAdmitted:
-            await self._sender.send_message(chat_id, REFUSAL)
+            await self._sender.send_message(chat_id, INVITE_REFUSED if code else REFUSAL)
             return
         except httpx2.HTTPError:
             log.exception("/start failed")
