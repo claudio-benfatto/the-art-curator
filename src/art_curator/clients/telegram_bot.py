@@ -20,8 +20,9 @@ deleted.
 
 The bot keeps no state of its own and polls Telegram (no inbound port). It reads its settings
 from env / `.env`, not from `config.py`: a client never imports the backend (CLAUDE.md § 3).
-Replies are plain text, no `parse_mode`: a stray `*` from the model would make Telegram's
-Markdown parser refuse the whole message.
+The model's reply, and its draft, go as HTML converted from its Markdown (`telegram_format`), so
+`**bold**` shows bold, not as asterisks; if Telegram cannot parse that HTML, the same reply goes as
+plain text (`send_markdown`). The bot's own fixed lines are plain text.
 """
 
 import asyncio
@@ -35,8 +36,8 @@ import httpx2
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ChatType, MessageLimit
-from telegram.error import TelegramError
+from telegram.constants import ChatType, MessageLimit, ParseMode
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -57,6 +58,7 @@ from art_curator.clients.api import (
     TextChunk,
     ToolStatus,
 )
+from art_curator.clients.telegram_format import to_telegram_html
 
 log = logging.getLogger(__name__)
 
@@ -173,11 +175,15 @@ class Sender(Protocol):
     """The Bot API methods the bot uses: PTB's `Bot`, or a recorder in tests."""
 
     async def send_message_draft(
-        self, chat_id: int, draft_id: int, text: str | None = None
+        self, chat_id: int, draft_id: int, text: str | None = None, parse_mode: str | None = None
     ) -> bool: ...
 
     async def send_message(
-        self, chat_id: int, text: str, reply_markup: InlineKeyboardMarkup | None = None
+        self,
+        chat_id: int,
+        text: str,
+        reply_markup: InlineKeyboardMarkup | None = None,
+        parse_mode: str | None = None,
     ) -> object: ...
 
     async def edit_message_text(
@@ -195,6 +201,19 @@ class Sender(Protocol):
     async def answer_callback_query(
         self, callback_query_id: str, text: str | None = None
     ) -> bool: ...
+
+
+async def send_markdown(send: Callable[..., Awaitable[object]], markdown: str, **kwargs) -> None:
+    """Call `send` (a `Sender`'s `send_message` or `send_message_draft`) with `markdown` as
+    Telegram HTML, and `kwargs`. If Telegram cannot parse the HTML (markers that cross, see
+    `telegram_format`), send `markdown` again as plain text: asterisks beat no reply."""
+    try:
+        await send(text=to_telegram_html(markdown), parse_mode=ParseMode.HTML, **kwargs)
+    except BadRequest as exc:
+        if "can't parse entities" not in exc.message.lower():
+            raise
+        log.warning("reply sent as plain text: %s", exc)
+        await send(text=markdown, **kwargs)
 
 
 def split_reply(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
@@ -261,7 +280,12 @@ class Draft:
                 return
             text = self._wanted
             try:
-                await self._sender.send_message_draft(self._chat_id, self._draft_id, text)
+                await send_markdown(
+                    self._sender.send_message_draft,
+                    text,
+                    chat_id=self._chat_id,
+                    draft_id=self._draft_id,
+                )
             except TelegramError as exc:  # a lost draft costs nothing: the final message follows
                 log.warning("draft not sent: %s", exc)
             self._shown, self._sent_at = text, now
@@ -464,12 +488,17 @@ class TelegramCurator:
         if done is None:
             await self._sender.send_message(chat_id, failure)
             return
+        # Split before converting: HTML is never cut inside a tag, and Telegram's limit counts
+        # the text without its tags, which is shorter than the Markdown it came from.
         *parts, last = split_reply(reply.strip() or NO_REPLY)
         for part in parts:
-            await self._sender.send_message(chat_id, part)
+            await send_markdown(self._sender.send_message, part, chat_id=chat_id)
         # The buttons go under the last part only: the reply is rated as a whole.
-        await self._sender.send_message(
-            chat_id, last, reply_markup=feedback_keyboard(done.message_id)
+        await send_markdown(
+            self._sender.send_message,
+            last,
+            chat_id=chat_id,
+            reply_markup=feedback_keyboard(done.message_id),
         )
         # The P4 sign-off's latency numbers. `queued` is how long the message waited for the
         # same person's previous turn; the other three count from this turn's start, as P3's
