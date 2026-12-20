@@ -1,4 +1,4 @@
-"""A client of the curator's HTTP API (`api/main.py`), for one client name and one deployment.
+"""A client of the curator's HTTP API (`api/main.py`), for one client's key and one deployment.
 
 `chat` reads `POST /chat`'s Server-Sent Events as they arrive and yields them as `ToolStatus`,
 `TextChunk` and a last `ReplyDone`; an `error` event raises `ChatFailed`. The rest are one request
@@ -58,20 +58,19 @@ class ProfileFact:
 
 
 class CuratorApi:
-    """`async with CuratorApi(url, token, client="cli") as api:` and then one call per action."""
+    """`async with CuratorApi(url, key) as api:` and then one call per action. The key is the
+    client's own, and decides whose users `user` names."""
 
     def __init__(
         self,
         base_url: str,
-        token: str,
+        key: str,
         *,
-        client: str,
         transport: httpx2.AsyncBaseTransport | None = None,  # tests: the app in-process
     ) -> None:
-        self._client = client
         self._http = httpx2.AsyncClient(
             base_url=base_url,
-            headers={"Authorization": f"Bearer {token}"},
+            headers={"Authorization": f"Bearer {key}"},
             timeout=httpx2.Timeout(30.0, read=READ_TIMEOUT_S),
             transport=transport,
         )
@@ -94,7 +93,7 @@ class CuratorApi:
         self, user: str, text: str, *, today: date | None = None
     ) -> AsyncIterator[ChatEvent]:
         """Send `text` as `user`'s next message and yield the reply as it comes."""
-        body: dict[str, Any] = {"client": self._client, "user": user, "text": text}
+        body: dict[str, Any] = {"user": user, "text": text}
         if today is not None:
             body["today"] = today.isoformat()
         async with self._http.stream("POST", "/chat", json=body) as response:
@@ -128,7 +127,7 @@ class CuratorApi:
     async def feedback(self, user: str, message_id: int, rating: Literal["good", "bad"]) -> None:
         response = await self._http.post(
             "/feedback",
-            json={"client": self._client, "user": user, "message_id": message_id, "rating": rating},
+            json={"user": user, "message_id": message_id, "rating": rating},
         )
         response.raise_for_status()
 
@@ -148,7 +147,7 @@ class CuratorApi:
         response.raise_for_status()
 
     def _user_path(self, user: str) -> str:
-        return f"/users/{quote(self._client, safe='')}/{quote(user, safe='')}"
+        return f"/users/{quote(user, safe='')}"
 
 
 async def _server_sent_events(response: httpx2.Response) -> AsyncIterator[tuple[str, Any]]:

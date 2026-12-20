@@ -418,9 +418,9 @@ class Place(Base):
 
 
 class User(Base):
-    """Someone talking to the curator, as a client knows them. `client` is an opaque string the
-    client picks ("cli", say) and `external_id` its id for the person: the backend never learns
-    what the client is (CLAUDE.md § 3)."""
+    """Someone talking to the curator, as a client knows them. `client` is an opaque string, the
+    name the client's API key is listed under ("cli", say), and `external_id` its id for the
+    person: the backend never learns what the client is (CLAUDE.md § 3)."""
 
     __tablename__ = "users"
 

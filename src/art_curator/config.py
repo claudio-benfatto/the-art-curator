@@ -1,5 +1,6 @@
 """All configuration comes from the environment (or `.env`). Nothing else reads env vars."""
 
+import re
 from functools import lru_cache
 from typing import Annotated, Literal
 
@@ -37,6 +38,10 @@ _USUAL_PROVIDER: dict[str, Provider] = {
     "embed_model": "bedrock-embed",
     "judge_model": "bedrock-converse",
 }
+
+# What a client may be called in API_CLIENT_KEYS, and the hash of its key there.
+CLIENT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
+KEY_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class Settings(BaseSettings):
@@ -109,11 +114,35 @@ class Settings(BaseSettings):
     # Declared after the settings it checks, so its validator sees them (`_langfuse_is_complete`).
     langfuse: Literal["off", "local", "cloud"] = "off"
 
-    # The one bearer token every client of the HTTP API sends (`api/main.py`). Unset, the API
-    # refuses to start: there is no unauthenticated mode, even on localhost.
-    api_token: SecretStr | None = None
+    # Who may call the HTTP API (`api/auth.py`): client name -> SHA-256 of its key, written
+    # `name:hash,name:hash`. The name is what `users.client` says, so renaming a client loses its
+    # users. Empty, the API refuses to start: there is no unauthenticated mode, even on localhost.
+    api_client_keys: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
+    # The key `cli chat --api` sends. The API never reads it.
+    cli_api_key: SecretStr | None = None
 
-    @field_validator("api_token", mode="before")
+    @field_validator("api_client_keys", mode="before")
+    @classmethod
+    def _parse_client_keys(cls, v: object) -> object:
+        """`name:hash,...` becomes a dict. An entry that could not work is refused here: a key
+        pasted instead of its hash, one client listed twice, or one key shared by two."""
+        if not isinstance(v, str):
+            return v
+        keys: dict[str, str] = {}
+        for entry in filter(None, (part.strip() for part in v.split(","))):
+            name, _, sha256 = entry.partition(":")
+            if not CLIENT_NAME.fullmatch(name) or not KEY_SHA256.fullmatch(sha256):
+                raise ValueError(
+                    "each entry is NAME:SHA256, the line `art_curator.cli api-key NAME` prints"
+                )
+            if name in keys:
+                raise ValueError(f"{name} is listed twice")
+            if sha256 in keys.values():
+                raise ValueError(f"{name} has another client's key: the key decides the client")
+            keys[name] = sha256
+        return keys
+
+    @field_validator("cli_api_key", mode="before")
     @classmethod
     def _blank_is_unset(cls, v: str | None) -> str | None:
         return v or None
@@ -176,7 +205,7 @@ class Settings(BaseSettings):
         return v
 
     # Field validators rather than a model validator: a refusal then quotes only the one value it
-    # is about, never the whole input with API_TOKEN and the Langfuse secret in it.
+    # is about, never the whole input with CLI_API_KEY and the Langfuse secret in it.
     @field_validator("langfuse")
     @classmethod
     def _langfuse_is_complete(cls, v: str, info: ValidationInfo) -> str:

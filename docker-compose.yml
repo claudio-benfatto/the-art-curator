@@ -10,7 +10,8 @@
 #
 # Every port is bound to 127.0.0.1 and every credential is a local-only dev value.
 # Values are hardcoded rather than read via ${VAR}: Compose interpolates from the same .env the
-# app reads, and Langfuse's generic names (DATABASE_URL, SALT, ...) would collide with ours.
+# app reads, and Langfuse's generic names (DATABASE_URL, SALT, ...) would collide with ours. The
+# bot's are the exception: it takes its own few from .env by name.
 name: art-curator
 
 services:
@@ -34,9 +35,11 @@ services:
       retries: 10
 
   # --- The HTTP API (POST /chat and the rest; `api/main.py`) -------------------------------------
-  # Settings come from .env like the CLI's (API_TOKEN must be set there, or the API will not
-  # start); only what differs inside the network is overridden here. Bedrock calls use your AWS
-  # credentials, mounted read-only: set AWS_PROFILE in .env if they are not the default profile.
+  # Settings come from .env like the CLI's (API_CLIENT_KEYS must be set there, or the API will not
+  # start); only what differs inside the network is overridden here. The API checks keys against
+  # hashes, so the other clients' keys in .env are blanked; OPS_API_KEY stays, for the healthcheck.
+  # Bedrock calls use your AWS credentials, mounted read-only: set AWS_PROFILE in .env if they are
+  # not the default profile.
   # Migrations still run from the host (`uv run alembic upgrade head`).
   api:
     build: &app-build
@@ -52,12 +55,15 @@ services:
       DATABASE_URL: postgresql+asyncpg://art_curator:art_curator@db:5432/art_curator
       # LANGFUSE=local reaches the `langfuse` service by name from here; cloud is unaffected.
       LANGFUSE_LOCAL_BASE_URL: http://langfuse:3000
+      CURATOR_API_KEY: ""
+      CLI_API_KEY: ""
+      TELEGRAM_BOT_TOKEN: ""
     volumes:
       - ${HOME}/.aws:/root/.aws:ro
     ports:
       - 127.0.0.1:8000:8000
     # Healthy once GET /health answers 200: the API is up and the database migrated. /health wants
-    # the token like every route; the image has no curl, so Python asks.
+    # a key like every route; the image has no curl, so Python asks.
     healthcheck:
       test:
         - CMD
@@ -66,7 +72,7 @@ services:
         - >-
           import os, urllib.request;
           urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8000/health",
-          headers={"Authorization": "Bearer " + os.environ["API_TOKEN"]}), timeout=3)
+          headers={"Authorization": "Bearer " + os.environ["OPS_API_KEY"]}), timeout=3)
       interval: 10s
       timeout: 5s
       retries: 6
@@ -74,19 +80,19 @@ services:
 
   # --- The Telegram bot (`clients/telegram_bot.py`) ----------------------------------------------
   # A client of the API, as `cli chat --api` is: same image, another command. It polls Telegram,
-  # so it opens no port. From .env it needs TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS and the
-  # API_TOKEN the API checks. No AWS credentials and no database: only the API reaches those.
+  # so it opens no port. No AWS credentials and no database: only the API reaches those. It gets
+  # the variables listed here and not all of .env, which holds the other clients' keys.
   bot:
     build: *app-build
     command: ["python", "-m", "art_curator.clients.telegram_bot"]
     depends_on:
       api:
         condition: service_healthy
-    env_file:
-      - path: .env
-        required: false
     environment:
       CURATOR_API_URL: http://api:8000
+      CURATOR_API_KEY: ${CURATOR_API_KEY:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_ALLOWED_USERS: ${TELEGRAM_ALLOWED_USERS:-}
 
   # --- Langfuse (optional trace UI; OTel + llm_calls stand alone without it) ---------------------
   # Trimmed from upstream's docker-compose.yml for v4. Starts only when targeted by name.

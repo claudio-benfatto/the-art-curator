@@ -3,9 +3,12 @@
 
 import asyncio
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import httpx2
 import pytest
+import yaml
+from pydantic import ValidationError
 from telegram import Bot, InlineKeyboardMarkup, Update, User
 from telegram.error import BadRequest
 from telegram.ext import ApplicationBuilder
@@ -637,9 +640,28 @@ def test_split_prefers_a_paragraph_then_a_line_then_a_space():
     assert split_reply("a" * 10, limit=4) == ["aaaa", "aaaa", "aa"]
 
 
+def test_settings_want_the_bots_own_key(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
+    monkeypatch.setenv("CURATOR_API_KEY", "")  # what Compose passes when .env has none
+    with pytest.raises(ValidationError, match="curator_api_key"):
+        BotSettings(_env_file=None)
+
+
+def test_compose_gives_the_bot_its_own_settings_and_no_other_clients_key():
+    compose = Path(__file__).resolve().parents[1] / "docker-compose.yml"
+    services = yaml.safe_load(compose.read_text())["services"]
+
+    bot = services["bot"]
+    assert "env_file" not in bot  # .env holds every client's key
+    assert set(bot["environment"]) == {name.upper() for name in BotSettings.model_fields}
+    # The API has hashes to check keys against: of the keys themselves it gets the health check's.
+    blanked = {name for name, value in services["api"]["environment"].items() if value == ""}
+    assert blanked == {"CURATOR_API_KEY", "CLI_API_KEY", "TELEGRAM_BOT_TOKEN"}
+
+
 def test_settings_read_the_allowlist_as_ids(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
-    monkeypatch.setenv("API_TOKEN", "secret")
+    monkeypatch.setenv("CURATOR_API_KEY", "secret")
     monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "1001, 2002")
     settings = BotSettings(_env_file=None)
     assert settings.telegram_allowed_users == {1001, 2002}

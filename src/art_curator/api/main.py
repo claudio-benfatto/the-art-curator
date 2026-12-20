@@ -3,8 +3,9 @@
     uv run uvicorn art_curator.api.main:app    # 127.0.0.1:8000
 
 The backend never learns what a client is (CLAUDE.md § 3): a user is `(client, user)`, two opaque
-strings the client picks, and the API holds no client types. One bearer token per deployment,
-`API_TOKEN`, guards every route; the API is bound to localhost until P7.
+strings, and the API holds no client types. Every route wants a client's key, and the key decides
+`client`; a request names only the user, by that client's id for them (`api/auth.py`). The API is
+bound to localhost until P7.
 
 `POST /chat` answers one message as Server-Sent Events, each a JSON object:
 
@@ -22,18 +23,17 @@ every 15 s of silence, so a long think does not look like a dead connection.
 Every model call the API makes waits its turn under `REQUESTS_PER_MINUTE` (`get_pacer`), so a
 turn that would be one call too many in a minute takes longer instead of failing.
 
-`PUT /users/{client}/{user}/location` keeps where the person is on their open conversation, with
+`PUT /users/{user}/location` keeps where the person is on their open conversation, with
 no model call. The next turn is told a location was shared, and `search_events(near_me=true)`
 measures from it; the coordinates never reach the model (`agent/location.py`).
 
-`DELETE /users/{client}/{user}/profile` forgets the person: the database at once, then their
+`DELETE /users/{user}/profile` forgets the person: the database at once, then their
 Langfuse traces, after the response. What Langfuse does not take then is sent again by a task that
 runs for as long as the API does (`obs/turn_traces.py`).
 """
 
 import asyncio
 import logging
-import secrets
 from collections.abc import AsyncIterable, AsyncIterator, MutableMapping
 from contextlib import asynccontextmanager
 from datetime import date
@@ -41,7 +41,6 @@ from functools import lru_cache
 from typing import Annotated, Any, Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Path, Response, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.telemetry import TelemetryConfig
 from pydantic import BaseModel, ConfigDict, Field
@@ -52,6 +51,7 @@ from art_curator.agent.location import Point
 from art_curator.agent.loop import TextDelta, ToolRunning, TurnDone, curator_for
 from art_curator.agent.prompt import local_today
 from art_curator.agent.store import ConversationStore
+from art_curator.api.auth import Caller, NamedUser, named_user, principal
 from art_curator.config import Settings, get_settings
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.llm.client import LlmClient, RequestPacer, db_history, get_llm_client
@@ -68,8 +68,11 @@ log = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
-    if settings.api_token is None:
-        raise RuntimeError("API_TOKEN is not set: the API has no unauthenticated mode")
+    if not settings.api_client_keys:
+        raise RuntimeError(
+            "API_CLIENT_KEYS is not set: the API has no unauthenticated mode. "
+            "`art_curator.cli api-key NAME` makes a client's key and its entry"
+        )
     erasing = asyncio.create_task(erase_forgotten_periodically(get_sessionmaker(), settings))
     try:
         yield
@@ -78,24 +81,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await asyncio.gather(erasing, return_exceptions=True)
         telemetry.setup_telemetry().force_flush()
         await get_engine().dispose()
-
-
-_bearer = HTTPBearer(auto_error=False)
-
-
-def require_token(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
-    settings: Annotated[Settings, Depends(get_settings)],
-) -> None:
-    """Every route's guard: the request carries `Authorization: Bearer <API_TOKEN>`."""
-    if settings.api_token is None:  # lifespan refuses to start; this covers an app run without it
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "API_TOKEN is not set")
-    expected = settings.api_token.get_secret_value().encode()
-    sent = credentials.credentials.encode() if credentials else b""
-    if not secrets.compare_digest(sent, expected):
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED, "Bad or missing token", {"WWW-Authenticate": "Bearer"}
-        )
 
 
 def _is_health_check(scope: MutableMapping[str, Any]) -> bool:
@@ -107,11 +92,11 @@ def _is_health_check(scope: MutableMapping[str, Any]) -> bool:
 API_TELEMETRY: TelemetryConfig = {"exclude": _is_health_check}
 
 # No /docs or /openapi.json: FastAPI serves them outside the app's dependencies, so they would be
-# the only routes the token does not guard.
+# the only routes no key guards.
 app = FastAPI(
     title="The Art Curator",
     lifespan=lifespan,
-    dependencies=[Depends(require_token)],
+    dependencies=[Depends(principal)],
     openapi_url=None,
     telemetry=API_TELEMETRY,
 )
@@ -124,7 +109,10 @@ def get_store(sessions: Sessions) -> ConversationStore:
 
 
 Store = Annotated[ConversationStore, Depends(get_store)]
-Name = Annotated[str, Field(min_length=1, max_length=200)]
+# A client's id for a person, in a body and in a path. 255: as long as an OIDC `sub` may be.
+MAX_USER_LENGTH = 255
+UserId = Annotated[str, Field(min_length=1, max_length=MAX_USER_LENGTH)]
+PathUserId = Annotated[str, Path(min_length=1, max_length=MAX_USER_LENGTH)]
 
 
 @lru_cache
@@ -152,8 +140,7 @@ def get_paced_llm(
 class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    client: Name  # opaque: "cli", say
-    user: Name  # the client's id for the person
+    user: UserId  # the client's id for the person
     text: str = Field(min_length=1, max_length=4000)
     # Talk as if today were this day, as `cli chat --today`: for tests and replays. A conversation
     # opened on another day ends, and the new one's calendar starts here.
@@ -163,8 +150,7 @@ class ChatRequest(BaseModel):
 class FeedbackRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    client: Name
-    user: Name
+    user: UserId
     message_id: int  # from the reply's `done` event
     rating: Literal["good", "bad"]
 
@@ -197,7 +183,7 @@ class Health(BaseModel):
 async def health(
     sessions: Sessions, settings: Annotated[Settings, Depends(get_settings)]
 ) -> Health:
-    """Whether the API can serve a turn: it is up, the token is right and the database is
+    """Whether the API can serve a turn: it is up, the key is listed and the database is
     migrated. 503 if the database is unreachable or not migrated. Guarded like every route."""
     try:
         async with sessions() as session:
@@ -218,9 +204,27 @@ async def health(
     )
 
 
+# Who each request acts as. Dependencies, so a refusal comes before `/chat`'s stream starts, while
+# it can still be a status code.
+def chat_user(request: ChatRequest, caller: Caller) -> NamedUser:
+    return named_user(caller, request.user)
+
+
+def feedback_user(request: FeedbackRequest, caller: Caller) -> NamedUser:
+    return named_user(caller, request.user)
+
+
+def path_user(user: PathUserId, caller: Caller) -> NamedUser:
+    return named_user(caller, user)
+
+
+PathUser = Annotated[NamedUser, Depends(path_user)]
+
+
 @app.post("/chat", response_class=EventSourceResponse)
 async def chat(
     request: ChatRequest,
+    named: Annotated[NamedUser, Depends(chat_user)],
     store: Store,
     sessions: Sessions,
     llm: Annotated[LlmClient, Depends(get_paced_llm)],
@@ -228,7 +232,7 @@ async def chat(
 ) -> AsyncIterable[ServerSentEvent]:
     """Answer `text` in the user's open conversation (a new one if it expired), as events."""
     try:
-        user_id = await store.user(request.client, request.user)
+        user_id = await store.user(named.client, named.external_id)
         stored = await store.current(user_id, request.today or local_today())
         curator = curator_for(
             llm,
@@ -262,42 +266,39 @@ async def chat(
 
 
 @app.post("/feedback", status_code=status.HTTP_204_NO_CONTENT)
-async def feedback(request: FeedbackRequest, store: Store) -> Response:
+async def feedback(
+    request: FeedbackRequest,
+    named: Annotated[NamedUser, Depends(feedback_user)],
+    store: Store,
+) -> Response:
     """Rate one reply; a second verdict on it replaces the first."""
-    user_id = await store.find_user(request.client, request.user)
+    user_id = await store.find_user(named.client, named.external_id)
     if user_id is None or not await store.rate_reply(user_id, request.message_id, request.rating):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such reply in this user's conversations")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-# A route that creates the user takes the names as `ChatRequest` does.
-PathName = Annotated[str, Path(min_length=1, max_length=200)]
-
-
-@app.put("/users/{client}/{user}/location", status_code=status.HTTP_204_NO_CONTENT)
-async def share_location(
-    client: PathName, user: PathName, request: LocationRequest, store: Store
-) -> Response:
+@app.put("/users/{user}/location", status_code=status.HTTP_204_NO_CONTENT)
+async def share_location(named: PathUser, request: LocationRequest, store: Store) -> Response:
     """Keep where the user is on their open conversation (a new one if it expired), replacing
     any location shared before; it goes when the conversation ends. No model call."""
-    user_id = await store.user(client, user)
+    user_id = await store.user(named.client, named.external_id)
     point = Point(lat=request.lat, lon=request.lon)
     await store.share_location(user_id, request.today or local_today(), point)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@app.get("/users/{client}/{user}/profile")
-async def profile(client: str, user: str, store: Store) -> list[ProfileFact]:
+@app.get("/users/{user}/profile")
+async def profile(named: PathUser, store: Store) -> list[ProfileFact]:
     """What is remembered about the user, as their next conversation will open with it."""
-    user_id = await store.find_user(client, user)
+    user_id = await store.find_user(named.client, named.external_id)
     facts = await store.remembered(user_id) if user_id is not None else []
     return [ProfileFact(id=f.id, topic=f.topic, fact=f.fact) for f in facts]
 
 
-@app.delete("/users/{client}/{user}/profile", status_code=status.HTTP_204_NO_CONTENT)
+@app.delete("/users/{user}/profile", status_code=status.HTTP_204_NO_CONTENT)
 async def forget(
-    client: str,
-    user: str,
+    named: PathUser,
     store: Store,
     sessions: Sessions,
     settings: Annotated[Settings, Depends(get_settings)],
@@ -305,17 +306,17 @@ async def forget(
 ) -> Response:
     """Delete the user and everything kept about them: profile, conversations, messages and
     feedback; then, after the response, their Langfuse traces."""
-    user_id = await store.find_user(client, user)
+    user_id = await store.find_user(named.client, named.external_id)
     if user_id is not None:
         await store.forget(user_id)
         background.add_task(erase_forgotten, sessions, settings)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@app.delete("/users/{client}/{user}/conversation", status_code=status.HTTP_204_NO_CONTENT)
-async def close_conversation(client: str, user: str, store: Store) -> Response:
+@app.delete("/users/{user}/conversation", status_code=status.HTTP_204_NO_CONTENT)
+async def close_conversation(named: PathUser, store: Store) -> Response:
     """End the user's open conversation: their next message starts a new one."""
-    user_id = await store.find_user(client, user)
+    user_id = await store.find_user(named.client, named.external_id)
     if user_id is not None:
         await store.close(user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
