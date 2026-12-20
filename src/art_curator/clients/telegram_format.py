@@ -9,7 +9,7 @@ draft) shows `**Expo` until the closing `**` arrives.
 
 Not converted: `_italic_` and `__bold__`, since underscores are common in URLs and names; fenced
 code blocks; tables. Converting markers that cross (`**a *b** c*`) gives tags that cross, which
-Telegram refuses: the bot then sends the reply as plain text (`telegram_bot.send_reply`).
+Telegram refuses: the bot then sends the reply as plain text (`telegram_bot.send_markdown`).
 
 The backend knows nothing of this (CLAUDE.md § 3): a web client would render the same Markdown its
 own way.
