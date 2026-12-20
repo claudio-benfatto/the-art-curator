@@ -1,5 +1,5 @@
 ---
-status: accepted (2026-12-19); stage 1 done (2026-12-20), see Plan
+status: accepted (2026-12-19); stage 1 done (2026-12-20), see Plan; stage 2 in P7 (PLAN.md § 8); stage 3 if a web client comes
 ---
 
 # Clients authenticate with their own key; people are admitted by invite
