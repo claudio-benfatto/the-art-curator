@@ -88,3 +88,29 @@ def test_message_format_marks_old_rows_and_ends_open_conversations(fresh_databas
                 "INSERT INTO messages (conversation_id, position, role, format, content) "
                 "SELECT id, 1, 'user', 'openai', '{}' FROM conversations LIMIT 1",
             )
+
+
+def test_turn_traces_are_filled_from_the_messages_already_there(fresh_database):
+    """0014: every saved turn's trace, once for each Langfuse instance, under its user."""
+    with fresh_database() as url:
+        cfg = alembic_config(url)
+        command.upgrade(cfg, "0013")
+        run_sql(
+            url,
+            "INSERT INTO users (client, external_id) VALUES ('test', 'u')",
+            "INSERT INTO conversations (user_id, context, day) "
+            "SELECT id, 'ctx', DATE '2026-12-19' FROM users",
+            "INSERT INTO messages (conversation_id, position, role, format, content, trace_id) "
+            "SELECT c.id, m.position, m.role, 'pydantic-ai', '{}', m.trace_id FROM conversations c "
+            "CROSS JOIN (VALUES (0, 'user', 't1'), (1, 'assistant', 't1'), (2, 'user', NULL)) "
+            "AS m (position, role, trace_id)",
+        )
+
+        command.upgrade(cfg, "0014")
+
+        [rows] = run_sql(
+            url,
+            "SELECT t.trace_id, t.instance, u.external_id, t.submitted_at FROM turn_traces t "
+            "JOIN users u ON u.id = t.user_id ORDER BY t.instance",
+        )
+        assert rows == [("t1", "cloud", "u", None), ("t1", "local", "u", None)]

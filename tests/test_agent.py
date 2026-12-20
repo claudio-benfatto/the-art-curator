@@ -76,6 +76,7 @@ from art_curator.llm.spec import ModelSpec
 from art_curator.queries import events as q
 from tests.corpus import EMBEDDED_BY, vector
 from tests.db import alembic_config, run_sql
+from tests.langfuse_stub import LangfuseStub, exporting_to
 from tests.llm_stub import ChatStub, StubLlm
 
 CHAT = "global.anthropic.claude-opus-4-6-v1"
@@ -639,7 +640,13 @@ def test_the_curator_is_sent_the_tools_it_runs(embed_model, sent):
     stub = ChatStub()
     stub.reply(content=[text("Hello.")])
     curator = curator_for(
-        stub.client, NoDatabase(), NOBODY, model=CHAT_SPEC, effort="medium", embed_model=embed_model
+        stub.client,
+        NoDatabase(),
+        NOBODY,
+        model=CHAT_SPEC,
+        effort="medium",
+        embed_model=embed_model,
+        record_trace=None,
     )
 
     asyncio.run(curator.turn(Conversation(conversation_context(TODAY)), "Hi"))
@@ -1165,6 +1172,18 @@ def test_cli_chat_shows_and_forgets_the_profile(chat):
         "messages": 0,
         "feedback": 0,
     }
+
+
+def test_cli_chat_forget_deletes_the_users_traces_from_langfuse(chat, monkeypatch):
+    langfuse = LangfuseStub(monkeypatch)
+    settings = cli.get_settings
+    monkeypatch.setattr(cli, "get_settings", lambda: exporting_to(settings()))
+    chat.stub.reply(content=[text("Hola!")])
+
+    result = chat("Hola\n/forget\n", user="traced")
+
+    assert result.exit_code == 0 and "Forgotten" in result.output, result.output
+    assert langfuse.sent == [[chat.stub.calls[0].trace_id]]
 
 
 def test_cli_chat_carries_on_as_a_new_user_after_forget(chat, monkeypatch):

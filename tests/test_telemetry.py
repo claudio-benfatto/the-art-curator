@@ -3,9 +3,14 @@
 import asyncio
 import json
 
+import httpx2
 import pytest
 from anthropic import BadRequestError
+from fastapi import FastAPI
 from opentelemetry import propagate
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 from pydantic import ValidationError
 
@@ -13,9 +18,11 @@ from art_curator.config import Settings
 from art_curator.obs.telemetry import (
     BODY_KEYS,
     BODY_PURPOSES,
+    HideUrlPath,
     LangfuseTarget,
     langfuse_exporter,
     langfuse_target,
+    setup_telemetry,
     trace_attributes,
 )
 from tests.llm_stub import StubLlm
@@ -161,6 +168,35 @@ def test_the_session_and_user_never_leave_in_request_headers():
         propagate.inject(headers)
     assert "conversation-7" not in repr(headers)
     assert "user-3" not in repr(headers)
+
+
+def test_request_spans_never_carry_the_clients_user_id():
+    # FastAPI puts the URL path on them, and ours hold a Telegram user id.
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(HideUrlPath())
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    app = FastAPI(telemetry={"tracer_provider": provider})
+
+    @app.delete("/users/{client}/{user}/profile")
+    async def forget(client: str, user: str) -> None: ...
+
+    async def main() -> None:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            await client.delete("/users/telegram/123456789/profile")
+            await client.delete("/users/telegram/123456789/nowhere")  # no such route
+
+    asyncio.run(main())
+
+    spans = exporter.get_finished_spans()
+    assert "DELETE /users/{client}/{user}/profile" in {span.name for span in spans}
+    assert not any("123456789" in span.to_json() for span in spans)
+
+
+def test_the_exporting_provider_hides_the_path():
+    processors = setup_telemetry()._active_span_processor._span_processors
+    assert any(isinstance(processor, HideUrlPath) for processor in processors)
 
 
 def test_body_allowlist_is_deliberate():

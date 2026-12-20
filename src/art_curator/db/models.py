@@ -73,6 +73,8 @@ MESSAGE_ROLES = ("user", "assistant")
 # (rows written before migration 0013); `pydantic-ai`, one serialised Pydantic AI message.
 MESSAGE_FORMATS = ("anthropic", "pydantic-ai")
 FEEDBACK_RATINGS = ("good", "bad")
+# The Langfuse instances `LANGFUSE` can name besides `off` (`config.py`).
+LANGFUSE_INSTANCES = ("local", "cloud")
 # What a remembered fact is about (`agent/profile.py`); the `remember` tool offers these and no
 # others, so a new topic needs a migration.
 PROFILE_TOPICS = ("media", "themes", "area", "budget", "language", "access", "other")
@@ -542,6 +544,27 @@ class ProfileFact(Base):
 
 
 # --- Telemetry ----------------------------------------------------------------------------------
+
+
+class TurnTrace(Base):
+    """The Langfuse trace of one chat turn, recorded before its first model call so that a failed
+    turn's is known too (`obs/turn_traces.py`). Nothing is recorded with Langfuse off.
+
+    Deleting the user sets `user_id` to NULL, which means "delete this trace": the row stays,
+    tied to nobody, until Langfuse has been sent it twice."""
+
+    __tablename__ = "turn_traces"
+
+    trace_id: Mapped[str] = mapped_column(primary_key=True)  # OTel, hex
+    instance: Mapped[str] = mapped_column(primary_key=True)  # one of LANGFUSE_INSTANCES
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _created_at()
+    submitted_at: Mapped[datetime | None]  # when Langfuse was first asked to delete it
+
+    __table_args__ = (
+        Index("ix_turn_traces_user_id", "user_id"),
+        CheckConstraint(_one_of("instance", LANGFUSE_INSTANCES), name="instance"),
+    )
 
 
 class LlmCall(Base):
