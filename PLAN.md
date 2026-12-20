@@ -73,7 +73,8 @@ src/art_curator/
   routes/itinerary.py      P5
   obs/                     telemetry.py
   eval/                    extraction.py, runner.py (P2) · curation.py, curation_runner.py, retrieval.py, retrieval_runner.py (P3)
-  api/main.py              POST /chat (SSE), POST /feedback, /users/{client}/{user}/profile (GET, DELETE), /conversation (DELETE) and /location (PUT, P4)
+  api/main.py              POST /chat (SSE), POST /feedback, /users/{user}/profile (GET, DELETE), /conversation (DELETE) and /location (PUT, P4)
+  api/auth.py              client keys: the key decides the client (ADR 0003)
   clients/api.py           the HTTP client: cli chat --api (P3), the Telegram bot (P4)
   clients/telegram_bot.py  P4
   mcp_server.py            dev-time only

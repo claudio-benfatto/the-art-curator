@@ -6,6 +6,7 @@ import yaml
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
+from art_curator.api.auth import key_hash
 from art_curator.cli import app
 from art_curator.config import Settings, get_settings
 from art_curator.eval import retrieval
@@ -13,6 +14,8 @@ from art_curator.llm.pricing import price_for
 from art_curator.llm.spec import ModelSpec, ModelSpecError
 
 ENV_VARS = (
+    "API_CLIENT_KEYS",
+    "CLI_API_KEY",
     "AWS_REGION",
     "CHAT_MODEL",
     "CHAT_EFFORT",
@@ -181,6 +184,47 @@ def test_judge_model_defaults_to_the_chat_model_over_converse(monkeypatch):
 
     monkeypatch.setenv("JUDGE_MODEL", "bedrock-converse:global.anthropic.claude-haiku-4-5-v1:0")
     assert Settings(_env_file=None).judge_model.model_id.startswith("global.anthropic.claude-haiku")
+
+
+def test_client_keys_are_names_and_hashes(monkeypatch):
+    assert Settings(_env_file=None).api_client_keys == {}
+    monkeypatch.setenv("API_CLIENT_KEYS", f"telegram:{key_hash('a')}, ops:{key_hash('b')},")
+    assert Settings(_env_file=None).api_client_keys == {
+        "telegram": key_hash("a"),
+        "ops": key_hash("b"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("value", "problem"),
+    [
+        (key_hash("a"), "NAME:SHA256"),  # no name
+        ("telegram:the-key-itself", "NAME:SHA256"),
+        (f"Tele gram:{key_hash('a')}", "NAME:SHA256"),
+        (f"ops:{key_hash('a')},ops:{key_hash('b')}", "ops is listed twice"),
+        (f"ops:{key_hash('a')},cli:{key_hash('a')}", "cli has another client's key"),
+    ],
+)
+def test_client_keys_that_could_not_work_are_refused(monkeypatch, value, problem):
+    monkeypatch.setenv("API_CLIENT_KEYS", value)
+    with pytest.raises(ValidationError, match=problem):
+        Settings(_env_file=None)
+
+
+def test_cli_api_key_prints_a_key_and_the_entry_that_lists_it(monkeypatch):
+    printed = [CliRunner().invoke(app, ["api-key", "telegram"]) for _ in range(2)]
+
+    keys = []
+    for result in printed:
+        assert result.exit_code == 0, result.output
+        key, entry = (line.strip() for line in result.stdout.splitlines() if line.startswith("  "))
+        monkeypatch.setenv("API_CLIENT_KEYS", entry)
+        assert Settings(_env_file=None).api_client_keys == {"telegram": key_hash(key)}
+        assert re.fullmatch(r"[A-Za-z0-9_-]{43}", key)  # 32 bytes; no dots, as a JWT has
+        keys.append(key)
+    assert keys[0] != keys[1]
+
+    assert CliRunner().invoke(app, ["api-key", "Tele:gram"]).exit_code == 2
 
 
 def test_env_file(tmp_path):

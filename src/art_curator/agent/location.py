@@ -1,7 +1,7 @@
 """Where the person is, when their client has shared it: a point kept on their open conversation
 (`conversations.location`, migration 0012).
 
-The point never reaches the model. A client shares it (`PUT /users/{client}/{user}/location`,
+The point never reaches the model. A client shares it (`PUT /users/{user}/location`,
 `ConversationStore.share_location`), the next turn opens with a fixed sentence saying it was
 shared (`prompt.LOCATION_SHARED`), and `search_events(near_me=true)` reads it here, inside the
 tool's own transaction, and hands it to `queries/events.py` as `lat`/`lon`, where every distance

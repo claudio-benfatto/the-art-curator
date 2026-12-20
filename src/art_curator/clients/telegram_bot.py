@@ -2,9 +2,10 @@
 
     uv run python -m art_curator.clients.telegram_bot      # or Compose's `bot` service
 
-Each private-chat message is one `POST /chat` turn (`CuratorApi.chat`) as `client="telegram"`,
-`user=<the Telegram user id>`. The reply streams into a message draft (`sendMessageDraft`), then
-lands as one ordinary message, split on a paragraph when it is longer than Telegram allows.
+Each private-chat message is one `POST /chat` turn (`CuratorApi.chat`) as
+`user=<the Telegram user id>`, with the bot's own key (`CURATOR_API_KEY`). The reply streams into
+a message draft (`sendMessageDraft`), then lands as one ordinary message, split on a paragraph
+when it is longer than Telegram allows.
 The reply carries 👍/👎 buttons that rate it (`POST /feedback`). A shared location is kept by the
 API for the conversation (`PUT …/location`), with no turn; a live location's later updates replace
 it silently. `/start`, `/new`, `/profile` and `/forget` mirror `cli chat`'s commands; `/forget`
@@ -25,7 +26,7 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated, Literal, Protocol
 
 import httpx2
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatType, MessageLimit
@@ -43,9 +44,6 @@ from telegram.ext import (
 from art_curator.clients.api import ChatFailed, CuratorApi, ReplyDone, TextChunk, ToolStatus
 
 log = logging.getLogger(__name__)
-
-# The `client` this bot talks to the API as. Data in a request: the backend never names it.
-CLIENT = "telegram"
 
 # Telegram's longest message, in characters (4096).
 MESSAGE_LIMIT = MessageLimit.MAX_TEXT_LENGTH
@@ -137,7 +135,8 @@ class BotSettings(BaseSettings):
     telegram_bot_token: SecretStr
     # Where the API listens: Compose's `bot` service sets http://api:8000.
     curator_api_url: str = "http://127.0.0.1:8000"
-    api_token: SecretStr
+    # The bot's own key, listed in the API's API_CLIENT_KEYS: it decides whose users these are.
+    curator_api_key: SecretStr = Field(min_length=1)
     # Numeric Telegram user ids, comma-separated. Empty: the bot refuses everyone.
     telegram_allowed_users: Annotated[frozenset[int], NoDecode] = frozenset()
 
@@ -462,7 +461,7 @@ class TelegramCurator:
 def build_application(settings: BotSettings) -> Application:
     """PTB's `Application` with every handler wired to a `TelegramCurator`. The API client opens
     and closes with the application, on its event loop."""
-    api = CuratorApi(settings.curator_api_url, settings.api_token.get_secret_value(), client=CLIENT)
+    api = CuratorApi(settings.curator_api_url, settings.curator_api_key.get_secret_value())
 
     async def post_init(application: Application) -> None:
         await application.bot.set_my_commands(COMMANDS)

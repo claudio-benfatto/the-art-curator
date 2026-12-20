@@ -128,10 +128,11 @@ uv run python -m art_curator.cli eval-extraction --draft FILE  # unconfirmed lab
 uv run python -m art_curator.cli eval-extraction --judge  # also check every summary against its page (JUDGE_MODEL)
 uv run python -m art_curator.cli eval-curation      # scripted conversations through the curator, scored (model calls); --scenario, --effort, --model, --semantic/--filters, --arm, --today, --no-judge, --transcript
 uv run python -m art_curator.cli chat               # talk to the curator; resumes the open conversation; /new, /good, /bad, /profile, /forget; --user, --today, --at LAT,LON
-uv run python -m art_curator.cli chat --api http://127.0.0.1:8000  # the same conversation over HTTP, streamed
-uv run uvicorn art_curator.api.main:app            # the HTTP API on 127.0.0.1:8000; will not start without API_TOKEN
+uv run python -m art_curator.cli chat --api http://127.0.0.1:8000  # the same conversation over HTTP, streamed; CLI_API_KEY
+uv run python -m art_curator.cli api-key NAME       # a new key for one client of the API, and its API_CLIENT_KEYS entry; stores nothing
+uv run uvicorn art_curator.api.main:app            # the HTTP API on 127.0.0.1:8000; will not start without API_CLIENT_KEYS
 docker compose up -d --build api                    # the same API in Compose, paced to REQUESTS_PER_MINUTE; healthy once GET /health answers (README.md)
-uv run python -m art_curator.clients.telegram_bot   # the Telegram bot, a client of the API; TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS
+uv run python -m art_curator.clients.telegram_bot   # the Telegram bot, a client of the API; TELEGRAM_BOT_TOKEN, CURATOR_API_KEY, TELEGRAM_ALLOWED_USERS
 uv run python -m art_curator.mcp_server             # dev MCP over queries/events.py (stdio); .mcp.json registers it
 
 uv run pytest

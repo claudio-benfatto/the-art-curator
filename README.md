@@ -6,7 +6,16 @@ An LLM art curator for Catalunya: it learns what you like from the conversation 
 
 The HTTP API (`POST /chat` and the rest) is what every client talks to. Compose runs it beside the database, bound to `127.0.0.1:8000`.
 
-1. **Settings.** Copy `.env.example` to `.env` and set `API_TOKEN` to a long random string (`openssl rand -hex 32`). The API will not start without it. The container reads your `~/.aws` read-only: set `AWS_PROFILE` in `.env` if you don't use the default profile, and if it is an SSO profile run `aws sso login` on the host first.
+1. **Settings.** Copy `.env.example` to `.env`. Each client of the API has a key of its own, and the API holds only the keys' hashes. Make one key for health checks and one for `cli chat`:
+
+   ```bash
+   uv run python -m art_curator.cli api-key ops   # the key goes in OPS_API_KEY
+   uv run python -m art_curator.cli api-key cli   # the key goes in CLI_API_KEY
+   ```
+
+   Each command prints the key once, and its `NAME:SHA256` entry. Put both entries in `API_CLIENT_KEYS`, separated by a comma. The API will not start without it. To replace a key, make a new one under the same name, swap both values and restart.
+
+   The container reads your `~/.aws` read-only: set `AWS_PROFILE` in `.env` if you don't use the default profile, and if it is an SSO profile run `aws sso login` on the host first.
 2. **Database.** Start it and migrate from the host, since the image holds no migrations:
 
    ```bash
@@ -21,10 +30,10 @@ The HTTP API (`POST /chat` and the rest) is what every client talks to. Compose 
    docker compose ps api
    ```
 
-   `healthy` means `GET /health` answered 200: the API is up and the database is migrated. To ask it yourself, with the token from `.env`:
+   `healthy` means `GET /health` answered 200: the API is up and the database is migrated. To ask it yourself, with the `ops` key:
 
    ```bash
-   curl -H "Authorization: Bearer <API_TOKEN>" http://127.0.0.1:8000/health
+   curl -H "Authorization: Bearer <OPS_API_KEY>" http://127.0.0.1:8000/health
    ```
 
    It answers with the database's migration revision, the chat model and the requests-per-minute pace. A 503 names what is wrong: usually a database that needs `alembic upgrade head`.
@@ -49,8 +58,9 @@ The API paces its model calls to `REQUESTS_PER_MINUTE` (5 for Opus 4.6 on this a
 The bot is another client of the same API: each message you send it is one `POST /chat` turn, and the reply streams into the chat as it is written. It polls Telegram, so nothing needs to be reachable from outside. It answers only the Telegram accounts on its allowlist, and only in private chats.
 
 1. **A bot.** Ask [@BotFather](https://t.me/BotFather) for a new bot (`/newbot`) and put its token in `.env` as `TELEGRAM_BOT_TOKEN`.
-2. **Who may use it.** `TELEGRAM_ALLOWED_USERS` takes numeric Telegram user ids, comma-separated. To find yours, start the bot with the list blank and message it: it refuses you and logs `refused Telegram user <id>`.
-3. **Start it** with the API it talks to (the API steps above first, for `.env` and the migrated database):
+2. **Its key to the API.** `uv run python -m art_curator.cli api-key telegram`: the key goes in `CURATOR_API_KEY`, and its entry is added to `API_CLIENT_KEYS`. Keep the name `telegram`: the API finds the bot's users under it.
+3. **Who may use it.** `TELEGRAM_ALLOWED_USERS` takes numeric Telegram user ids, comma-separated. To find yours, start the bot with the list blank and message it: it refuses you and logs `refused Telegram user <id>`.
+4. **Start it** with the API it talks to (the API steps above first, for `.env` and the migrated database):
 
    ```bash
    docker compose up -d --build bot

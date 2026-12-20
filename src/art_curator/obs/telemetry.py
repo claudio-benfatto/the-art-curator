@@ -12,7 +12,7 @@ those are masked.
 A chat turn's spans carry its Langfuse session and user (`trace_attributes`), every one of them:
 Langfuse v4 filters observations, not traces. `obs/turn_traces.py` deletes a forgotten user's.
 
-FastAPI's request spans carry the URL path, and ours name the person (`/users/telegram/<id>/...`),
+FastAPI's request spans carry the URL path, and ours name the person (`/users/<id>/...`),
 so `HideUrlPath` blanks it: a client's id for someone never leaves the database.
 """
 

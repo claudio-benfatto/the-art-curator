@@ -24,8 +24,9 @@ from art_curator.agent.loop import Turn, curator_for
 from art_curator.agent.prompt import local_today
 from art_curator.agent.store import ConversationStore, StoredConversation
 from art_curator.agent.tools import to_json
+from art_curator.api.auth import key_hash, new_key
 from art_curator.clients.api import ChatFailed, CuratorApi, ReplyDone, TextChunk, ToolStatus
-from art_curator.config import Effort, get_settings
+from art_curator.config import CLIENT_NAME, Effort, get_settings
 from art_curator.db.models import LlmCall
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.eval import curation, curation_runner, retrieval, retrieval_runner
@@ -1172,7 +1173,9 @@ async def _eval_curation(
         await get_engine().dispose()
 
 
-CLI_CLIENT = "cli"  # what `users.client` says for people talking through `cli chat`
+# What `users.client` says for people talking through `cli chat`. Over the API the key decides it,
+# so CLI_API_KEY must be listed there under this name for a conversation to carry over.
+CLI_CLIENT = "cli"
 
 
 def _point(value: str) -> Point:
@@ -1217,7 +1220,7 @@ def chat(
         str | None,
         typer.Option(
             help="Talk through the HTTP API at this URL (http://127.0.0.1:8000) instead of "
-            "in-process, with API_TOKEN. The reply streams as it is written.",
+            "in-process, with CLI_API_KEY. The reply streams as it is written.",
         ),
     ] = None,
     at: Annotated[
@@ -1352,12 +1355,12 @@ async def _chat_command(
 
 def _chat_over_api(url: str, user: str, day: date | None, at: Point | None) -> None:
     """`cli chat --api`: each message and slash command is a request to the API at `url`."""
-    token = get_settings().api_token
-    if token is None:
-        raise typer.BadParameter("API_TOKEN is not set: the API refuses requests without it")
+    key = get_settings().cli_api_key
+    if key is None:
+        raise typer.BadParameter("CLI_API_KEY is not set: the API refuses requests without a key")
     typer.echo(f"The Art Curator · {url}" + (f" · today {day}" if day else "") + f"\n{CHAT_HELP}")
     with asyncio.Runner() as runner:
-        api = CuratorApi(url, token.get_secret_value(), client=CLI_CLIENT)
+        api = CuratorApi(url, key.get_secret_value())
         last_reply: int | None = None  # the message id of this session's last reply
         try:
             if at is not None:
@@ -1445,6 +1448,23 @@ async def _turn_summary(turn: Turn) -> str:
         f"{read} + cache write {written} · output {out} · ${cost:.4f}]"
     )
     return "\n".join(lines)
+
+
+@app.command("api-key")
+def api_key(
+    name: Annotated[
+        str, typer.Argument(help='The client the key is for, as `users.client` names it: "cli".')
+    ],
+) -> None:
+    """Make a key for one client of the HTTP API. Nothing is stored: the key is shown once."""
+    if not CLIENT_NAME.fullmatch(name):
+        raise typer.BadParameter(f"{name!r}: lower-case letters, digits, - and _ only")
+    key = new_key()
+    typer.echo(
+        f"The key, for {name}'s own settings only:\n\n  {key}\n\n"
+        "Its entry in the API's API_CLIENT_KEYS (comma-separated; replaces any entry of the same "
+        f"name; restart the API after):\n\n  {name}:{key_hash(key)}"
+    )
 
 
 @app.command("purge-pages")

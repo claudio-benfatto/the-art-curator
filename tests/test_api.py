@@ -4,11 +4,14 @@ PR 34 must show the same conversation in-process and over HTTP: a turn begun by 
 carried on by `cli chat --api` sends what two in-process turns would, byte for byte. Requests go
 to the app in-process (`httpx2.ASGITransport`), so nothing listens on a port.
 
-The tests without a database swap the conversation store for one in memory: the token, request
+The tests without a database swap the conversation store for one in memory: the keys, request
 validation, the event stream and a failed turn. The rest run on a migrated database (CI).
 
 P4, PR 38: a location shared over HTTP is on the user's conversation exactly, the next turn is
 told of it, `near_me` searches from it, and no request to the model contains it.
+
+ADR 0003, step 2: each client has its own key, and the key decides whose users a request can
+reach; a caller bound to one user can name no other.
 
 With Langfuse on, forgetting someone also deletes the traces of all their turns, failed ones
 included, and nobody else's; Langfuse being down delays that and nothing else.
@@ -37,6 +40,7 @@ from art_curator.agent.loop import Conversation, Turn
 from art_curator.agent.prompt import LOCATION_SHARED, conversation_context
 from art_curator.agent.store import StoredConversation
 from art_curator.agent.tools import CuratorTools
+from art_curator.api.auth import Principal, key_hash, principal
 from art_curator.api.main import API_TELEMETRY, app, get_pacer, get_store, lifespan
 from art_curator.clients.api import (
     ChatFailed,
@@ -75,7 +79,13 @@ from tests.test_agent import (
 )
 from tests.test_llm_client import FakeTime
 
-TOKEN = "test-token"
+KEY = "test-key"  # the client most tests are, listed as "test"
+OTHER_KEY = "other-key"  # another client, listed as "other"
+OPS_KEY = "ops-key"
+CLIENT_KEYS = ",".join(
+    f"{client}:{key_hash(key)}"
+    for client, key in (("test", KEY), ("other", OTHER_KEY), ("ops", OPS_KEY))
+)
 BASE = "http://curator.test"
 
 
@@ -110,8 +120,10 @@ class MemoryStore:
 
 @pytest.fixture
 def api(monkeypatch) -> Iterator[StubLlm]:
-    """The app with API_TOKEN set, the model stubbed and the tools faked; yields the stub."""
-    monkeypatch.setenv("API_TOKEN", TOKEN)
+    """The app with its clients' keys listed, the model stubbed and the tools faked; yields the
+    stub."""
+    monkeypatch.setenv("API_CLIENT_KEYS", CLIENT_KEYS)
+    monkeypatch.setenv("CLI_API_KEY", KEY)
     _clear_caches()
     stub = ChatStub()
     app.dependency_overrides[get_llm_client] = lambda: stub.client
@@ -132,13 +144,14 @@ def memory(api) -> MemoryStore:
     return store
 
 
-def over_http[T](main: Callable[[CuratorApi], Awaitable[T]]) -> T:
-    """Run `main` with a client of the app, in one event loop, then drop the loop's engine."""
+def over_http[T](main: Callable[[CuratorApi], Awaitable[T]], *, key: str = KEY) -> T:
+    """Run `main` with a client of the app holding `key`, in one event loop, then drop the loop's
+    engine."""
 
     async def run() -> T:
         transport = httpx2.ASGITransport(app=app)
         try:
-            async with CuratorApi(BASE, TOKEN, client="test", transport=transport) as client:
+            async with CuratorApi(BASE, key, transport=transport) as client:
                 return await main(client)
         finally:
             if get_sessionmaker not in app.dependency_overrides:
@@ -148,13 +161,13 @@ def over_http[T](main: Callable[[CuratorApi], Awaitable[T]]) -> T:
     return asyncio.run(run())
 
 
-def chat_events(user: str, *texts: str) -> list[list[Any]]:
+def chat_events(user: str, *texts: str, key: str = KEY) -> list[list[Any]]:
     """Each text as `user`'s next message over HTTP: the events of each reply."""
 
     async def main(client: CuratorApi) -> list[list[Any]]:
         return [[e async for e in client.chat(user, t, today=TODAY)] for t in texts]
 
-    return over_http(main)
+    return over_http(main, key=key)
 
 
 def raw(method: str, path: str, **kwargs: Any) -> httpx2.Response:
@@ -178,32 +191,33 @@ class InProcessApi(CuratorApi):
     """What `cli chat --api` talks to in these tests: the app in-process, whose engine belongs to
     the command's event loop and is dropped with it, as a server's would be at shutdown."""
 
-    def __init__(self, base_url: str, token: str, *, client: str) -> None:
-        super().__init__(base_url, token, client=client, transport=httpx2.ASGITransport(app=app))
+    def __init__(self, base_url: str, key: str) -> None:
+        super().__init__(base_url, key, transport=httpx2.ASGITransport(app=app))
 
     async def aclose(self) -> None:
         await super().aclose()
         await get_engine().dispose()
 
 
-BEARER = {"Authorization": f"Bearer {TOKEN}"}
+BEARER = {"Authorization": f"Bearer {KEY}"}
 ROUTES = [
     ("GET", "/health"),
     ("POST", "/chat"),
     ("POST", "/feedback"),
-    ("GET", "/users/test/someone/profile"),
-    ("DELETE", "/users/test/someone/profile"),
-    ("DELETE", "/users/test/someone/conversation"),
-    ("PUT", "/users/test/someone/location"),
+    ("GET", "/users/someone/profile"),
+    ("DELETE", "/users/someone/profile"),
+    ("DELETE", "/users/someone/conversation"),
+    ("PUT", "/users/someone/location"),
 ]
 
 
-# --- the token -----------------------------------------------------------------------------------
+# --- client keys (ADR 0003) ----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(("method", "path"), ROUTES)
-def test_every_route_refuses_a_request_without_the_token(memory, method, path):
-    for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": TOKEN}):
+def test_every_route_refuses_a_request_without_a_listed_key(memory, method, path):
+    bad = ("Bearer wrong", KEY, f"Bearer {key_hash(KEY)}")  # the hash in the env is not the key
+    for headers in ({}, *({"Authorization": value} for value in bad)):
         response = raw(method, path, headers=headers)
         assert response.status_code == 401, (headers, response.text)
         assert response.headers["www-authenticate"] == "Bearer"
@@ -214,27 +228,82 @@ def test_there_are_no_unguarded_docs(memory):
         assert raw("GET", path).status_code in (401, 404), path
 
 
-def test_without_api_token_the_api_will_not_start_or_answer(memory, monkeypatch):
-    monkeypatch.delenv("API_TOKEN")
+def test_without_client_keys_the_api_will_not_start_or_answer(memory, monkeypatch):
+    monkeypatch.setenv("API_CLIENT_KEYS", "")
     _clear_caches()
 
     async def start() -> None:
         async with lifespan(app):
             pass
 
-    with pytest.raises(RuntimeError, match="API_TOKEN"):
+    with pytest.raises(RuntimeError, match="API_CLIENT_KEYS"):
         asyncio.run(start())
-    assert raw("GET", "/users/test/someone/profile", headers=BEARER).status_code == 503
+    assert raw("GET", "/users/someone/profile", headers=BEARER).status_code == 503
+
+
+def test_the_key_decides_whose_users_a_request_reaches(api, memory):
+    for key in (KEY, OTHER_KEY):
+        api.stream_reply(ANSWER, model=CHAT)
+        chat_events("same-id", "Hola", key=key)
+
+    assert memory.users == {("test", "same-id"): 1, ("other", "same-id"): 2}
+
+
+def test_a_request_cannot_name_a_client(api, memory):
+    body = {"client": "other", "user": "u", "text": "Hola"}
+
+    assert raw("POST", "/chat", headers=BEARER, json=body).status_code == 422
+    assert raw("GET", "/users/other/u/profile", headers=BEARER).status_code == 404
+    assert memory.users == {} and api.requests == []
+
+
+def test_a_caller_bound_to_one_user_can_name_no_other(api, memory):
+    # What an end-user token would make (ADR 0003, stage 3). No client key does today.
+    app.dependency_overrides[principal] = lambda: Principal("web", user="alice")
+    requests = [
+        ("POST", "/chat", {"user": "{}", "text": "Hola"}),
+        ("POST", "/feedback", {"user": "{}", "message_id": 1, "rating": "good"}),
+        ("PUT", "/users/{}/location", {"lat": 41, "lon": 2}),
+        ("GET", "/users/{}/profile", None),
+        ("DELETE", "/users/{}/profile", None),
+        ("DELETE", "/users/{}/conversation", None),
+    ]
+    assert len(requests) == len(ROUTES) - 1  # all but /health, which names nobody
+
+    def ask(method: str, path: str, body: dict[str, Any] | None, user: str) -> int:
+        named = {k: user if v == "{}" else v for k, v in body.items()} if body else None
+        return raw(method, path.format(user), json=named).status_code
+
+    assert [ask(*request, user="bob") for request in requests] == [403] * len(requests)
+    assert memory.users == {} and memory.points == [] and api.requests == []
+
+    api.stream_reply(ANSWER, model=CHAT)
+    assert ask(*requests[0], user="alice") == 200
+    assert memory.users == {("web", "alice"): 1}
+
+
+def test_a_user_id_may_be_as_long_as_an_oidc_subject(api, memory):
+    api.stream_reply(ANSWER, model=CHAT)
+    longest = "u" * 255
+
+    chat_events(longest, "Hola")
+
+    assert memory.users == {("test", longest): 1}
+    for method, path, body in [
+        ("POST", "/chat", {"user": longest + "u", "text": "Hola"}),
+        ("GET", f"/users/{longest}u/profile", None),
+    ]:
+        assert raw(method, path, headers=BEARER, json=body).status_code == 422
 
 
 @pytest.mark.parametrize(
     "body",
     [
-        {"client": "test", "user": "u"},  # no text
-        {"client": "test", "user": "u", "text": ""},
-        {"client": "", "user": "u", "text": "Hola"},
-        {"client": "test", "user": "u", "text": "Hola", "model": "other"},  # unknown field
-        {"client": "test", "user": "u", "text": "Hola", "today": "Saturday"},
+        {"user": "u"},  # no text
+        {"user": "u", "text": ""},
+        {"user": "", "text": "Hola"},
+        {"user": "u", "text": "Hola", "model": "other"},  # unknown field
+        {"user": "u", "text": "Hola", "today": "Saturday"},
     ],
 )
 def test_a_malformed_message_is_refused_before_any_model_call(api, memory, body):
@@ -247,12 +316,12 @@ def test_a_malformed_message_is_refused_before_any_model_call(api, memory, body)
 @pytest.mark.parametrize(
     ("path", "body"),
     [
-        ("/users/test/u/location", {"lat": 91, "lon": 2}),
-        ("/users/test/u/location", {"lat": 41, "lon": -181}),
-        ("/users/test/u/location", {"lat": 41}),
-        ("/users/test/u/location", {"lat": "here", "lon": 2}),
-        ("/users/test/u/location", {"lat": 41, "lon": 2, "accuracy": 10}),  # unknown field
-        (f"/users/test/{'u' * 201}/location", {"lat": 41, "lon": 2}),
+        ("/users/u/location", {"lat": 91, "lon": 2}),
+        ("/users/u/location", {"lat": 41, "lon": -181}),
+        ("/users/u/location", {"lat": 41}),
+        ("/users/u/location", {"lat": "here", "lon": 2}),
+        ("/users/u/location", {"lat": 41, "lon": 2, "accuracy": 10}),  # unknown field
+        (f"/users/{'u' * 256}/location", {"lat": 41, "lon": 2}),
     ],
 )
 def test_a_malformed_location_is_refused_and_keeps_nothing(api, memory, path, body):
@@ -356,13 +425,13 @@ def test_cli_chat_over_the_api_prints_the_reply_as_it_streams(api, memory, monke
     assert len(memory.saved) == 1
 
 
-def test_cli_chat_over_the_api_wants_the_token(memory, monkeypatch):
-    monkeypatch.delenv("API_TOKEN")
+def test_cli_chat_over_the_api_wants_its_key(memory, monkeypatch):
+    monkeypatch.setenv("CLI_API_KEY", "")
     _clear_caches()
 
     result = CliRunner().invoke(cli.app, ["chat", "--api", BASE], input="Hola\n")
 
-    assert result.exit_code == 2 and "API_TOKEN is not set" in result.output
+    assert result.exit_code == 2 and "CLI_API_KEY is not set" in result.output
 
 
 # --- pacing (PR 37) ------------------------------------------------------------------------------
@@ -429,12 +498,12 @@ def test_health_checks_are_not_traced_and_other_requests_are(api):
         transport = httpx2.ASGITransport(app=traced)
         async with httpx2.AsyncClient(transport=transport, base_url=BASE) as c:
             assert (await c.get("/health")).status_code == 401
-            assert (await c.get("/users/test/someone/profile")).status_code == 401
+            assert (await c.get("/users/someone/profile")).status_code == 401
 
     asyncio.run(main())
 
     names = {span.name for span in exporter.get_finished_spans()}
-    assert "GET /users/{client}/{user}/profile" in names
+    assert "GET /users/{user}/profile" in names
     assert not any("/health" in name for name in names)
 
 
@@ -444,7 +513,7 @@ def test_health_is_503_until_the_database_is_migrated(api, fresh_database, monke
         _clear_caches()
         empty = raw("GET", "/health", headers=BEARER)
         command.upgrade(alembic_config(url), "head")
-        migrated = raw("GET", "/health", headers=BEARER)
+        migrated = raw("GET", "/health", headers={"Authorization": f"Bearer {OPS_KEY}"})
         settings = get_settings()
 
     assert empty.status_code == 503
@@ -493,6 +562,7 @@ def test_the_same_conversation_in_process_and_over_http(db_api, monkeypatch):
     monkeypatch.setattr(loop, "CuratorTools", lambda *_: FakeTools())
     monkeypatch.setattr(cli, "_turn_summary", _summary)
     monkeypatch.setattr(cli, "CuratorApi", InProcessApi)
+    monkeypatch.setenv("API_CLIENT_KEYS", f"{cli.CLI_CLIENT}:{key_hash(KEY)}")  # the same users
 
     def run_cli(user: str, input: str, *api: str) -> Any:
         _clear_caches()  # each run is a new process, with its own engine
@@ -574,6 +644,38 @@ def test_the_profile_is_read_and_forgotten_over_http(db_api):
         db_api.url, "SELECT id FROM users WHERE external_id IN ('forget', 'stranger')"
     )
     assert rows_of(db_api.url, user_id) == dict.fromkeys(USER_ROWS, 0) and users == []
+
+
+def test_one_clients_key_cannot_reach_anothers_users(db_api):
+    db_api.stream_reply(content=[text("Two picks.")])
+    reply = chat_events("shared-id", "Saturday?")[0][-1]
+    run_sql(
+        db_api.url,
+        "INSERT INTO profile_facts (user_id, topic, fact) SELECT id, 'media', 'Likes video art.' "
+        "FROM users WHERE external_id = 'shared-id'",
+    )
+
+    async def as_the_other_client(client: CuratorApi) -> list[Any]:
+        with pytest.raises(httpx2.HTTPStatusError, match="404"):
+            await client.feedback("shared-id", reply.message_id, "bad")
+        await client.new_conversation("shared-id")
+        await client.forget("shared-id")
+        return await client.profile("shared-id")
+
+    assert over_http(as_the_other_client, key=OTHER_KEY) == []
+
+    async def profile(client: CuratorApi) -> list[Any]:
+        return await client.profile("shared-id")
+
+    assert [f.fact for f in over_http(profile)] == ["Likes video art."]
+    [rows] = run_sql(
+        db_api.url,
+        "SELECT u.client, c.ended_at IS NULL, count(f.*) FROM users u "
+        "JOIN conversations c ON c.user_id = u.id JOIN messages m ON m.conversation_id = c.id "
+        "LEFT JOIN feedback f ON f.message_id = m.id WHERE u.external_id = 'shared-id' "
+        "GROUP BY 1, 2",
+    )
+    assert rows == [("test", True, 0)]
 
 
 @pytest.fixture

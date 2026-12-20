@@ -178,19 +178,19 @@ def test_request_spans_never_carry_the_clients_user_id():
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     app = FastAPI(telemetry={"tracer_provider": provider})
 
-    @app.delete("/users/{client}/{user}/profile")
-    async def forget(client: str, user: str) -> None: ...
+    @app.delete("/users/{user}/profile")
+    async def forget(user: str) -> None: ...
 
     async def main() -> None:
         transport = httpx2.ASGITransport(app=app)
         async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
-            await client.delete("/users/telegram/123456789/profile")
-            await client.delete("/users/telegram/123456789/nowhere")  # no such route
+            await client.delete("/users/123456789/profile")
+            await client.delete("/users/123456789/nowhere")  # no such route
 
     asyncio.run(main())
 
     spans = exporter.get_finished_spans()
-    assert "DELETE /users/{client}/{user}/profile" in {span.name for span in spans}
+    assert "DELETE /users/{user}/profile" in {span.name for span in spans}
     assert not any("123456789" in span.to_json() for span in spans)
 
 

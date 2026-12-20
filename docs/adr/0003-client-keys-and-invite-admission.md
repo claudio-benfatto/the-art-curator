@@ -1,5 +1,5 @@
 ---
-status: accepted (2026-12-19); stage 1 not built, see Plan
+status: accepted (2026-12-19); stage 1 in progress, steps 1 and 2 built, see Plan
 ---
 
 # Clients authenticate with their own key; people are admitted by invite
@@ -55,7 +55,9 @@ the `external_id`, as P4 decided.
   256 bits of entropy needs no slow hash.
 - **In Compose, the bot gets only its own settings.** Today `api` and `bot` both load the whole
   `.env`, so the bot would hold every client's key. Its service lists the variables it needs
-  instead of using `env_file`.
+  instead of using `env_file`. `api` keeps `env_file`, with the other clients' keys blanked. On a
+  laptop one `.env` holds all three: `CURATOR_API_KEY` (the bot's), `CLI_API_KEY` (`cli chat
+  --api`) and `OPS_API_KEY` (the healthcheck), so no client can pick up another's by accident.
 - **The key decides `client`.** A `Principal(client)` dependency replaces `require_token`.
   `ChatRequest.client` and `FeedbackRequest.client` go, and `/users/{client}/{user}/…` becomes
   `/users/{user}/…`. A telegram key cannot name a `cli` user, so a leaked bot key exposes the bot's
@@ -223,8 +225,8 @@ step 4 is live: until then nothing caps what an admitted person spends.
 | 0 | **Accept this ADR**, with this plan | merged |
 | 1 | **Forget deletes the user.** `profile.forget` deletes the `users` row; in-process `cli chat` creates its user again after `/forget` | no rows of the user left in `users`, `conversations`, `messages`, `feedback` or `profile_facts`; in `cli chat`, `/forget` and then a message works |
 | 2 | **Client keys.** `API_CLIENT_KEYS` replaces `API_TOKEN`; `cli api-key`; `Principal(client, user=None)` and the one function that resolves a request's user; `client` leaves bodies and paths; ids up to 255 characters. `CuratorApi`, the bot, `cli chat --api`, Compose and `api-image.yml` change in the same PR, since the routes do | one client's key cannot reach another's users; a principal bound to one user gets a 403 for any other; the bot's container holds no key but its own; `/health` is 401 without a key and 200 with `ops`'s |
-| 3 | **Invites.** Migration 0014: `invites` (classified in `test_no_verbatim.py`) and `users.revoked_at`. The admission route and check; `cli invite create`, `user admit`, `user revoke`. The bot redeems `/start <code>` and drops `TELEGRAM_ALLOWED_USERS`; p4.md's allowlist check changes | two redemptions of one code at once admit one person; unknown, used and expired codes get the same 403; someone already admitted leaves the code unused; a stranger's message leaves no `users` and no `llm_calls` row; a revoked person gets a 403 from `/chat` and can still forget |
-| 4 | **Limits.** Migration 0015: `users.turns_day`, `users.turns_today`, `eval_chat` in the purpose CHECK. Admission, then the budget, then the cap, all before the stream starts; the bot's lines for 429 and 503 | parallel requests cannot pass the cap; a refusal is a real 429 or 503, not an `error` event in a 200, and makes no model call; a budget refusal does not use a turn; `eval_chat` rows do not count towards the budget |
+| 3 | **Invites.** Migration 0015: `invites` (classified in `test_no_verbatim.py`) and `users.revoked_at`. The admission route and check; `cli invite create`, `user admit`, `user revoke`. The bot redeems `/start <code>` and drops `TELEGRAM_ALLOWED_USERS`; p4.md's allowlist check changes | two redemptions of one code at once admit one person; unknown, used and expired codes get the same 403; someone already admitted leaves the code unused; a stranger's message leaves no `users` and no `llm_calls` row; a revoked person gets a 403 from `/chat` and can still forget |
+| 4 | **Limits.** Migration 0016: `users.turns_day`, `users.turns_today`, `eval_chat` in the purpose CHECK. Admission, then the budget, then the cap, all before the stream starts; the bot's lines for 429 and 503 | parallel requests cannot pass the cap; a refusal is a real 429 or 503, not an `error` event in a 200, and makes no model call; a budget refusal does not use a turn; `eval_chat` rows do not count towards the budget |
 | 5 | **Live check** (docs), on a phone: invite, chat, reach the cap, revoke, forget. Results recorded here | each works; ~10 exchanges, ~$0.80 at § 6's rate |
 
 A `users` row means admitted, so everyone who has already talked to the curator stays admitted when
