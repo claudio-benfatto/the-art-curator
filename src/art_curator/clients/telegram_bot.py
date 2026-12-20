@@ -13,7 +13,8 @@ Group chats are ignored.
 
 Who may talk to it is the API's to say. An invite is a link, `t.me/<bot>?start=<code>`: opening it
 makes Telegram send `/start <code>`, and the bot passes the code on
-(`CuratorApi.redeem_invite`). Anyone the API does not admit gets one fixed line. `/help` and
+(`CuratorApi.redeem_invite`). Anyone the API does not admit gets one fixed line, and so does a
+message past one of the API's daily limits. `/help` and
 `/forget` answer everyone, so a person whose access was withdrawn can still have their data
 deleted.
 
@@ -47,8 +48,10 @@ from telegram.ext import (
 )
 
 from art_curator.clients.api import (
+    BudgetExhausted,
     ChatFailed,
     CuratorApi,
+    DailyLimitReached,
     NotAdmitted,
     ReplyDone,
     TextChunk,
@@ -76,6 +79,9 @@ REFUSAL = (
     "Sorry, this is a private bot: you need an invite link to talk to it, and each link works "
     "once, for a limited time. /forget deletes anything I kept about you."
 )
+# The API's two daily limits: this person's turns, and what everyone's chat may cost.
+DAILY_LIMIT = "That's all the messages I can answer for you today. Write to me again tomorrow."
+BUDGET_SPENT = "I've answered all I can for everyone today. Write to me again tomorrow."
 HELP = (
     "Ask me what to see: today, this weekend, near a place, in a medium you like. "
     "Share your location (📎 → Location) and I can look near you. "
@@ -413,7 +419,8 @@ class TelegramCurator:
     ) -> None:
         """Send `text` as the user's next message and stream the reply into a draft, then send
         it as messages. A failed turn sends `ERROR_LINE` instead: the server saved nothing. Someone
-        the API does not admit gets `REFUSAL`, and no turn runs.
+        the API does not admit gets `REFUSAL`, and a message past a daily limit `DAILY_LIMIT` or
+        `BUDGET_SPENT`: no turn runs.
         `received` is when the message reached the bot, before it waited for the person's
         previous turn."""
         started = self._clock()
@@ -439,6 +446,10 @@ class TelegramCurator:
                         done = event
         except NotAdmitted:
             failure = REFUSAL
+        except DailyLimitReached:
+            failure = DAILY_LIMIT
+        except BudgetExhausted:
+            failure = BUDGET_SPENT
         except (ChatFailed, httpx2.HTTPError):
             log.exception("turn failed")
         finally:

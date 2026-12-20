@@ -27,6 +27,7 @@ first on `(conversation_id, position)` and fails, leaving the first's.
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest
@@ -34,7 +35,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from art_curator.agent import admission, profile
+from art_curator.agent import admission, limits, profile
 from art_curator.agent.location import Point, as_geography
 from art_curator.agent.loop import Conversation, Turn
 from art_curator.agent.prompt import LOCATION_SHARED, conversation_context
@@ -96,6 +97,16 @@ class ConversationStore:
         already is, whatever the code, and does not use it up."""
         async with self._sessions() as session, session.begin():
             return await admission.redeem(session, client, external_id, code)
+
+    async def begin_turn(
+        self, user_id: int, *, turns_per_day: int, budget_usd: Decimal
+    ) -> limits.Refused | None:
+        """Count a turn of the user's as begun, or say why it may not begin: the day's chat budget
+        is spent, or their own turns for the day are."""
+        async with self._sessions() as session, session.begin():
+            return await limits.begin_turn(
+                session, user_id, turns_per_day=turns_per_day, budget_usd=budget_usd
+            )
 
     async def current(self, user_id: int, today: date) -> StoredConversation:
         """The user's open conversation, replayed from its messages; or, if it has expired or

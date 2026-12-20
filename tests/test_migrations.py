@@ -141,3 +141,26 @@ def test_people_already_there_stay_admitted(fresh_database):
         )
         [_, invites] = run_sql(url, "DELETE FROM users", "SELECT count(*) FROM invites")
         assert invites == [(0,)]
+
+
+def test_chat_limits_start_from_nothing_and_eval_chat_is_a_purpose(fresh_database):
+    """0016: nobody has begun a turn as far as the new columns say, and the eval's calls have a
+    purpose of their own; downgrading with one of those recorded fails rather than drop it."""
+    with fresh_database() as url:
+        cfg = alembic_config(url)
+        command.upgrade(cfg, "0015")
+        run_sql(url, "INSERT INTO users (client, external_id) VALUES ('test', 'u')")
+        eval_call = (
+            "INSERT INTO llm_calls (provider, model, purpose, cost_usd, latency_ms) "
+            "VALUES ('p', 'm', 'eval_chat', 0, 1)"
+        )
+        with pytest.raises(IntegrityError):
+            run_sql(url, eval_call)
+
+        command.upgrade(cfg, "0016")
+
+        [users] = run_sql(url, "SELECT turns_day, turns_today FROM users")
+        assert users == [(None, 0)]
+        run_sql(url, eval_call)
+        with pytest.raises(IntegrityError):
+            command.downgrade(cfg, "0015")

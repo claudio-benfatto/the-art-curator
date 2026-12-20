@@ -1,5 +1,5 @@
 ---
-status: accepted (2026-12-19); stage 1 in progress, steps 1 to 3 built, see Plan
+status: accepted (2026-12-19); stage 1 in progress, steps 1 to 4 built, see Plan
 ---
 
 # Clients authenticate with their own key; people are admitted by invite
@@ -131,10 +131,12 @@ admission, before the stream starts, so they can still set a status code and no 
   local midnight.
 - **Global daily chat budget**, `CHAT_BUDGET_USD_PER_DAY` ($3 to start, ~40 exchanges):
   `SUM(cost_usd) FROM llm_calls WHERE purpose = 'chat' AND created_at >= <local midnight>`, on the
-  existing `created_at` index. Over it: **503 `budget_exhausted`** for everyone until midnight. A
-  turn already running can overshoot by one turn. Without it, the 5-a-minute quota is the only
+  existing `created_at` index. Over it: **503 `budget_exhausted`** for everyone until midnight,
+  with a `Retry-After` there too. Only finished calls have a cost, so the turns already running
+  when the budget is reached can each overshoot it by up to one turn. Without it, the 5-a-minute quota is the only
   ceiling, and at roughly $0.03 a call that is on the order of $200 a day (an estimate, not
-  measured). Extraction, eval and judge runs are started by hand and are not counted. For that,
+  measured). Extraction, eval and judge runs are started by hand and are not counted. In-process
+  `cli chat` is recorded as `chat`, so it spends the budget, but nothing stops it. For that,
   `eval-curation`'s turns need a purpose of their own, `eval_chat`: today they are recorded as
   `chat`, and one run's turns (~$1.75, the judge aside) would use over half the day's budget.
 - **Per-user spend** for reporting comes from joining `llm_calls.trace_id` to `messages.trace_id`.

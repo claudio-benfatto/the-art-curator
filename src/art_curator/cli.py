@@ -27,8 +27,10 @@ from art_curator.agent.store import ConversationStore, StoredConversation
 from art_curator.agent.tools import to_json
 from art_curator.api.auth import key_hash, new_key
 from art_curator.clients.api import (
+    BudgetExhausted,
     ChatFailed,
     CuratorApi,
+    DailyLimitReached,
     NotAdmitted,
     ReplyDone,
     TextChunk,
@@ -1388,6 +1390,10 @@ def _chat_over_api(url: str, user: str, day: date | None, at: Point | None) -> N
                         last_reply = runner.run(_api_turn(api, user, text, day))
                 except NotAdmitted:
                     raise
+                except DailyLimitReached:
+                    typer.echo(f"The API has answered {user!r} as often as it may today.")
+                except BudgetExhausted:
+                    typer.echo("The API has spent its chat budget for today.")
                 except Exception as exc:  # the server saved nothing of a failed turn
                     typer.echo(f"error: {type(exc).__name__}: {exc}")
         except NotAdmitted:

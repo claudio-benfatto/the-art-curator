@@ -846,6 +846,9 @@ def test_a_scenario_runs_through_the_curator_and_leaves_nothing_but_its_calls(ev
     assert done.verdicts == (Verdict("partly", "Prova U is too far.", ("at Annex Exemple first",)),)
     assert len(done.judge_calls) == 1 and not done.stopped
     assert eval_users(eval_db) == []
+    # The curator's calls are the eval's own, which the daily chat budget does not count.
+    [purposes] = run_sql(eval_db, "SELECT DISTINCT purpose FROM llm_calls")
+    assert ("eval_chat",) in purposes and ("chat",) not in purposes
     judged = stub.sent[0].prompt
     assert "Tool call: search_events" in judged and REPLY in judged
     # The turns and the judge in one Langfuse session, the scenario's own.

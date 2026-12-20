@@ -17,7 +17,9 @@ from telegram.ext import ApplicationBuilder, ContextTypes
 
 from art_curator.clients import telegram_bot
 from art_curator.clients.api import (
+    BudgetExhausted,
     ChatFailed,
+    DailyLimitReached,
     NotAdmitted,
     ProfileFact,
     ReplyDone,
@@ -25,7 +27,9 @@ from art_curator.clients.api import (
     ToolStatus,
 )
 from art_curator.clients.telegram_bot import (
+    BUDGET_SPENT,
     COMMAND_FAILED,
+    DAILY_LIMIT,
     DRAFT_INTERVAL_S,
     DRAFT_KEEPALIVE_S,
     ERROR_LINE,
@@ -359,6 +363,16 @@ def test_someone_the_api_does_not_admit_is_refused_everywhere(caplog):
     assert len(REFUSAL) <= 200  # Telegram's limit for the text over a button press
     assert recorder.of("edit_markup") == []
     assert str(PERSON) not in caplog.text  # a stranger's id is kept nowhere, the log included
+
+
+@pytest.mark.parametrize(
+    ("refusal", "line"), [(DailyLimitReached(), DAILY_LIMIT), (BudgetExhausted(), BUDGET_SPENT)]
+)
+def test_a_message_past_a_daily_limit_gets_its_line(refusal, line):
+    curator, _, recorder = _bot(fail=refusal)
+    _say(curator, "hola")
+    assert recorder.messages() == [line]
+    assert recorder.of("message")[0].markup is None  # no reply to rate
 
 
 def test_an_invite_link_is_redeemed_once_and_welcomes():

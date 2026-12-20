@@ -11,6 +11,10 @@ A person is admitted before the API does anything for them: `POST /users/{user}/
 invite code makes them a user, and every other route that names someone answers 403 `not_admitted`
 until it has, or once they are revoked (`agent/admission.py`). Only forgetting wants no admission.
 
+Two limits hold until the next midnight at the venues (`agent/limits.py`). `POST /chat` answers 429
+`daily_limit` to someone who has had `USER_TURNS_PER_DAY` turns, and 503 `budget_exhausted` to
+everyone once the day's chat has cost `CHAT_BUDGET_USD_PER_DAY`, each with a `Retry-After`.
+
 `POST /chat` answers one message as Server-Sent Events, each a JSON object:
 
     status  {"tool": "search_events"}      a tool is about to run
@@ -217,6 +221,11 @@ async def health(
 
 # The `detail` of the 403 for someone with no admission: clients tell it from other refusals by it.
 NOT_ADMITTED = "not_admitted"
+# The status for each reason `/chat` may not begin a turn today; the reason is the `detail`.
+LIMIT_STATUS = {
+    "daily_limit": status.HTTP_429_TOO_MANY_REQUESTS,
+    "budget_exhausted": status.HTTP_503_SERVICE_UNAVAILABLE,
+}
 
 
 async def admitted(store: ConversationStore, named: NamedUser) -> int:
@@ -229,8 +238,27 @@ async def admitted(store: ConversationStore, named: NamedUser) -> int:
 
 # Who each request acts as. Dependencies, so a refusal comes before `/chat`'s stream starts, while
 # it can still be a status code.
-async def chat_user(request: ChatRequest, caller: Caller, store: Store) -> int:
-    return await admitted(store, named_user(caller, request.user))
+async def chat_user(
+    request: ChatRequest,
+    caller: Caller,
+    store: Store,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> int:
+    """The user whose turn this is, with the turn counted. Refused, in this order: someone not
+    admitted, then anyone once the day's budget is spent, then someone who has had their turns."""
+    user_id = await admitted(store, named_user(caller, request.user))
+    refused = await store.begin_turn(
+        user_id,
+        turns_per_day=settings.user_turns_per_day,
+        budget_usd=settings.chat_budget_usd_per_day,
+    )
+    if refused is not None:
+        raise HTTPException(
+            LIMIT_STATUS[refused.reason],
+            refused.reason,
+            {"Retry-After": str(refused.retry_after_s)},
+        )
+    return user_id
 
 
 async def feedback_user(request: FeedbackRequest, caller: Caller, store: Store) -> int:

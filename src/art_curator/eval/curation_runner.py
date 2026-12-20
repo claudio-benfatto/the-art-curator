@@ -11,7 +11,7 @@
    it every turn.
 4. After each turn: what the tools returned (read off the turn's messages), the items the reply
    names (with a location, their distances from it, in SQL), their constraints checked in SQL,
-   and the turn's model calls from `llm_calls`.
+   and the turn's model calls from `llm_calls`, where they are `eval_chat`.
 5. With `judge_model`, one call over the whole conversation (`llm/curation_judge.py`), in a trace
    of its own.
 6. The user is deleted, and its profile and conversation with it (`ON DELETE CASCADE`).
@@ -117,6 +117,7 @@ async def _converse(
         effort=effort,
         embed_model=embed_model,
         record_trace=None,  # nobody's conversation: deleting its user keeps its traces
+        purpose="eval_chat",  # not `chat`: a run must not use up the day's chat budget
     )
 
     exchanges = []

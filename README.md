@@ -75,6 +75,8 @@ The bot is another client of the same API: each message you send it is one `POST
    uv run python -m art_curator.cli invite create --note "who it is for"   # --expires 12h; 7d by default
    ```
 
-   It prints a code once. Send the person `https://t.me/<your bot's username>?start=<code>`: opening the link and pressing Start lets them in. Each code admits one person. To take that back, `uv run python -m art_curator.cli user revoke telegram <their Telegram id>`; `user admit` with the same arguments lets someone in without a code. Nothing limits what an admitted person spends until ADR 0003's step 4 is built: send no invites to other people before that.
+   It prints a code once. Send the person `https://t.me/<your bot's username>?start=<code>`: opening the link and pressing Start lets them in. Each code admits one person. To take that back, `uv run python -m art_curator.cli user revoke telegram <their Telegram id>`; `user admit` with the same arguments lets someone in without a code.
+
+   Two limits hold until midnight in Barcelona: each person may send `USER_TURNS_PER_DAY` messages (20), and once everyone's chat has cost `CHAT_BUDGET_USD_PER_DAY` ($3, ~40 exchanges) the bot answers nobody. Either way the bot says to come back tomorrow, and no model is called. In-process `cli chat` spends the same budget without being stopped by it; `eval-curation` does not spend it.
 
 `/new` starts a new conversation, `/profile` shows what the curator remembers about you and `/forget` deletes it and every conversation, after asking. It ends your access too: coming back takes a new invite. 👍/👎 under a reply rates it; pressing the other one changes the rating. Sharing a location (📎 → Location) lets the curator search near you until the conversation ends, without a model call. A live location keeps the point up to date as you move. Each exchange costs what one through `cli chat --api` does, and shows up in `llm_calls` the same way.

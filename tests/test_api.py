@@ -12,7 +12,8 @@ told of it, `near_me` searches from it, and no request to the model contains it.
 
 ADR 0003, step 2: each client has its own key, and the key decides whose users a request can
 reach; a caller bound to one user can name no other. Step 3: nobody is answered before an invite
-code has admitted them, and one code admits one person.
+code has admitted them, and one code admits one person. Step 4: past a daily limit `/chat` answers
+with a status and calls no model, and no request can move the day it counts in.
 
 With Langfuse on, forgetting someone also deletes the traces of all their turns, failed ones
 included, and nobody else's; Langfuse being down delays that and nothing else.
@@ -20,7 +21,8 @@ included, and nobody else's; Langfuse being down delays that and nothing else.
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import httpx2
@@ -36,6 +38,7 @@ from typer.testing import CliRunner
 
 from art_curator import cli
 from art_curator.agent import loop
+from art_curator.agent.limits import Refused
 from art_curator.agent.location import Point
 from art_curator.agent.loop import Conversation, Turn
 from art_curator.agent.prompt import LOCATION_SHARED, conversation_context
@@ -44,8 +47,10 @@ from art_curator.agent.tools import CuratorTools
 from art_curator.api.auth import Principal, key_hash, principal
 from art_curator.api.main import API_TELEMETRY, app, get_pacer, get_store, lifespan
 from art_curator.clients.api import (
+    BudgetExhausted,
     ChatFailed,
     CuratorApi,
+    DailyLimitReached,
     NotAdmitted,
     ReplyDone,
     TextChunk,
@@ -92,12 +97,15 @@ BASE = "http://curator.test"
 
 
 class MemoryStore:
-    """The part of `ConversationStore` that `/chat` uses, in memory: one conversation a user, and
-    `codes` the invite codes not yet used."""
+    """The part of `ConversationStore` that `/chat` uses, in memory: one conversation a user,
+    `codes` the invite codes not yet used, and every turn begun in `begun`, unless `refuse` says
+    why not."""
 
     def __init__(self) -> None:
         self.users: dict[tuple[str, str], int] = {}  # the admitted
         self.codes: set[str] = set()
+        self.refuse: Refused | None = None
+        self.begun: list[int] = []  # whose turns were counted
         self.conversations: dict[int, StoredConversation] = {}
         self.saved: list[Turn] = []
         self.points: list[tuple[int, date, Point]] = []
@@ -113,6 +121,13 @@ class MemoryStore:
             self.codes.remove(code)
             self.admit(external_id, client)
         return (client, external_id) in self.users
+
+    async def begin_turn(
+        self, user_id: int, *, turns_per_day: int, budget_usd: Decimal
+    ) -> Refused | None:
+        if self.refuse is None:
+            self.begun.append(user_id)
+        return self.refuse
 
     async def current(self, user_id: int, today: date) -> StoredConversation:
         if user_id not in self.conversations:
@@ -331,7 +346,7 @@ def test_a_stranger_is_refused_everywhere_and_leaves_nothing(api, memory):
         assert (refusal.status_code, refusal.json()) == (403, {"detail": "not_admitted"}), request
 
     assert memory.users == {} and memory.conversations == {} and memory.points == []
-    assert api.requests == [] and api.calls == []
+    assert memory.begun == [] and api.requests == [] and api.calls == []
 
 
 def test_the_client_tells_a_refusal_from_other_errors(api, memory):
@@ -376,7 +391,7 @@ def test_a_malformed_message_is_refused_before_any_model_call(api, memory, body)
     response = raw("POST", "/chat", headers=BEARER, json=body)
 
     assert response.status_code == 422
-    assert api.requests == [] and memory.users == {}
+    assert api.requests == [] and memory.users == {} and memory.begun == []
 
 
 @pytest.mark.parametrize(
@@ -408,6 +423,46 @@ def test_a_location_is_shared_for_the_day_asked(api, memory):
     over_http(main)
 
     assert memory.points == [(1, TODAY, HERE)] and api.requests == []  # no model call
+
+
+# --- daily limits (ADR 0003, step 4) -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("reason", "status", "error"),
+    [("daily_limit", 429, DailyLimitReached), ("budget_exhausted", 503, BudgetExhausted)],
+)
+def test_a_turn_past_a_limit_is_a_status_and_calls_no_model(api, memory, reason, status, error):
+    memory.admit("u")
+    memory.refuse = Refused(reason, retry_after_s=3600)
+
+    refusal = ask(*NAMING_SOMEONE[0], user="u")
+
+    # A status, as the admission refusal is: not an `error` event in a 200.
+    assert (refusal.status_code, refusal.json()) == (status, {"detail": reason})
+    assert refusal.headers["retry-after"] == "3600"
+    with pytest.raises(error):
+        chat_events("u", "Hola")
+    assert api.requests == [] and memory.conversations == {}
+
+
+def test_sharing_a_location_counts_no_turn_and_works_past_the_limits(api, memory):
+    memory.admit("u")
+    memory.refuse = Refused("budget_exhausted", retry_after_s=60)
+
+    assert ask("PUT", "/users/{}/location", {"lat": 41, "lon": 2}, user="u").status_code == 204
+    assert memory.begun == [] and len(memory.points) == 1
+
+
+def test_cli_chat_over_the_api_says_when_a_limit_is_reached(api, memory, monkeypatch):
+    memory.admit("u")
+    memory.refuse = Refused("daily_limit", retry_after_s=60)
+    monkeypatch.setattr(cli, "CuratorApi", InProcessApi)
+
+    result = CliRunner().invoke(cli.app, ["chat", "--api", BASE, "--user", "u"], input="Hola\n")
+
+    assert result.exit_code == 0, result.output
+    assert "The API has answered 'u' as often as it may today." in result.output
 
 
 # --- the event stream ----------------------------------------------------------------------------
@@ -462,6 +517,7 @@ def test_a_failed_turn_ends_in_an_error_event_and_saves_nothing(api, memory):
     assert stored.conversation.messages == []
     [row] = api.calls  # recorded all the same
     assert row.error_type is not None
+    assert memory.begun == [1]  # and the turn counts: it spent a model call
 
 
 def test_the_reader_skips_keep_alives_and_joins_split_data():
@@ -775,6 +831,54 @@ def test_one_clients_key_cannot_reach_anothers_users(db_api):
         "GROUP BY 1, 2",
     )
     assert rows == [("test", True, 0)]
+
+
+def test_no_request_moves_the_day_its_turns_count_in(db_api, monkeypatch):
+    monkeypatch.setenv("USER_TURNS_PER_DAY", "1")
+    _clear_caches()
+    db_api.stream_reply(content=[text("Two picks.")])
+    admit(db_api, "capped")
+
+    async def main(client: CuratorApi) -> None:
+        _ = [e async for e in client.chat("capped", "Saturday?", today=TODAY)]
+        with pytest.raises(DailyLimitReached):  # tomorrow, says the client: not to the API
+            _ = [e async for e in client.chat("capped", "Sunday?", today=TODAY + timedelta(1))]
+
+    over_http(main)
+    assert len(db_api.requests) == 1
+    [[(counted,)]] = run_sql(
+        db_api.url, "SELECT turns_today FROM users WHERE external_id = 'capped'"
+    )
+    assert counted == 1
+
+
+def test_turns_sent_at_once_over_http_cannot_pass_the_cap(db_api, monkeypatch):
+    monkeypatch.setenv("USER_TURNS_PER_DAY", "2")
+    _clear_caches()
+    for _ in range(2):
+        db_api.stream_reply(content=[text("Two picks.")])
+    admit(db_api, "eager")
+
+    async def one(client: CuratorApi) -> str:
+        try:
+            _ = [e async for e in client.chat("eager", "Saturday?", today=TODAY)]
+        except DailyLimitReached:
+            return "refused"
+        except ChatFailed:
+            # Counted, then lost to another of the person's turns: two turns at once on one
+            # conversation are not serialised (`agent/store.py`).
+            return "counted"
+        return "counted"
+
+    async def main(client: CuratorApi) -> list[str]:
+        return list(await asyncio.gather(*(one(client) for _ in range(5))))
+
+    assert sorted(over_http(main)) == ["counted"] * 2 + ["refused"] * 3
+    assert len(db_api.requests) <= 2
+    [[(counted,)]] = run_sql(
+        db_api.url, "SELECT turns_today FROM users WHERE external_id = 'eager'"
+    )
+    assert counted == 2
 
 
 @pytest.fixture

@@ -201,7 +201,8 @@ def test_the_exporting_provider_hides_the_path():
 
 def test_body_allowlist_is_deliberate():
     # Widening this list is a copyright decision (CLAUDE.md § 1), not a refactor.
-    assert {"chat", "smoke"} == BODY_PURPOSES
+    # `eval_chat` is the same conversation as `chat`, run by the eval (ADR 0003): no page text.
+    assert {"chat", "eval_chat", "smoke"} == BODY_PURPOSES
 
 
 # --- Langfuse export -----------------------------------------------------------------------------

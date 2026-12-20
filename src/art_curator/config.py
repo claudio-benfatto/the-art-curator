@@ -1,6 +1,7 @@
 """All configuration comes from the environment (or `.env`). Nothing else reads env vars."""
 
 import re
+from decimal import Decimal
 from functools import lru_cache
 from typing import Annotated, Literal
 
@@ -118,6 +119,12 @@ class Settings(BaseSettings):
     # `name:hash,name:hash`. The name is what `users.client` says, so renaming a client loses its
     # users. Empty, the API refuses to start: there is no unauthenticated mode, even on localhost.
     api_client_keys: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
+    # What the API's `/chat` allows a day, at the venues' midnight (`agent/limits.py`, ADR 0003).
+    # Turns one person may begin: 20 is ~$1.60 at PLAN.md § 6's rate.
+    user_turns_per_day: int = Field(default=20, ge=0)
+    # What everyone's chat together may cost, in-process `cli chat` included: $3 is ~40 exchanges.
+    # 0 turns the chat off.
+    chat_budget_usd_per_day: Decimal = Field(default=Decimal(3), ge=0, allow_inf_nan=False)
     # The key `cli chat --api` sends. The API never reads it.
     cli_api_key: SecretStr | None = None
 

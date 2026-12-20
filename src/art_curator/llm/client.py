@@ -73,7 +73,11 @@ from art_curator.llm.pricing import Usage, cost_usd, price_for
 from art_curator.llm.spec import CHAT_PROVIDERS, ModelSpec, is_profile_model
 from art_curator.obs import telemetry
 
-Purpose = Literal["chat", "discover", "extract", "embed", "judge", "smoke"]
+# The curator's turns: a person's, and `eval-curation`'s, which are kept apart so that they do not
+# count towards the daily chat budget (`agent/limits.py`). Nothing else treats them differently.
+ChatPurpose = Literal["chat", "eval_chat"]
+CHAT_PURPOSES: tuple[str, ...] = get_args(ChatPurpose)
+Purpose = Literal[ChatPurpose, "discover", "extract", "embed", "judge", "smoke"]
 PURPOSES: tuple[str, ...] = get_args(Purpose)
 
 PROVIDER_MANTLE = "bedrock-mantle"
@@ -454,7 +458,7 @@ class LlmClient:
         settings: ModelSettings | None,
     ) -> _Prepared:
         """Check a `request` or `stream` call before anything is spent, and build what is sent."""
-        if purpose == "chat" and model.provider not in CHAT_PROVIDERS:
+        if purpose in CHAT_PURPOSES and model.provider not in CHAT_PROVIDERS:
             raise ValueError(
                 f"chat is Claude over the Messages API, so not {model} (CLAUDE.md § 4)"
             )
@@ -592,7 +596,7 @@ class LlmClient:
         profile. `params` use Converse's own field names (messages, system, inferenceConfig,
         toolConfig, ...). Not named `converse` so the architecture grep can tell it apart from
         a direct SDK call."""
-        if purpose == "chat":
+        if purpose in CHAT_PURPOSES:
             raise ValueError("chat is Claude-only and goes through create_message (CLAUDE.md § 4)")
 
         async def call() -> tuple[dict[str, Any], _Outcome]:
