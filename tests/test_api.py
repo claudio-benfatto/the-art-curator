@@ -123,7 +123,7 @@ class MemoryStore:
         return (client, external_id) in self.users
 
     async def begin_turn(
-        self, user_id: int, *, turns_per_day: int, budget_usd: Decimal
+        self, user_id: int, *, default_turns_per_day: int, budget_usd: Decimal
     ) -> Refused | None:
         if self.refuse is None:
             self.begun.append(user_id)

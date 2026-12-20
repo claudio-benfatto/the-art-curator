@@ -435,8 +435,13 @@ class User(Base):
     # How many turns they began on `turns_day`, a day in SITE_TIMEZONE (`agent/limits.py`).
     turns_day: Mapped[date | None]
     turns_today: Mapped[int] = mapped_column(server_default=text("0"))
+    # Their own cap on turns a day, set with `cli user limit`; NULL is USER_TURNS_PER_DAY.
+    turns_per_day: Mapped[int | None]
 
-    __table_args__ = (UniqueConstraint("client", "external_id"),)
+    __table_args__ = (
+        UniqueConstraint("client", "external_id"),
+        CheckConstraint("turns_per_day >= 0", name="turns_per_day"),
+    )
 
 
 class Invite(Base):

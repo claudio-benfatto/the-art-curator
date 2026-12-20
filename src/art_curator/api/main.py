@@ -249,7 +249,7 @@ async def chat_user(
     user_id = await admitted(store, named_user(caller, request.user))
     refused = await store.begin_turn(
         user_id,
-        turns_per_day=settings.user_turns_per_day,
+        default_turns_per_day=settings.user_turns_per_day,
         budget_usd=settings.chat_budget_usd_per_day,
     )
     if refused is not None:

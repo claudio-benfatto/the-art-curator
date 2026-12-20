@@ -99,13 +99,16 @@ class ConversationStore:
             return await admission.redeem(session, client, external_id, code)
 
     async def begin_turn(
-        self, user_id: int, *, turns_per_day: int, budget_usd: Decimal
+        self, user_id: int, *, default_turns_per_day: int, budget_usd: Decimal
     ) -> limits.Refused | None:
         """Count a turn of the user's as begun, or say why it may not begin: the day's chat budget
         is spent, or their own turns for the day are."""
         async with self._sessions() as session, session.begin():
             return await limits.begin_turn(
-                session, user_id, turns_per_day=turns_per_day, budget_usd=budget_usd
+                session,
+                user_id,
+                default_turns_per_day=default_turns_per_day,
+                budget_usd=budget_usd,
             )
 
     async def current(self, user_id: int, today: date) -> StoredConversation:

@@ -7,6 +7,9 @@
   without being stopped by it; evals are `eval_chat` and do not.
 - **The daily cap**, for each person: the turns they have begun, in `users.turns_day` and
   `turns_today`. A turn counts as it begins, so one that fails counts too: it spent model calls.
+  The cap is USER_TURNS_PER_DAY, unless the person has one of their own in `users.turns_per_day`
+  (`set_turns_per_day`, `cli user limit`). Theirs may be higher or lower, but the budget still
+  holds for them.
 
 The day is the database's, in SITE_TIMEZONE, and never the `today` a request may carry: a client
 could move that.
@@ -38,13 +41,14 @@ class Refused:
 
 
 async def begin_turn(
-    session: AsyncSession, user_id: int, *, turns_per_day: int, budget_usd: Decimal
+    session: AsyncSession, user_id: int, *, default_turns_per_day: int, budget_usd: Decimal
 ) -> Refused | None:
     """Count a turn of the user's as begun, in the caller's transaction, and return None; or say
-    why it may not begin. The budget is asked first, so a turn it refuses is not counted."""
+    why it may not begin. The budget is asked first, so a turn it refuses is not counted.
+    `default_turns_per_day` is the cap for a user with none of their own."""
     if await _spent_today(session) >= budget_usd:
         return Refused("budget_exhausted", await _seconds_to_midnight(session))
-    if not await _count_turn(session, user_id, turns_per_day):
+    if not await _count_turn(session, user_id, default_turns_per_day):
         return Refused("daily_limit", await _seconds_to_midnight(session))
     return None
 
@@ -57,13 +61,29 @@ async def _spent_today(session: AsyncSession) -> Decimal:
     )
 
 
-async def _count_turn(session: AsyncSession, user_id: int, turns_per_day: int) -> bool:
-    """Add one to the user's turns today, unless they have had `turns_per_day`. One statement, so
-    turns begun at once cannot pass the cap together."""
+async def set_turns_per_day(
+    session: AsyncSession, client: str, external_id: str, turns_per_day: int | None
+) -> bool:
+    """Give the person a cap of their own, or with None take it away, so USER_TURNS_PER_DAY applies
+    to them again. It holds from their next turn, counting the turns they have had today. False if
+    there is no such user."""
+    found = await session.scalar(
+        update(User)
+        .where(User.client == client, User.external_id == external_id)
+        .values(turns_per_day=turns_per_day)
+        .returning(User.id)
+    )
+    return found is not None
+
+
+async def _count_turn(session: AsyncSession, user_id: int, default_turns_per_day: int) -> bool:
+    """Add one to the user's turns today, unless they have had as many as their cap. One
+    statement, so turns begun at once cannot pass the cap together."""
     turns_so_far = case((User.turns_day == TODAY, User.turns_today), else_=0)
+    cap = func.coalesce(User.turns_per_day, default_turns_per_day)
     counted = await session.scalar(
         update(User)
-        .where(User.id == user_id, turns_so_far < turns_per_day)
+        .where(User.id == user_id, turns_so_far < cap)
         .values(turns_day=TODAY, turns_today=turns_so_far + 1)
         .returning(User.id)
     )

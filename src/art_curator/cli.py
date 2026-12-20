@@ -19,7 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from art_curator.agent import admission
+from art_curator.agent import admission, limits
 from art_curator.agent.location import Point
 from art_curator.agent.loop import Turn, curator_for
 from art_curator.agent.prompt import local_today
@@ -1554,6 +1554,33 @@ def user_revoke(client: ClientName, user: ClientsUser) -> None:
         typer.echo(f"{client} has no user {user}", err=True)
         raise typer.Exit(1)
     typer.echo(f"{client} {user}: revoked")
+
+
+@user_app.command("limit")
+def user_limit(
+    client: ClientName,
+    user: ClientsUser,
+    cap: Annotated[
+        str,
+        typer.Argument(
+            metavar="TURNS",
+            help="Their turns a day, 0 for none, or default for USER_TURNS_PER_DAY.",
+        ),
+    ],
+) -> None:
+    """Give someone a daily cap on turns of their own, higher or lower than USER_TURNS_PER_DAY,
+    from their next turn on. The day's chat budget still holds for them."""
+    if not CLIENT_NAME.fullmatch(client):
+        raise typer.BadParameter(f"{client!r} is no client's name", param_hint="CLIENT")
+    if cap != "default" and not re.fullmatch(r"[0-9]{1,6}", cap):
+        raise typer.BadParameter(
+            f"{cap!r}: a number of turns, as 50, or default", param_hint="TURNS"
+        )
+    turns = None if cap == "default" else int(cap)
+    if not asyncio.run(_in_transaction(lambda s: limits.set_turns_per_day(s, client, user, turns))):
+        typer.echo(f"{client} has no user {user}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"{client} {user}: " + ("the default" if turns is None else f"{turns} turns a day"))
 
 
 @app.command("purge-pages")

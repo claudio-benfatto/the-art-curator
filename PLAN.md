@@ -78,7 +78,7 @@ src/art_curator/
   clients/api.py           the HTTP client: cli chat --api (P3), the Telegram bot (P4)
   clients/telegram_bot.py  P4
   mcp_server.py            dev-time only
-  cli.py                   smoke, sync-graf, discover, crawl, extract, eval-extraction · load-places, chat, eval-curation, embed, eval-retrieval · api-key, invite create, user admit, user revoke (ADR 0003)
+  cli.py                   smoke, sync-graf, discover, crawl, extract, eval-extraction · load-places, chat, eval-curation, embed, eval-retrieval · api-key, invite create, user admit, user revoke, user limit (ADR 0003)
 ```
 
 ---
@@ -97,7 +97,7 @@ Each table lands in the phase that first writes it — no speculative schema.
 | | `exhibitions` (venue, title, dates, artists, `summary_en`, themes, media, source_url, confidence, model, hash) · `art_events` (same + `exhibition_id`) | P2 |
 | | `embedding` (pgvector, 1024) + `embed_model`, `embedded_hash` on both; all three or none | P3 (PR 35) |
 | Reference | `places` (kind barri/district/municipality, source code, name, aliases, `within`, point; Open Data BCN CC BY 4.0 + IDESCAT/ICGC open licence) | P3 |
-| User | `users` (`client`, `external_id`; `revoked_at`, `turns_day`, `turns_today`, ADR 0003) · `conversations` (context block, `ended_at`) · `messages` (API content blocks as sent, `trace_id`, `iteration_count`) · `profile_facts` (append-only, `superseded_by`) · `feedback` | P3 |
+| User | `users` (`client`, `external_id`; `revoked_at`, `turns_day`, `turns_today`, `turns_per_day`, ADR 0003) · `conversations` (context block, `ended_at`) · `messages` (API content blocks as sent, `trace_id`, `iteration_count`) · `profile_facts` (append-only, `superseded_by`) · `feedback` | P3 |
 | | `conversations.location` (shared point) + `located_at`; both or neither, dropped when the conversation ends | P4 (PR 38) |
 | | `itineraries` | P5 |
 | Telemetry | `llm_calls` (trace/span, provider, model, purpose `chat/eval_chat/discover/extract/embed/judge/smoke`, tokens incl. cache, cost, latency, stop_reason) | P0 |

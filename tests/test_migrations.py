@@ -159,8 +159,8 @@ def test_chat_limits_start_from_nothing_and_eval_chat_is_a_purpose(fresh_databas
 
         command.upgrade(cfg, "0016")
 
-        [users] = run_sql(url, "SELECT turns_day, turns_today FROM users")
-        assert users == [(None, 0)]
+        [users] = run_sql(url, "SELECT turns_day, turns_today, turns_per_day FROM users")
+        assert users == [(None, 0, None)]  # and everyone on USER_TURNS_PER_DAY
         run_sql(url, eval_call)
         with pytest.raises(IntegrityError):
             command.downgrade(cfg, "0015")
