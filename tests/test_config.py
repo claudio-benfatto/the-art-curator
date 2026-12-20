@@ -1,4 +1,5 @@
 import re
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,8 @@ from art_curator.llm.spec import ModelSpec, ModelSpecError
 ENV_VARS = (
     "API_CLIENT_KEYS",
     "CLI_API_KEY",
+    "USER_TURNS_PER_DAY",
+    "CHAT_BUDGET_USD_PER_DAY",
     "AWS_REGION",
     "CHAT_MODEL",
     "CHAT_EFFORT",
@@ -49,6 +52,16 @@ def test_defaults():
     assert s.extract_model.model_id.startswith("global.anthropic.")
     assert s.embed_model is None
     assert s.database_url.startswith("postgresql+asyncpg://")
+
+
+def test_chat_limits_start_at_twenty_turns_and_three_dollars_a_day():
+    s = Settings(_env_file=None)
+    assert (s.user_turns_per_day, s.chat_budget_usd_per_day) == (20, Decimal(3))
+    off = Settings(_env_file=None, user_turns_per_day="0", chat_budget_usd_per_day="0")
+    assert (off.user_turns_per_day, off.chat_budget_usd_per_day) == (0, 0)  # the chat off
+    for bad in ({"user_turns_per_day": "-1"}, {"chat_budget_usd_per_day": "NaN"}):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, **bad)
 
 
 def test_http_defaults():

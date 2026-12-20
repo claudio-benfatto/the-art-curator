@@ -33,7 +33,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-LLM_PURPOSES = ("chat", "discover", "extract", "embed", "judge", "smoke")
+LLM_PURPOSES = ("chat", "eval_chat", "discover", "extract", "embed", "judge", "smoke")
 
 # What `ingest/discover.py` can say about a page. `tests/test_seeds.py` checks these against its
 # Literals, so a new page type cannot reach the database without a migration.
@@ -432,8 +432,16 @@ class User(Base):
     external_id: Mapped[str]
     created_at: Mapped[datetime] = _created_at()
     revoked_at: Mapped[datetime | None]
+    # How many turns they began on `turns_day`, a day in SITE_TIMEZONE (`agent/limits.py`).
+    turns_day: Mapped[date | None]
+    turns_today: Mapped[int] = mapped_column(server_default=text("0"))
+    # Their own cap on turns a day, set with `cli user limit`; NULL is USER_TURNS_PER_DAY.
+    turns_per_day: Mapped[int | None]
 
-    __table_args__ = (UniqueConstraint("client", "external_id"),)
+    __table_args__ = (
+        UniqueConstraint("client", "external_id"),
+        CheckConstraint("turns_per_day >= 0", name="turns_per_day"),
+    )
 
 
 class Invite(Base):

@@ -227,7 +227,8 @@ async def get_events(
 async def llm_costs(
     since: Annotated[date | None, Field(description="Only calls on or after this day.")] = None,
     purpose: Annotated[
-        str | None, Field(description="chat, discover, extract, embed, judge or smoke.")
+        str | None,
+        Field(description="chat, eval_chat, discover, extract, embed, judge or smoke."),
     ] = None,
 ) -> list[q.CostRow]:
     """Recorded model calls by purpose and model: calls, errors, tokens (cache included) and

@@ -50,7 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from art_curator.agent.prompt import SYSTEM_PROMPT
 from art_curator.agent.tools import TOOL_DEFINITIONS, CuratorTools, ToolResult, query_embedder
-from art_curator.llm.client import LlmClient
+from art_curator.llm.client import ChatPurpose, LlmClient
 from art_curator.llm.spec import ModelSpec
 from art_curator.obs import telemetry
 from art_curator.obs.turn_traces import RecordTrace
@@ -138,16 +138,18 @@ class Curator:
         effort: str,
         tool_definitions: Sequence[ToolDefinition] = TOOL_DEFINITIONS,
         record_trace: RecordTrace | None = None,
+        purpose: ChatPurpose = "chat",
     ) -> None:
         """`tool_definitions` are what the model is sent; they must match what `run_tool` runs
         (`CuratorTools.definitions`). `record_trace` is given each turn's trace id before its
-        first model call."""
+        first model call. `purpose` is what its model calls are recorded as."""
         self._llm = llm
         self._run_tool = run_tool
         self._model = model
         self._effort = effort
         self._tool_definitions = tool_definitions
         self._record_trace = record_trace
+        self._purpose = purpose
 
     async def turn(
         self, conversation: Conversation, text: str, *, notes: Sequence[str] = ()
@@ -184,7 +186,7 @@ class Curator:
             while True:
                 final = rounds == MAX_TOOL_ROUNDS
                 request = {
-                    "purpose": "chat",
+                    "purpose": self._purpose,
                     "model": self._model,
                     "messages": messages,
                     "system": SYSTEM_PROMPT,
@@ -257,11 +259,13 @@ def curator_for(
     effort: str,
     embed_model: ModelSpec | None,
     record_trace: RecordTrace | None,
+    purpose: ChatPurpose = "chat",
 ) -> Curator:
     """The curator over its own tools, bound to one user: what `cli chat`, `/chat` and the eval
     run. With `embed_model`, `search_events` takes a `query` ranked by that model's vectors.
     `record_trace` has no default: a caller with a real person passes `trace_recorder`'s, or
-    forgetting them leaves their traces in Langfuse (`obs/turn_traces.py`)."""
+    forgetting them leaves their traces in Langfuse (`obs/turn_traces.py`). The eval passes
+    `purpose="eval_chat"`, so its turns do not spend the daily chat budget."""
     tools = CuratorTools(sessions, user_id, query_embedder(llm, embed_model))
     return Curator(
         llm,
@@ -270,6 +274,7 @@ def curator_for(
         effort=effort,
         tool_definitions=tools.definitions,
         record_trace=record_trace,
+        purpose=purpose,
     )
 
 

@@ -3,7 +3,8 @@
 `chat` reads `POST /chat`'s Server-Sent Events as they arrive and yields them as `ToolStatus`,
 `TextChunk` and a last `ReplyDone`; an `error` event raises `ChatFailed`. The rest are one request
 each. The API answers only for people it has admitted: for anyone else every call but `forget`
-raises `NotAdmitted`, until `redeem_invite` admits them.
+raises `NotAdmitted`, until `redeem_invite` admits them. `chat` also raises `DailyLimitReached` or
+`BudgetExhausted`, until the next midnight at the venues.
 
 Nothing here imports the backend: this is what any client over HTTP sees.
 """
@@ -56,6 +57,22 @@ class ChatFailed(Exception):
 class NotAdmitted(Exception):
     """The API does not admit this person: they have redeemed no invite, or were revoked or
     forgotten since. From `redeem_invite`, the code admits nobody."""
+
+
+class DailyLimitReached(Exception):
+    """This person has had all their turns for today."""
+
+
+class BudgetExhausted(Exception):
+    """The API has spent what it may on chat today: nobody is answered until tomorrow."""
+
+
+# The API's refusals that a client can tell a person about, by status and `detail`.
+REFUSALS: dict[tuple[int, str], type[Exception]] = {
+    (httpx2.codes.FORBIDDEN, "not_admitted"): NotAdmitted,
+    (httpx2.codes.TOO_MANY_REQUESTS, "daily_limit"): DailyLimitReached,
+    (httpx2.codes.SERVICE_UNAVAILABLE, "budget_exhausted"): BudgetExhausted,
+}
 
 
 @dataclass(frozen=True)
@@ -166,20 +183,23 @@ class CuratorApi:
 
 
 def _raise_for_status(response: httpx2.Response) -> None:
-    """Raise on anything but a success: `NotAdmitted` for the API's 403 `not_admitted`, httpx's
-    own error for the rest."""
-    if response.status_code == httpx2.codes.FORBIDDEN and _detail(response) == "not_admitted":
-        raise NotAdmitted
+    """Raise on anything but a success: the exception in `REFUSALS` for a refusal listed there,
+    httpx's own error for the rest."""
+    if response.is_error:
+        refusal = REFUSALS.get((response.status_code, _detail(response)))
+        if refusal is not None:
+            raise refusal
     response.raise_for_status()
 
 
-def _detail(response: httpx2.Response) -> object:
-    """The `detail` of one of the API's refusals, or None if the body is not one of the API's."""
+def _detail(response: httpx2.Response) -> str:
+    """The `detail` of one of the API's refusals, or "" if the body has none that is text."""
     try:
         body = response.json()
     except ValueError:
-        return None
-    return body.get("detail") if isinstance(body, dict) else None
+        return ""
+    detail = body.get("detail") if isinstance(body, dict) else None
+    return detail if isinstance(detail, str) else ""
 
 
 async def _server_sent_events(response: httpx2.Response) -> AsyncIterator[tuple[str, Any]]:

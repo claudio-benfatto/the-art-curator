@@ -45,7 +45,7 @@ TRACER_NAME = "art_curator"
 SERVICE_NAME = "art-curator"
 
 # Allowlist, not denylist: a new purpose stays masked until someone decides otherwise.
-BODY_PURPOSES = frozenset({"chat", "smoke"})
+BODY_PURPOSES = frozenset({"chat", "eval_chat", "smoke"})
 BODY_KEYS = ("langfuse.observation.input", "langfuse.observation.output")
 
 # OpenTelemetry's `gen_ai.system` for each provider a model spec names (`llm/spec.py`). A provider

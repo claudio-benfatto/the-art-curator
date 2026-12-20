@@ -1,5 +1,5 @@
 ---
-status: accepted (2026-12-19); stage 1 in progress, steps 1 to 3 built, see Plan
+status: accepted (2026-12-19); stage 1 in progress, steps 1 to 4 built, see Plan
 ---
 
 # Clients authenticate with their own key; people are admitted by invite
@@ -128,13 +128,17 @@ admission, before the stream starts, so they can still set a status code and no 
   turns_today < cap … RETURNING` as a turn starts, so a turn that fails still counts: it spent
   model calls. The day is the server's day in `SITE_TIMEZONE`, never the request's `today`,
   which a client could otherwise move. Over the cap: **429 `daily_limit`**, `Retry-After` to
-  local midnight.
+  local midnight. `USER_TURNS_PER_DAY` is the default: `users.turns_per_day`, set by
+  `cli user limit CLIENT USER TURNS` and cleared with `default`, gives one person a cap of their
+  own, higher or lower, from their next turn. The budget still holds for them.
 - **Global daily chat budget**, `CHAT_BUDGET_USD_PER_DAY` ($3 to start, ~40 exchanges):
   `SUM(cost_usd) FROM llm_calls WHERE purpose = 'chat' AND created_at >= <local midnight>`, on the
-  existing `created_at` index. Over it: **503 `budget_exhausted`** for everyone until midnight. A
-  turn already running can overshoot by one turn. Without it, the 5-a-minute quota is the only
+  existing `created_at` index. Over it: **503 `budget_exhausted`** for everyone until midnight,
+  with a `Retry-After` there too. Only finished calls have a cost, so the turns already running
+  when the budget is reached can each overshoot it by up to one turn. Without it, the 5-a-minute quota is the only
   ceiling, and at roughly $0.03 a call that is on the order of $200 a day (an estimate, not
-  measured). Extraction, eval and judge runs are started by hand and are not counted. For that,
+  measured). Extraction, eval and judge runs are started by hand and are not counted. In-process
+  `cli chat` is recorded as `chat`, so it spends the budget, but nothing stops it. For that,
   `eval-curation`'s turns need a purpose of their own, `eval_chat`: today they are recorded as
   `chat`, and one run's turns (~$1.75, the judge aside) would use over half the day's budget.
 - **Per-user spend** for reporting comes from joining `llm_calls.trace_id` to `messages.trace_id`.
@@ -180,7 +184,7 @@ admission, before the stream starts, so they can still set a status code and no 
   `BODY_PURPOSES`) treats `eval_chat` the same.
 - **Schema** (two migrations, see Plan): `invites` (`code_sha256` unique, `note`, `created_at`,
   `expires_at`, `redeemed_at`, `user_id` → `users` ON DELETE CASCADE); `users.revoked_at`,
-  `users.turns_day`, `users.turns_today`. No Telegram column anywhere; `note` is for the admin and should stay
+  `users.turns_day`, `users.turns_today`, `users.turns_per_day`. No Telegram column anywhere; `note` is for the admin and should stay
   short or empty, since it may name a person.
 - **`clients/`**: `CuratorApi` sends the key, no `client`, and raises a typed error for 403
   `not_admitted`, 429 and 503. The bot drops `TELEGRAM_ALLOWED_USERS` and the refusal log of
@@ -189,7 +193,7 @@ admission, before the stream starts, so they can still set a status code and no 
   anyone, with no request, so a revoked person can find `/forget` and use it. A stranger's message now costs one API request and one indexed
   lookup instead of zero; if that is ever a problem, the bot can remember refusals in memory for
   a few minutes.
-- **`cli`**: `api-key`, `invite create`, `user admit`, `user revoke`, run where the database is
+- **`cli`**: `api-key`, `invite create`, `user admit`, `user revoke`, `user limit`, run where the database is
   reachable, as `alembic upgrade` is. In-process `cli chat` and the evals are unaffected: they do
   not go through the API, apart from the forget and purpose changes above.
 - **P4's done-when** stays as it is: P4 is signed off (PR 42) on the allowlist. Step 3 of the Plan
@@ -228,14 +232,15 @@ step 4 is live: until then nothing caps what an admitted person spends.
 | 1 | **Forget deletes the user.** `profile.forget` deletes the `users` row; in-process `cli chat` creates its user again after `/forget` | no rows of the user left in `users`, `conversations`, `messages`, `feedback` or `profile_facts`; in `cli chat`, `/forget` and then a message works |
 | 2 | **Client keys.** `API_CLIENT_KEYS` replaces `API_TOKEN`; `cli api-key`; `Principal(client, user=None)` and the one function that resolves a request's user; `client` leaves bodies and paths; ids up to 255 characters. `CuratorApi`, the bot, `cli chat --api`, Compose and `api-image.yml` change in the same PR, since the routes do | one client's key cannot reach another's users; a principal bound to one user gets a 403 for any other; the bot's container holds no key but its own; `/health` is 401 without a key and 200 with `ops`'s |
 | 3 | **Invites.** Migration 0015: `invites` (classified in `test_no_verbatim.py`) and `users.revoked_at`. The admission route and check; `cli invite create`, `user admit`, `user revoke`. The bot redeems `/start <code>` and drops `TELEGRAM_ALLOWED_USERS`; p4.md's allowlist check changes | two redemptions of one code at once admit one person; unknown, used and expired codes get the same 403; someone already admitted leaves the code unused; a stranger's message leaves no `users` and no `llm_calls` row; a revoked person gets a 403 from `/chat` and can still forget |
-| 4 | **Limits.** Migration 0016: `users.turns_day`, `users.turns_today`, `eval_chat` in the purpose CHECK. Admission, then the budget, then the cap, all before the stream starts; the bot's lines for 429 and 503 | parallel requests cannot pass the cap; a refusal is a real 429 or 503, not an `error` event in a 200, and makes no model call; a budget refusal does not use a turn; `eval_chat` rows do not count towards the budget |
+| 4 | **Limits.** Migration 0016: `users.turns_day`, `users.turns_today`, `users.turns_per_day`, `eval_chat` in the purpose CHECK; `cli user limit`. Admission, then the budget, then the cap, all before the stream starts; the bot's lines for 429 and 503 | parallel requests cannot pass the cap; a refusal is a real 429 or 503, not an `error` event in a 200, and makes no model call; a budget refusal does not use a turn; `eval_chat` rows do not count towards the budget |
 | 5 | **Live check** (docs), on a phone: invite, chat, reach the cap, revoke, forget. Results recorded here | each works; ~10 exchanges, ~$0.80 at § 6's rate |
 
 A `users` row means admitted, so everyone who has already talked to the curator stays admitted when
 step 3 lands. Someone on the allowlist who never wrote to the bot needs `cli user admit`.
 
 The cap and the budget start at 20 turns a person and $3 in total a day. $3 is ~40 exchanges, so two
-people at their cap use it up; step 5 is the time to revisit both.
+people at their cap use it up; step 5 is the time to revisit both. One person's cap can be changed
+without changing everyone's: `cli user limit`.
 
 ## Sources checked (2026-12-13)
 
