@@ -1,4 +1,4 @@
-"""The Telegram bot: a client of the curator's HTTP API, for an allowlist of Telegram accounts.
+"""The Telegram bot: a client of the curator's HTTP API, for people who were sent an invite.
 
     uv run python -m art_curator.clients.telegram_bot      # or Compose's `bot` service
 
@@ -8,9 +8,14 @@ a message draft (`sendMessageDraft`), then lands as one ordinary message, split 
 when it is longer than Telegram allows.
 The reply carries 👍/👎 buttons that rate it (`POST /feedback`). A shared location is kept by the
 API for the conversation (`PUT …/location`), with no turn; a live location's later updates replace
-it silently. `/start`, `/new`, `/profile` and `/forget` mirror `cli chat`'s commands; `/forget`
-asks first. Anyone not on the allowlist gets one fixed line and nothing reaches the API; group
-chats are ignored.
+it silently. `/new`, `/profile` and `/forget` mirror `cli chat`'s commands; `/forget` asks first.
+Group chats are ignored.
+
+Who may talk to it is the API's to say. An invite is a link, `t.me/<bot>?start=<code>`: opening it
+makes Telegram send `/start <code>`, and the bot passes the code on
+(`CuratorApi.redeem_invite`). Anyone the API does not admit gets one fixed line. `/help` and
+`/forget` answer everyone, so a person whose access was withdrawn can still have their data
+deleted.
 
 The bot keeps no state of its own and polls Telegram (no inbound port). It reads its settings
 from env / `.env`, not from `config.py`: a client never imports the backend (CLAUDE.md § 3).
@@ -23,11 +28,11 @@ import logging
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
-from typing import Annotated, Literal, Protocol
+from typing import Literal, Protocol
 
 import httpx2
-from pydantic import Field, SecretStr, field_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatType, MessageLimit
 from telegram.error import TelegramError
@@ -41,7 +46,14 @@ from telegram.ext import (
     filters,
 )
 
-from art_curator.clients.api import ChatFailed, CuratorApi, ReplyDone, TextChunk, ToolStatus
+from art_curator.clients.api import (
+    ChatFailed,
+    CuratorApi,
+    NotAdmitted,
+    ReplyDone,
+    TextChunk,
+    ToolStatus,
+)
 
 log = logging.getLogger(__name__)
 
@@ -58,7 +70,12 @@ LOOKING = "Looking through what's on…"
 ERROR_LINE = "Something went wrong and nothing was saved. Try again."
 COMMAND_FAILED = "Something went wrong. Try again."
 NO_REPLY = "I have no answer to that. Try asking another way."
-REFUSAL = "Sorry, this is a private bot: it only talks to the people it was set up for."
+# To anyone the API does not admit, whatever the reason: no invite, one that no longer works, or
+# access withdrawn. Also shown over a 👍/👎 press, where Telegram allows 200 characters.
+REFUSAL = (
+    "Sorry, this is a private bot: you need an invite link to talk to it, and each link works "
+    "once, for a limited time. /forget deletes anything I kept about you."
+)
 HELP = (
     "Ask me what to see: today, this weekend, near a place, in a medium you like. "
     "Share your location (📎 → Location) and I can look near you. "
@@ -79,14 +96,15 @@ LOCATION_SAVED = (
 RATED = "Thanks, noted."
 RATING_GONE = "That reply is no longer kept, so it can't be rated."
 FORGET_ASK = (
-    "Forget everything? This deletes what I remember about you and every conversation, "
-    "and cannot be undone."
+    "Forget everything? This deletes what I remember about you, every conversation and your "
+    "access: to talk to me again you would need a new invite. It cannot be undone."
 )
 # Sent once the database is empty. Langfuse deletes in its own time, if it holds anything: the API
 # does not say (`obs/turn_traces.py`).
 FORGOTTEN = (
     "Forgotten: what I remembered about you and every conversation are deleted. "
-    "Copies in my technical logs are deleted too, which can take a little longer."
+    "Copies in my technical logs are deleted too, which can take a little longer. "
+    "To talk to me again, ask for a new invite."
 )
 FORGET_KEPT = "Nothing deleted."
 
@@ -137,15 +155,6 @@ class BotSettings(BaseSettings):
     curator_api_url: str = "http://127.0.0.1:8000"
     # The bot's own key, listed in the API's API_CLIENT_KEYS: it decides whose users these are.
     curator_api_key: SecretStr = Field(min_length=1)
-    # Numeric Telegram user ids, comma-separated. Empty: the bot refuses everyone.
-    telegram_allowed_users: Annotated[frozenset[int], NoDecode] = frozenset()
-
-    @field_validator("telegram_allowed_users", mode="before")
-    @classmethod
-    def _comma_separated(cls, value: object) -> object:
-        if isinstance(value, str):
-            return frozenset(int(part) for part in value.split(",") if part.strip())
-        return value
 
 
 class Sender(Protocol):
@@ -253,14 +262,12 @@ class TelegramCurator:
         self,
         api: CuratorApi,
         sender: Sender,
-        allowed_users: frozenset[int],
         *,
         clock: Callable[[], float] = time.monotonic,
         tick_s: float = 1.0,
     ) -> None:
         self._api = api
         self._sender = sender
-        self._allowed = allowed_users
         self._clock = clock
         self._tick_s = tick_s
         # One turn at a time per person: a second message waits for the first reply.
@@ -268,24 +275,32 @@ class TelegramCurator:
 
     async def on_text(self, chat_id: int, user_id: int, message_id: int, text: str) -> None:
         received = self._clock()
-        if not await self._admit(chat_id, user_id):
-            return
         async with self._turns[user_id]:
             await self._turn(chat_id, str(user_id), text, draft_id=message_id, received=received)
 
-    async def on_start(self, chat_id: int, user_id: int) -> None:
-        if await self._admit(chat_id, user_id):
-            await self._sender.send_message(chat_id, WELCOME)
+    async def on_start(self, chat_id: int, user_id: int, code: str) -> None:
+        """`/start`, with the invite code of the link that was opened, or an empty one: the API
+        then only says whether the person is admitted already."""
+        try:
+            await self._api.redeem_invite(str(user_id), code)
+        except NotAdmitted:
+            await self._sender.send_message(chat_id, REFUSAL)
+            return
+        except httpx2.HTTPError:
+            log.exception("/start failed")
+            await self._sender.send_message(chat_id, COMMAND_FAILED)
+            return
+        await self._sender.send_message(chat_id, WELCOME)
 
     async def on_help(self, chat_id: int, user_id: int) -> None:
-        if await self._admit(chat_id, user_id):
-            await self._sender.send_message(chat_id, HELP)
+        await self._sender.send_message(chat_id, HELP)
 
     async def on_new(self, chat_id: int, user_id: int) -> None:
-        if not await self._admit(chat_id, user_id):
-            return
         try:
             await self._api.new_conversation(str(user_id))
+        except NotAdmitted:
+            await self._sender.send_message(chat_id, REFUSAL)
+            return
         except httpx2.HTTPError:
             log.exception("/new failed")
             await self._sender.send_message(chat_id, COMMAND_FAILED)
@@ -293,10 +308,11 @@ class TelegramCurator:
         await self._sender.send_message(chat_id, "New conversation.")
 
     async def on_profile(self, chat_id: int, user_id: int) -> None:
-        if not await self._admit(chat_id, user_id):
-            return
         try:
             facts = await self._api.profile(str(user_id))
+        except NotAdmitted:
+            await self._sender.send_message(chat_id, REFUSAL)
+            return
         except httpx2.HTTPError:
             log.exception("/profile failed")
             await self._sender.send_message(chat_id, COMMAND_FAILED)
@@ -306,10 +322,11 @@ class TelegramCurator:
 
     async def on_location(self, chat_id: int, user_id: int, lat: float, lon: float) -> None:
         """A shared location: the API keeps it for the conversation. No turn, no model call."""
-        if not await self._admit(chat_id, user_id):
-            return
         try:
             await self._api.share_location(str(user_id), lat, lon)
+        except NotAdmitted:
+            await self._sender.send_message(chat_id, REFUSAL)
+            return
         except httpx2.HTTPError:
             log.exception("location not saved")
             await self._sender.send_message(chat_id, COMMAND_FAILED)
@@ -319,17 +336,17 @@ class TelegramCurator:
     async def on_live_location(self, user_id: int, lat: float, lon: float) -> None:
         """A live location moved: replace the point silently. It arrives every few seconds, so
         it is not acknowledged, and a stranger's is not even refused."""
-        if user_id not in self._allowed:
-            return
         try:
             await self._api.share_location(str(user_id), lat, lon)
+        except NotAdmitted:
+            return
         except httpx2.HTTPError:
             log.warning("live location update not saved", exc_info=True)
 
     async def on_forget(self, chat_id: int, user_id: int) -> None:
-        """Ask before deleting: the answer comes back to `on_forget_answer`."""
-        if await self._admit(chat_id, user_id):
-            await self._sender.send_message(chat_id, FORGET_ASK, reply_markup=FORGET_KEYBOARD)
+        """Ask before deleting: the answer comes back to `on_forget_answer`. Anyone may ask: the
+        API forgets a person it no longer admits too."""
+        await self._sender.send_message(chat_id, FORGET_ASK, reply_markup=FORGET_KEYBOARD)
 
     async def on_forget_answer(
         self, query_id: str, chat_id: int, user_id: int, message_id: int, data: str
@@ -337,8 +354,6 @@ class TelegramCurator:
         """A press on `/forget`'s question (message `message_id`): delete everything on
         `FORGET_YES`, nothing on anything else. The question is replaced by the outcome."""
         await self._sender.answer_callback_query(query_id)
-        if user_id not in self._allowed:
-            return
         outcome = FORGET_KEPT
         if data == FORGET_YES:
             # After the person's turn in flight, if any: it would save into what is deleted.
@@ -357,15 +372,19 @@ class TelegramCurator:
         """A 👍/👎 press under a reply (the Telegram message `message_id`): one `POST /feedback`;
         the API replaces an earlier rating of the same reply. The pressed button is marked."""
         parsed = parse_feedback(data)
-        if user_id not in self._allowed or parsed is None:
+        if parsed is None:
             await self._sender.answer_callback_query(query_id)
             return
         reply_id, rating = parsed
         try:
             await self._api.feedback(str(user_id), reply_id, rating)
+        except NotAdmitted:  # e.g. after /forget
+            await self._sender.answer_callback_query(query_id, REFUSAL)
+            return
         except httpx2.HTTPStatusError as exc:
             log.warning("feedback not saved: %s", exc)
-            gone = exc.response.status_code == httpx2.codes.NOT_FOUND  # e.g. after /forget
+            # A reply from before /forget, pressed once a new invite let the person back in.
+            gone = exc.response.status_code == httpx2.codes.NOT_FOUND
             await self._sender.answer_callback_query(
                 query_id, RATING_GONE if gone else COMMAND_FAILED
             )
@@ -389,19 +408,12 @@ class TelegramCurator:
             log.warning("message not edited", exc_info=True)
             await self._sender.send_message(chat_id, text)
 
-    async def _admit(self, chat_id: int, user_id: int) -> bool:
-        """Whether `user_id` is on the allowlist; anyone else is told so, and nothing more."""
-        if user_id in self._allowed:
-            return True
-        log.info("refused Telegram user %s", user_id)
-        await self._sender.send_message(chat_id, REFUSAL)
-        return False
-
     async def _turn(
         self, chat_id: int, user: str, text: str, *, draft_id: int, received: float
     ) -> None:
         """Send `text` as the user's next message and stream the reply into a draft, then send
-        it as messages. A failed turn sends `ERROR_LINE` instead: the server saved nothing.
+        it as messages. A failed turn sends `ERROR_LINE` instead: the server saved nothing. Someone
+        the API does not admit gets `REFUSAL`, and no turn runs.
         `received` is when the message reached the bot, before it waited for the person's
         previous turn."""
         started = self._clock()
@@ -410,7 +422,7 @@ class TelegramCurator:
         drafted = self._clock()
         first_text_at: float | None = None
         keeper = asyncio.create_task(self._keep_up(draft))
-        reply, done = "", None
+        reply, done, failure = "", None, ERROR_LINE
         try:
             async for event in self._api.chat(user, text):
                 match event:
@@ -425,12 +437,14 @@ class TelegramCurator:
                         await draft.show(split_reply(reply)[-1])
                     case ReplyDone():
                         done = event
+        except NotAdmitted:
+            failure = REFUSAL
         except (ChatFailed, httpx2.HTTPError):
             log.exception("turn failed")
         finally:
             keeper.cancel()
         if done is None:
-            await self._sender.send_message(chat_id, ERROR_LINE)
+            await self._sender.send_message(chat_id, failure)
             return
         *parts, last = split_reply(reply.strip() or NO_REPLY)
         for part in parts:
@@ -478,9 +492,7 @@ def build_application(settings: BotSettings) -> Application:
         .post_shutdown(post_shutdown)
         .build()
     )
-    add_handlers(
-        application, TelegramCurator(api, application.bot, settings.telegram_allowed_users)
-    )
+    add_handlers(application, TelegramCurator(api, application.bot))
     return application
 
 
@@ -500,6 +512,11 @@ def add_handlers(application: Application, curator: TelegramCurator) -> None:
 
         callback.__name__ = handle.__name__  # in PTB's logs: which command ran
         return callback
+
+    async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        # `/start <code>` from an invite link; a plain `/start` has no arguments.
+        code = context.args[0] if context.args else ""
+        await curator.on_start(update.effective_chat.id, update.effective_user.id, code)
 
     async def text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.effective_message
@@ -538,7 +555,7 @@ def add_handlers(application: Application, curator: TelegramCurator) -> None:
 
     application.add_handlers(
         [
-            CommandHandler("start", command(curator.on_start), filters=private),
+            CommandHandler("start", start, filters=private),
             CommandHandler("new", command(curator.on_new), filters=private),
             CommandHandler("profile", command(curator.on_profile), filters=private),
             CommandHandler("forget", command(curator.on_forget), filters=private),
@@ -559,12 +576,12 @@ def add_handlers(application: Application, curator: TelegramCurator) -> None:
 
 def main() -> None:
     logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level="INFO")
-    # httpx logs each request's URL at INFO, and a Bot API URL carries the bot's token.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    settings = BotSettings()
-    if not settings.telegram_allowed_users:
-        log.warning("TELEGRAM_ALLOWED_USERS is empty: the bot will refuse everyone")
-    build_application(settings).run_polling()
+    # Both HTTP clients log each request's URL at INFO. A Bot API URL carries the bot's token
+    # (httpx, under PTB), and the curator API's carry the person's Telegram id (httpx2), a
+    # stranger's included.
+    for http_client in ("httpx", "httpx2"):
+        logging.getLogger(http_client).setLevel(logging.WARNING)
+    build_application(BotSettings()).run_polling()
 
 
 if __name__ == "__main__":

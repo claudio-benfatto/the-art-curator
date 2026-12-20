@@ -2,7 +2,10 @@
 
 `chat` reads `POST /chat`'s Server-Sent Events as they arrive and yields them as `ToolStatus`,
 `TextChunk` and a last `ReplyDone`; an `error` event raises `ChatFailed`. The rest are one request
-each. Nothing here imports the backend: this is what any client over HTTP sees.
+each. The API answers only for people it has admitted: for anyone else every call but `forget`
+raises `NotAdmitted`, until `redeem_invite` admits them.
+
+Nothing here imports the backend: this is what any client over HTTP sees.
 """
 
 import json
@@ -50,6 +53,11 @@ class ChatFailed(Exception):
     """The server could not finish the turn; nothing of it was saved."""
 
 
+class NotAdmitted(Exception):
+    """The API does not admit this person: they have redeemed no invite, or were revoked or
+    forgotten since. From `redeem_invite`, the code admits nobody."""
+
+
 @dataclass(frozen=True)
 class ProfileFact:
     id: int
@@ -89,6 +97,12 @@ class CuratorApi:
     async def aclose(self) -> None:
         await self._http.aclose()
 
+    async def redeem_invite(self, user: str, code: str) -> None:
+        """Admit `user` with an invite code, or raise `NotAdmitted`. Someone admitted already stays
+        so whatever the code, and does not use it up: an empty one only asks whether they are."""
+        response = await self._http.post(f"{self._user_path(user)}/admission", json={"code": code})
+        _raise_for_status(response)
+
     async def chat(
         self, user: str, text: str, *, today: date | None = None
     ) -> AsyncIterator[ChatEvent]:
@@ -99,7 +113,7 @@ class CuratorApi:
         async with self._http.stream("POST", "/chat", json=body) as response:
             if response.is_error:
                 await response.aread()
-                response.raise_for_status()
+                _raise_for_status(response)
             async for name, data in _server_sent_events(response):
                 match name:
                     case "status":
@@ -122,32 +136,50 @@ class CuratorApi:
         if today is not None:
             body["today"] = today.isoformat()
         response = await self._http.put(f"{self._user_path(user)}/location", json=body)
-        response.raise_for_status()
+        _raise_for_status(response)
 
     async def feedback(self, user: str, message_id: int, rating: Literal["good", "bad"]) -> None:
         response = await self._http.post(
             "/feedback",
             json={"user": user, "message_id": message_id, "rating": rating},
         )
-        response.raise_for_status()
+        _raise_for_status(response)
 
     async def profile(self, user: str) -> list[ProfileFact]:
         response = await self._http.get(f"{self._user_path(user)}/profile")
-        response.raise_for_status()
+        _raise_for_status(response)
         return [ProfileFact(**fact) for fact in response.json()]
 
     async def forget(self, user: str) -> None:
-        """Delete the user's profile and every conversation."""
+        """Delete the user's profile, every conversation and their admission. Works for someone
+        who is not admitted too."""
         response = await self._http.delete(f"{self._user_path(user)}/profile")
-        response.raise_for_status()
+        _raise_for_status(response)
 
     async def new_conversation(self, user: str) -> None:
         """End the user's open conversation: the next message starts a new one."""
         response = await self._http.delete(f"{self._user_path(user)}/conversation")
-        response.raise_for_status()
+        _raise_for_status(response)
 
     def _user_path(self, user: str) -> str:
         return f"/users/{quote(user, safe='')}"
+
+
+def _raise_for_status(response: httpx2.Response) -> None:
+    """Raise on anything but a success: `NotAdmitted` for the API's 403 `not_admitted`, httpx's
+    own error for the rest."""
+    if response.status_code == httpx2.codes.FORBIDDEN and _detail(response) == "not_admitted":
+        raise NotAdmitted
+    response.raise_for_status()
+
+
+def _detail(response: httpx2.Response) -> object:
+    """The `detail` of one of the API's refusals, or None if the body is not one of the API's."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body.get("detail") if isinstance(body, dict) else None
 
 
 async def _server_sent_events(response: httpx2.Response) -> AsyncIterator[tuple[str, Any]]:

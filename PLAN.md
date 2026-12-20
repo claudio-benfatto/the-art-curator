@@ -69,16 +69,16 @@ src/art_curator/
   llm/judge.py             summary faithfulness (P2) · curation_judge.py: taste + unsupported claims (P3)
   queries/events.py        shared query module (incl. search_events, get_events, resolve_place)
   ingest/                  http.py, graf.py, matching.py, sync.py (P1) · crawl.py, discover.py, extraction.py (P2) · places.py, embedding.py (P3)
-  agent/                   loop.py, tools.py, prompt.py, profile.py, store.py (conversations), location.py (P4)
+  agent/                   loop.py, tools.py, prompt.py, profile.py, store.py (conversations), location.py (P4), admission.py (invites, ADR 0003)
   routes/itinerary.py      P5
   obs/                     telemetry.py
   eval/                    extraction.py, runner.py (P2) · curation.py, curation_runner.py, retrieval.py, retrieval_runner.py (P3)
-  api/main.py              POST /chat (SSE), POST /feedback, /users/{user}/profile (GET, DELETE), /conversation (DELETE) and /location (PUT, P4)
+  api/main.py              POST /chat (SSE), POST /feedback, /users/{user}/profile (GET, DELETE), /conversation (DELETE), /location (PUT, P4) and /admission (POST, ADR 0003)
   api/auth.py              client keys: the key decides the client (ADR 0003)
   clients/api.py           the HTTP client: cli chat --api (P3), the Telegram bot (P4)
   clients/telegram_bot.py  P4
   mcp_server.py            dev-time only
-  cli.py                   smoke, sync-graf, discover, crawl, extract, eval-extraction · load-places, chat, eval-curation, embed, eval-retrieval
+  cli.py                   smoke, sync-graf, discover, crawl, extract, eval-extraction · load-places, chat, eval-curation, embed, eval-retrieval · api-key, invite create, user admit, user revoke (ADR 0003)
 ```
 
 ---

@@ -11,7 +11,8 @@ P4, PR 38: a location shared over HTTP is on the user's conversation exactly, th
 told of it, `near_me` searches from it, and no request to the model contains it.
 
 ADR 0003, step 2: each client has its own key, and the key decides whose users a request can
-reach; a caller bound to one user can name no other.
+reach; a caller bound to one user can name no other. Step 3: nobody is answered before an invite
+code has admitted them, and one code admits one person.
 
 With Langfuse on, forgetting someone also deletes the traces of all their turns, failed ones
 included, and nobody else's; Langfuse being down delays that and nothing else.
@@ -45,6 +46,7 @@ from art_curator.api.main import API_TELEMETRY, app, get_pacer, get_store, lifes
 from art_curator.clients.api import (
     ChatFailed,
     CuratorApi,
+    NotAdmitted,
     ReplyDone,
     TextChunk,
     ToolStatus,
@@ -90,16 +92,27 @@ BASE = "http://curator.test"
 
 
 class MemoryStore:
-    """The part of `ConversationStore` that `/chat` uses, in memory: one conversation a user."""
+    """The part of `ConversationStore` that `/chat` uses, in memory: one conversation a user, and
+    `codes` the invite codes not yet used."""
 
     def __init__(self) -> None:
-        self.users: dict[tuple[str, str], int] = {}
+        self.users: dict[tuple[str, str], int] = {}  # the admitted
+        self.codes: set[str] = set()
         self.conversations: dict[int, StoredConversation] = {}
         self.saved: list[Turn] = []
         self.points: list[tuple[int, date, Point]] = []
 
-    async def user(self, client: str, external_id: str) -> int:
-        return self.users.setdefault((client, external_id), len(self.users) + 1)
+    def admit(self, external_id: str, client: str = "test") -> None:
+        self.users.setdefault((client, external_id), len(self.users) + 1)
+
+    async def find_admitted(self, client: str, external_id: str) -> int | None:
+        return self.users.get((client, external_id))
+
+    async def redeem(self, client: str, external_id: str, code: str) -> bool:
+        if (client, external_id) not in self.users and code in self.codes:
+            self.codes.remove(code)
+            self.admit(external_id, client)
+        return (client, external_id) in self.users
 
     async def current(self, user_id: int, today: date) -> StoredConversation:
         if user_id not in self.conversations:
@@ -208,7 +221,25 @@ ROUTES = [
     ("DELETE", "/users/someone/profile"),
     ("DELETE", "/users/someone/conversation"),
     ("PUT", "/users/someone/location"),
+    ("POST", "/users/someone/admission"),
 ]
+# A request to each route that names someone, with `{}` where they go.
+NAMING_SOMEONE = [
+    ("POST", "/chat", {"user": "{}", "text": "Hola"}),
+    ("POST", "/feedback", {"user": "{}", "message_id": 1, "rating": "good"}),
+    ("PUT", "/users/{}/location", {"lat": 41, "lon": 2}),
+    ("GET", "/users/{}/profile", None),
+    ("DELETE", "/users/{}/conversation", None),
+    ("POST", "/users/{}/admission", {"code": "no-such-code"}),
+    ("DELETE", "/users/{}/profile", None),  # the only one that wants no admission
+]
+WANTING_ADMISSION = NAMING_SOMEONE[:-1]
+
+
+def ask(method: str, path: str, body: dict[str, Any] | None, user: str) -> httpx2.Response:
+    """One of `NAMING_SOMEONE`, naming `user`."""
+    named = {k: user if v == "{}" else v for k, v in body.items()} if body else None
+    return raw(method, path.format(user), json=named, headers=BEARER)
 
 
 # --- client keys (ADR 0003) ----------------------------------------------------------------------
@@ -242,11 +273,13 @@ def test_without_client_keys_the_api_will_not_start_or_answer(memory, monkeypatc
 
 
 def test_the_key_decides_whose_users_a_request_reaches(api, memory):
+    for client in ("test", "other"):
+        memory.admit("same-id", client)
     for key in (KEY, OTHER_KEY):
         api.stream_reply(ANSWER, model=CHAT)
         chat_events("same-id", "Hola", key=key)
 
-    assert memory.users == {("test", "same-id"): 1, ("other", "same-id"): 2}
+    assert list(memory.conversations) == [1, 2]  # a user each
 
 
 def test_a_request_cannot_name_a_client(api, memory):
@@ -260,40 +293,73 @@ def test_a_request_cannot_name_a_client(api, memory):
 def test_a_caller_bound_to_one_user_can_name_no_other(api, memory):
     # What an end-user token would make (ADR 0003, stage 3). No client key does today.
     app.dependency_overrides[principal] = lambda: Principal("web", user="alice")
-    requests = [
-        ("POST", "/chat", {"user": "{}", "text": "Hola"}),
-        ("POST", "/feedback", {"user": "{}", "message_id": 1, "rating": "good"}),
-        ("PUT", "/users/{}/location", {"lat": 41, "lon": 2}),
-        ("GET", "/users/{}/profile", None),
-        ("DELETE", "/users/{}/profile", None),
-        ("DELETE", "/users/{}/conversation", None),
-    ]
-    assert len(requests) == len(ROUTES) - 1  # all but /health, which names nobody
+    assert len(NAMING_SOMEONE) == len(ROUTES) - 1  # all but /health, which names nobody
+    for user in ("alice", "bob"):
+        memory.admit(user, "web")
 
-    def ask(method: str, path: str, body: dict[str, Any] | None, user: str) -> int:
-        named = {k: user if v == "{}" else v for k, v in body.items()} if body else None
-        return raw(method, path.format(user), json=named).status_code
-
-    assert [ask(*request, user="bob") for request in requests] == [403] * len(requests)
-    assert memory.users == {} and memory.points == [] and api.requests == []
+    for request in NAMING_SOMEONE:
+        refusal = ask(*request, user="bob")
+        assert refusal.status_code == 403, request
+        assert refusal.json() == {"detail": "Not this caller's user"}
+    assert memory.points == [] and memory.conversations == {} and api.requests == []
 
     api.stream_reply(ANSWER, model=CHAT)
-    assert ask(*requests[0], user="alice") == 200
-    assert memory.users == {("web", "alice"): 1}
+    assert ask(*NAMING_SOMEONE[0], user="alice").status_code == 200
 
 
 def test_a_user_id_may_be_as_long_as_an_oidc_subject(api, memory):
     api.stream_reply(ANSWER, model=CHAT)
     longest = "u" * 255
+    memory.admit(longest)
 
     chat_events(longest, "Hola")
 
-    assert memory.users == {("test", longest): 1}
     for method, path, body in [
         ("POST", "/chat", {"user": longest + "u", "text": "Hola"}),
         ("GET", f"/users/{longest}u/profile", None),
     ]:
         assert raw(method, path, headers=BEARER, json=body).status_code == 422
+
+
+# --- admission (ADR 0003, step 3) ----------------------------------------------------------------
+
+
+def test_a_stranger_is_refused_everywhere_and_leaves_nothing(api, memory):
+    for request in WANTING_ADMISSION:
+        refusal = ask(*request, user="stranger")
+        # A status, for /chat too: not an `error` event in a 200.
+        assert (refusal.status_code, refusal.json()) == (403, {"detail": "not_admitted"}), request
+
+    assert memory.users == {} and memory.conversations == {} and memory.points == []
+    assert api.requests == [] and api.calls == []
+
+
+def test_the_client_tells_a_refusal_from_other_errors(api, memory):
+    async def main(client: CuratorApi) -> None:
+        with pytest.raises(NotAdmitted):
+            await client.redeem_invite("u", "wrong")
+        with pytest.raises(NotAdmitted):
+            _ = [event async for event in client.chat("u", "Hola")]
+        with pytest.raises(NotAdmitted):
+            await client.share_location("u", HERE.lat, HERE.lon)
+
+    over_http(main)
+
+    app.dependency_overrides[principal] = lambda: Principal("web", user="alice")
+    with pytest.raises(httpx2.HTTPStatusError, match="403"):  # another 403: not about admission
+        over_http(lambda client: client.profile("bob"))
+
+
+def test_a_code_admits_and_the_person_can_chat(api, memory):
+    memory.codes = {"the-code"}
+    api.stream_reply(ANSWER, model=CHAT)
+
+    async def main(client: CuratorApi) -> list[Any]:
+        await client.redeem_invite("invited", "the-code")
+        await client.redeem_invite("invited", "")  # already in: any code will do
+        return [event async for event in client.chat("invited", "Hola", today=TODAY)]
+
+    assert isinstance(over_http(main)[-1], ReplyDone)
 
 
 @pytest.mark.parametrize(
@@ -325,13 +391,17 @@ def test_a_malformed_message_is_refused_before_any_model_call(api, memory, body)
     ],
 )
 def test_a_malformed_location_is_refused_and_keeps_nothing(api, memory, path, body):
+    memory.admit("u")
+
     response = raw("PUT", path, headers=BEARER, json=body)
 
     assert response.status_code == 422
-    assert memory.users == {} and memory.points == []
+    assert memory.points == []
 
 
 def test_a_location_is_shared_for_the_day_asked(api, memory):
+    memory.admit("u")
+
     async def main(client: CuratorApi) -> None:
         await client.share_location("u", HERE.lat, HERE.lon, today=TODAY)
 
@@ -346,6 +416,7 @@ def test_a_location_is_shared_for_the_day_asked(api, memory):
 def test_a_turn_streams_its_tools_and_text_then_done(api, memory):
     api.stream_reply(content=LOOKING, stop_reason="tool_use", model=CHAT)
     api.stream_reply(ANSWER, model=CHAT)
+    memory.admit("streamer")
 
     [events] = chat_events("streamer", "Saturday near Poblenou?")
 
@@ -367,6 +438,7 @@ def test_a_turn_streams_its_tools_and_text_then_done(api, memory):
 def test_every_span_of_a_turn_is_in_the_conversations_langfuse_session(api, memory):
     api.stream_reply(content=LOOKING, stop_reason="tool_use", model=CHAT)
     api.stream_reply(ANSWER, model=CHAT)
+    memory.admit("in-a-session")
 
     chat_events("in-a-session", "Saturday near Poblenou?")
 
@@ -381,6 +453,7 @@ def test_every_span_of_a_turn_is_in_the_conversations_langfuse_session(api, memo
 
 def test_a_failed_turn_ends_in_an_error_event_and_saves_nothing(api, memory):
     api.stream_reply(ANSWER, model=CHAT, break_after=3)
+    memory.admit("broken")
 
     with pytest.raises(ChatFailed, match="ModelAPIError"):
         chat_events("broken", "Saturday?")
@@ -411,6 +484,7 @@ def test_cli_chat_over_the_api_prints_the_reply_as_it_streams(api, memory, monke
     api.stream_reply(content=LOOKING, stop_reason="tool_use", model=CHAT)
     api.stream_reply(ANSWER, model=CHAT)
     api.stream_reply(ANSWER, model=CHAT, break_after=3)
+    memory.admit("u")
     monkeypatch.setattr(cli, "CuratorApi", InProcessApi)
 
     result = CliRunner().invoke(
@@ -423,6 +497,17 @@ def test_cli_chat_over_the_api_prints_the_reply_as_it_streams(api, memory, monke
     )
     assert "error: ChatFailed: ModelAPIError" in result.output
     assert len(memory.saved) == 1
+
+
+@pytest.mark.parametrize("args", [[], ["--at", f"{HERE.lat},{HERE.lon}"]])
+def test_cli_chat_over_the_api_says_how_to_be_admitted(memory, monkeypatch, args):
+    monkeypatch.setattr(cli, "CuratorApi", InProcessApi)
+
+    result = CliRunner().invoke(
+        cli.app, ["chat", "--api", BASE, "--user", "new", *args], input="Hola\n"
+    )
+
+    assert result.exit_code == 1 and "user admit cli new" in result.output, result.output
 
 
 def test_cli_chat_over_the_api_wants_its_key(memory, monkeypatch):
@@ -450,6 +535,7 @@ def test_a_sixth_call_inside_a_minute_waits_instead_of_failing(api, memory):
     for _ in range(3):  # three turns of two calls: a search, then its answer
         api.stream_reply(content=LOOKING, stop_reason="tool_use", model=CHAT)
         api.stream_reply(ANSWER, model=CHAT)
+    memory.admit("busy")
 
     replies = chat_events("busy", "Saturday?", "And Sunday?", "And Monday?")
 
@@ -547,6 +633,14 @@ def db_api(api, conversations_db, monkeypatch) -> Iterator[StubLlm]:
     yield api
 
 
+def admit(db_api: StubLlm, *users: str, client: str = "test") -> None:
+    """Make `users` of `client`, admitted, as `cli user admit` does."""
+    for user in users:
+        run_sql(
+            db_api.url, f"INSERT INTO users (client, external_id) VALUES ('{client}', '{user}')"
+        )
+
+
 def queue_two_turns(stub: StubLlm, *, second_streamed: bool) -> None:
     """A search, its answer, and a reply to a second question (`tests.test_agent.two_turns`),
     the first turn unstreamed as `cli chat` calls the model, the second as `/chat` does if
@@ -593,6 +687,7 @@ async def _summary(turn: Turn) -> str:  # its rows went to the stub, not the dat
 def test_feedback_rates_the_users_own_replies_only(db_api):
     for _ in range(2):
         db_api.stream_reply(content=[text("Two picks.")])
+    admit(db_api, "rater", "other")
     mine = chat_events("rater", "Saturday?")[0][-1]
     theirs = chat_events("other", "Hi")[0][-1]
 
@@ -602,7 +697,6 @@ def test_feedback_rates_the_users_own_replies_only(db_api):
         refused = []
         for user, message_id in [
             ("other", mine.message_id),  # someone else's reply
-            ("nobody", mine.message_id),  # a user never seen
             ("rater", theirs.message_id),
             ("rater", mine.message_id - 1),  # the user's own message, not a reply
         ]:
@@ -611,7 +705,7 @@ def test_feedback_rates_the_users_own_replies_only(db_api):
             refused.append(refusal.value.response.status_code)
         return refused
 
-    assert over_http(main) == [404] * 4
+    assert over_http(main) == [404] * 3
     [rows] = run_sql(
         db_api.url,
         "SELECT u.external_id, f.rating FROM feedback f JOIN messages m ON m.id = f.message_id "
@@ -622,6 +716,7 @@ def test_feedback_rates_the_users_own_replies_only(db_api):
 
 def test_the_profile_is_read_and_forgotten_over_http(db_api):
     db_api.stream_reply(content=[text("Video, then.")])
+    admit(db_api, "forget")
     chat_events("forget", "Saturday?")
     run_sql(
         db_api.url,
@@ -630,16 +725,17 @@ def test_the_profile_is_read_and_forgotten_over_http(db_api):
     )
     [[(user_id,)]] = run_sql(db_api.url, "SELECT id FROM users WHERE external_id = 'forget'")
 
-    async def main(client: CuratorApi) -> tuple[list[Any], list[Any]]:
+    async def main(client: CuratorApi) -> list[Any]:
         before = await client.profile("forget")
         await client.forget("forget")
         await client.forget("stranger")  # unknown: nothing to do, and no user made
-        return before, await client.profile("forget")
+        with pytest.raises(NotAdmitted):  # their admission went with them
+            await client.profile("forget")
+        return before
 
-    before, after = over_http(main)
+    before = over_http(main)
 
     assert [(f.topic, f.fact) for f in before] == [("media", "Likes video art.")]
-    assert after == []
     [users] = run_sql(
         db_api.url, "SELECT id FROM users WHERE external_id IN ('forget', 'stranger')"
     )
@@ -648,19 +744,22 @@ def test_the_profile_is_read_and_forgotten_over_http(db_api):
 
 def test_one_clients_key_cannot_reach_anothers_users(db_api):
     db_api.stream_reply(content=[text("Two picks.")])
+    admit(db_api, "shared-id")
+    admit(db_api, "shared-id", client="other")  # the same id, someone else's
     reply = chat_events("shared-id", "Saturday?")[0][-1]
     run_sql(
         db_api.url,
         "INSERT INTO profile_facts (user_id, topic, fact) SELECT id, 'media', 'Likes video art.' "
-        "FROM users WHERE external_id = 'shared-id'",
+        "FROM users WHERE external_id = 'shared-id' AND client = 'test'",
     )
 
     async def as_the_other_client(client: CuratorApi) -> list[Any]:
         with pytest.raises(httpx2.HTTPStatusError, match="404"):
             await client.feedback("shared-id", reply.message_id, "bad")
         await client.new_conversation("shared-id")
+        facts = await client.profile("shared-id")
         await client.forget("shared-id")
-        return await client.profile("shared-id")
+        return facts
 
     assert over_http(as_the_other_client, key=OTHER_KEY) == []
 
@@ -694,7 +793,8 @@ def forget(user: str) -> None:
 
 
 def traced_turns(db_api: StubLlm, user: str) -> set[str | None]:
-    """One answered turn and one that fails, as `user`: their trace ids."""
+    """One answered turn and one that fails, as `user`, admitted here: their trace ids."""
+    admit(db_api, user)
     before = len(db_api.calls)
     db_api.stream_reply(content=[text("Two picks.")])
     chat_events(user, "Saturday?")
@@ -754,6 +854,7 @@ def test_with_langfuse_off_forget_records_and_requests_nothing(db_api, monkeypat
 def test_a_new_conversation_over_http_starts_from_its_context_alone(db_api):
     for reply in ("Two picks.", "Hola!"):
         db_api.stream_reply(content=[text(reply)])
+    admit(db_api, "renew")
     chat_events("renew", "Saturday?")
 
     async def main(client: CuratorApi) -> None:
@@ -779,6 +880,7 @@ def test_a_shared_location_reaches_the_search_and_never_the_model(db_api, monkey
     near_me = tool_use("a", **WEEKEND, near_me=True)
     db_api.stream_reply(content=[thinking(), near_me], stop_reason="tool_use")
     db_api.stream_reply(content=[text("Nothing on near you.")])
+    admit(db_api, "located")
 
     async def main(client: CuratorApi) -> list[Any]:
         await client.share_location("located", HERE.lat, HERE.lon, today=TODAY)
@@ -798,6 +900,7 @@ def test_a_shared_location_reaches_the_search_and_never_the_model(db_api, monkey
 def test_cli_chat_at_shares_the_point_over_http(db_api, monkeypatch):
     monkeypatch.setattr(cli, "CuratorApi", InProcessApi)
     db_api.stream_reply(content=[text("Two near you.")])
+    admit(db_api, "at-api")
     _clear_caches()
 
     result = CliRunner().invoke(

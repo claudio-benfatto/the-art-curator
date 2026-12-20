@@ -7,6 +7,10 @@ strings, and the API holds no client types. Every route wants a client's key, an
 `client`; a request names only the user, by that client's id for them (`api/auth.py`). The API is
 bound to localhost until P7.
 
+A person is admitted before the API does anything for them: `POST /users/{user}/admission` with an
+invite code makes them a user, and every other route that names someone answers 403 `not_admitted`
+until it has, or once they are revoked (`agent/admission.py`). Only forgetting wants no admission.
+
 `POST /chat` answers one message as Server-Sent Events, each a JSON object:
 
     status  {"tool": "search_events"}      a tool is about to run
@@ -164,6 +168,13 @@ class LocationRequest(BaseModel):
     today: date | None = None
 
 
+class AdmissionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # No limits on its shape: a code that cannot be right is refused like any wrong one.
+    code: str
+
+
 class ProfileFact(BaseModel):
     id: int
     topic: str
@@ -204,14 +215,26 @@ async def health(
     )
 
 
+# The `detail` of the 403 for someone with no admission: clients tell it from other refusals by it.
+NOT_ADMITTED = "not_admitted"
+
+
+async def admitted(store: ConversationStore, named: NamedUser) -> int:
+    """The user's id, or a 403 if they are not admitted."""
+    user_id = await store.find_admitted(named.client, named.external_id)
+    if user_id is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, NOT_ADMITTED)
+    return user_id
+
+
 # Who each request acts as. Dependencies, so a refusal comes before `/chat`'s stream starts, while
 # it can still be a status code.
-def chat_user(request: ChatRequest, caller: Caller) -> NamedUser:
-    return named_user(caller, request.user)
+async def chat_user(request: ChatRequest, caller: Caller, store: Store) -> int:
+    return await admitted(store, named_user(caller, request.user))
 
 
-def feedback_user(request: FeedbackRequest, caller: Caller) -> NamedUser:
-    return named_user(caller, request.user)
+async def feedback_user(request: FeedbackRequest, caller: Caller, store: Store) -> int:
+    return await admitted(store, named_user(caller, request.user))
 
 
 def path_user(user: PathUserId, caller: Caller) -> NamedUser:
@@ -221,10 +244,27 @@ def path_user(user: PathUserId, caller: Caller) -> NamedUser:
 PathUser = Annotated[NamedUser, Depends(path_user)]
 
 
+async def admitted_path_user(named: PathUser, store: Store) -> int:
+    return await admitted(store, named)
+
+
+AdmittedPathUser = Annotated[int, Depends(admitted_path_user)]
+
+
+@app.post("/users/{user}/admission", status_code=status.HTTP_204_NO_CONTENT)
+async def redeem_invite(named: PathUser, request: AdmissionRequest, store: Store) -> Response:
+    """Admit the person with an invite code. 403 `not_admitted` if it is unknown, used or expired,
+    without saying which. Someone already admitted gets a 204 whatever the code, and does not use
+    it up: so an empty code only asks whether they are."""
+    if not await store.redeem(named.client, named.external_id, request.code):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, NOT_ADMITTED)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @app.post("/chat", response_class=EventSourceResponse)
 async def chat(
     request: ChatRequest,
-    named: Annotated[NamedUser, Depends(chat_user)],
+    user_id: Annotated[int, Depends(chat_user)],
     store: Store,
     sessions: Sessions,
     llm: Annotated[LlmClient, Depends(get_paced_llm)],
@@ -232,7 +272,6 @@ async def chat(
 ) -> AsyncIterable[ServerSentEvent]:
     """Answer `text` in the user's open conversation (a new one if it expired), as events."""
     try:
-        user_id = await store.user(named.client, named.external_id)
         stored = await store.current(user_id, request.today or local_today())
         curator = curator_for(
             llm,
@@ -268,31 +307,30 @@ async def chat(
 @app.post("/feedback", status_code=status.HTTP_204_NO_CONTENT)
 async def feedback(
     request: FeedbackRequest,
-    named: Annotated[NamedUser, Depends(feedback_user)],
+    user_id: Annotated[int, Depends(feedback_user)],
     store: Store,
 ) -> Response:
     """Rate one reply; a second verdict on it replaces the first."""
-    user_id = await store.find_user(named.client, named.external_id)
-    if user_id is None or not await store.rate_reply(user_id, request.message_id, request.rating):
+    if not await store.rate_reply(user_id, request.message_id, request.rating):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such reply in this user's conversations")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.put("/users/{user}/location", status_code=status.HTTP_204_NO_CONTENT)
-async def share_location(named: PathUser, request: LocationRequest, store: Store) -> Response:
+async def share_location(
+    user_id: AdmittedPathUser, request: LocationRequest, store: Store
+) -> Response:
     """Keep where the user is on their open conversation (a new one if it expired), replacing
     any location shared before; it goes when the conversation ends. No model call."""
-    user_id = await store.user(named.client, named.external_id)
     point = Point(lat=request.lat, lon=request.lon)
     await store.share_location(user_id, request.today or local_today(), point)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.get("/users/{user}/profile")
-async def profile(named: PathUser, store: Store) -> list[ProfileFact]:
+async def profile(user_id: AdmittedPathUser, store: Store) -> list[ProfileFact]:
     """What is remembered about the user, as their next conversation will open with it."""
-    user_id = await store.find_user(named.client, named.external_id)
-    facts = await store.remembered(user_id) if user_id is not None else []
+    facts = await store.remembered(user_id)
     return [ProfileFact(id=f.id, topic=f.topic, fact=f.fact) for f in facts]
 
 
@@ -304,8 +342,9 @@ async def forget(
     settings: Annotated[Settings, Depends(get_settings)],
     background: BackgroundTasks,
 ) -> Response:
-    """Delete the user and everything kept about them: profile, conversations, messages and
-    feedback; then, after the response, their Langfuse traces."""
+    """Delete the user and everything kept about them: profile, conversations, messages,
+    feedback and their admission; then, after the response, their Langfuse traces. Wants no
+    admission: a revoked person may still be forgotten."""
     user_id = await store.find_user(named.client, named.external_id)
     if user_id is not None:
         await store.forget(user_id)
@@ -314,9 +353,7 @@ async def forget(
 
 
 @app.delete("/users/{user}/conversation", status_code=status.HTTP_204_NO_CONTENT)
-async def close_conversation(named: PathUser, store: Store) -> Response:
+async def close_conversation(user_id: AdmittedPathUser, store: Store) -> Response:
     """End the user's open conversation: their next message starts a new one."""
-    user_id = await store.find_user(named.client, named.external_id)
-    if user_id is not None:
-        await store.close(user_id)
+    await store.close(user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

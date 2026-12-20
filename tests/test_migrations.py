@@ -114,3 +114,30 @@ def test_turn_traces_are_filled_from_the_messages_already_there(fresh_database):
             "JOIN users u ON u.id = t.user_id ORDER BY t.instance",
         )
         assert rows == [("t1", "cloud", "u", None), ("t1", "local", "u", None)]
+
+
+def test_people_already_there_stay_admitted(fresh_database):
+    """0015: a user from before has no `revoked_at`; an invite is redeemed by someone or by no
+    one, and goes with them."""
+    with fresh_database() as url:
+        cfg = alembic_config(url)
+        command.upgrade(cfg, "0014")
+        run_sql(url, "INSERT INTO users (client, external_id) VALUES ('test', 'u')")
+
+        command.upgrade(cfg, "0015")
+
+        [users] = run_sql(url, "SELECT external_id, revoked_at FROM users")
+        assert users == [("u", None)]
+        with pytest.raises(IntegrityError):
+            run_sql(
+                url,
+                "INSERT INTO invites (code_sha256, expires_at, redeemed_at) "
+                "VALUES ('h', now(), now())",
+            )
+        run_sql(
+            url,
+            "INSERT INTO invites (code_sha256, expires_at, redeemed_at, user_id) "
+            "SELECT 'h', now(), now(), id FROM users",
+        )
+        [_, invites] = run_sql(url, "DELETE FROM users", "SELECT count(*) FROM invites")
+        assert invites == [(0,)]

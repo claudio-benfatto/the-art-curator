@@ -92,7 +92,6 @@ services:
       CURATOR_API_URL: http://api:8000
       CURATOR_API_KEY: ${CURATOR_API_KEY:-}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
-      TELEGRAM_ALLOWED_USERS: ${TELEGRAM_ALLOWED_USERS:-}
 
   # --- Langfuse (optional trace UI; OTel + llm_calls stand alone without it) ---------------------
   # Trimmed from upstream's docker-compose.yml for v4. Starts only when targeted by name.
