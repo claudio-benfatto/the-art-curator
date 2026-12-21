@@ -71,10 +71,10 @@ from pydantic_ai.messages import ERROR_OUTCOMES, ModelMessage, ToolCallPart, Too
 
 from art_curator.agent.prompt import WEEKDAYS
 from art_curator.db.models import PROFILE_TOPICS
-from art_curator.ingest.extraction import title_key
 from art_curator.llm.curation_judge import TASTES, ToolUse, Verdict
 from art_curator.llm.spec import ModelSpec
 from art_curator.queries.events import KINDS
+from art_curator.text import title_key
 
 SCENARIOS_FILE = "gold/curation.yaml"
 

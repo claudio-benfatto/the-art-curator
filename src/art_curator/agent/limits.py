@@ -22,8 +22,8 @@ from typing import Literal
 from sqlalchemy import Date, DateTime, case, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from art_curator.config import SITE_TIMEZONE
 from art_curator.db.models import LlmCall, User
-from art_curator.ingest.extraction import SITE_TIMEZONE
 
 TODAY = cast(func.timezone(SITE_TIMEZONE, func.now()), Date)
 # Local midnights as instants. The next one is the midnight of tomorrow's date, not 24 hours after

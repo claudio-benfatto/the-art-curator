@@ -22,7 +22,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from art_curator import mcp_server
-from art_curator.ingest.graf import CATEGORIES
+from art_curator.pipelines.graf.api import CATEGORIES
 from art_curator.queries import events as q
 from tests.corpus import (
     CHANGED_URL,

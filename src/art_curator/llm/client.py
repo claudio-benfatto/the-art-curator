@@ -63,11 +63,12 @@ from pydantic_ai.providers.bedrock import BedrockProvider
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RequestUsage
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from art_curator.config import get_settings
-from art_curator.db.models import EMBED_DIMENSIONS, LlmCall
+from art_curator.db.columns import EMBED_DIMENSIONS
+from art_curator.db.models import LlmCall
 from art_curator.db.session import get_sessionmaker
 from art_curator.llm.pricing import Usage, cost_usd, price_for
 from art_curator.llm.spec import CHAT_PROVIDERS, ModelSpec, is_profile_model
@@ -244,6 +245,21 @@ def db_history(sessionmaker: async_sessionmaker[AsyncSession]) -> History:
             return [float(age) for age in result.scalars()]
 
     return history
+
+
+async def trace_spend(
+    session: AsyncSession, trace_id: str | None, purpose: str | None = None
+) -> tuple[int, Decimal]:
+    """The calls `llm_calls` recorded under one trace, for `purpose` if given, and what they cost:
+    what a command that called a model reports at the end. Spend is recorded in its own
+    transactions, so a dry run's rollback leaves it."""
+    query = select(func.count(), func.coalesce(func.sum(LlmCall.cost_usd), 0)).where(
+        LlmCall.trace_id == trace_id
+    )
+    if purpose is not None:
+        query = query.where(LlmCall.purpose == purpose)
+    calls, cost = (await session.execute(query)).one()
+    return calls, cost
 
 
 class RequestPacer:

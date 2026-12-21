@@ -8,9 +8,9 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from art_curator.config import get_settings
-from art_curator.db.graf_models import SCHEMA as GRAF_SCHEMA
-from art_curator.db.graf_models import GrafBase
 from art_curator.db.models import Base
+from art_curator.pipelines.graf.models import SCHEMA as GRAF_SCHEMA
+from art_curator.pipelines.graf.models import GrafBase
 
 config = context.config
 

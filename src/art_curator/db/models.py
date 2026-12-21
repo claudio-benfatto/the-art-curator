@@ -10,7 +10,8 @@ What prose may be stored depends on who owns it (ADR 0005, CLAUDE.md § 1): `ite
 the tenant's own text (`owner`) or a summary we wrote (`generated`), never a third party's. The
 other canonical tables hold facts only. `tests/test_no_verbatim.py` enforces both.
 
-GRAF's working tables are not here: they are `db/graf_models.py`, in the `graf` schema.
+GRAF's working tables are not here: they are the GRAF pipeline's (`pipelines/graf/models.py`),
+in the `graf` schema.
 """
 
 from datetime import date, datetime, time
@@ -23,41 +24,35 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     CheckConstraint,
-    DateTime,
     ForeignKey,
     Identity,
     Index,
     MetaData,
     Numeric,
-    Text,
     UniqueConstraint,
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from art_curator.contract import ITEM_KINDS, MEDIA
+from art_curator.db.columns import (
+    EMBED_DIMENSIONS,
+    EMBED_MARKER,
+    NAMING_CONVENTION,
+    TYPE_ANNOTATIONS,
+    all_of,
+    one_of,
+    set_on_change,
+    set_on_insert,
+    text_array,
+)
 
 LLM_PURPOSES = ("chat", "eval_chat", "discover", "extract", "embed", "judge", "smoke")
 
-# The product's vocabulary (ADR 0004): a source maps onto it, and keeps its own label in
-# `items.category`. A new value needs a migration, since a CHECK holds every column to it.
-MEDIA = (
-    "painting", "drawing", "sculpture", "installation", "photography", "video", "film", "sound",
-    "performance", "print", "textile", "ceramics", "digital", "architecture", "design",
-    "mixed_media", "other",
-)  # fmt: skip
-EVENT_KINDS = (
-    "opening", "talk", "workshop", "performance", "screening", "guided_tour", "concert", "fair",
-    "other",
-)  # fmt: skip
-# What an item is: an exhibition, or an event of one of EVENT_KINDS.
-ITEM_KINDS = ("exhibition", *EVENT_KINDS)
 # Who wrote `items.description` (ADR 0005): the tenant, who owns it, or our model.
 DESCRIPTION_ORIGINS = ("owner", "generated")
-
-# Every embedding is this long whichever candidate made it, so one pgvector column holds either
-# and the A/B compares like with like. Titan V2 offers 256/512/1024, Cohere v4 256 to 1536.
-EMBED_DIMENSIONS = 1024
 
 MESSAGE_ROLES = ("user", "assistant")
 # The shape `messages.content` is in: `anthropic`, a list of the Messages API's content blocks
@@ -71,52 +66,15 @@ LANGFUSE_INSTANCES = ("local", "cloud")
 PROFILE_TOPICS = ("media", "themes", "area", "budget", "language", "access", "other")
 
 
-def one_of(column: str, values: tuple[str, ...]) -> str:
-    return f"{column} IN (" + ", ".join(f"'{v}'" for v in values) + ")"
-
-
-def all_of(column: str, values: tuple[str, ...]) -> str:
-    """Every element of the array `column` is one of `values`."""
-    return f"{column} <@ ARRAY[" + ", ".join(f"'{v}'" for v in values) + "]::text[]"
-
-
-# Shared with `db/graf_models.py`, so a constraint has the same name in either schema.
-NAMING_CONVENTION = {
-    "ix": "ix_%(column_0_label)s",
-    "uq": "uq_%(table_name)s_%(column_0_N_name)s",
-    "ck": "ck_%(table_name)s_%(constraint_name)s",
-    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
-    "pk": "pk_%(table_name)s",
-}
-TYPE_ANNOTATIONS = {datetime: DateTime(timezone=True), str: Text}
-
-
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
     type_annotation_map = TYPE_ANNOTATIONS
-
-
-def set_on_insert() -> Mapped[datetime]:
-    return mapped_column(server_default=func.now())
-
-
-def set_on_change() -> Mapped[datetime]:
-    return mapped_column(server_default=func.now(), onupdate=func.now())
-
-
-def text_array() -> Mapped[list[str]]:
-    return mapped_column(ARRAY(Text), server_default=text("'{}'"))
 
 
 def attributes() -> Mapped[dict[str, Any]]:
     """A source's own facts, which the canonical columns have no place for (GRAF's profile id,
     say). Short values only: `contract.py` refuses anything that could hold a sentence."""
     return mapped_column(JSONB, server_default=text("'{}'::jsonb"))
-
-
-EMBED_MARKER = (
-    "(embedding IS NULL) = (embed_model IS NULL) AND (embedding IS NULL) = (embedded_hash IS NULL)"
-)
 
 
 # --- Canonical: what every source loads into (ADR 0004) -----------------------------------------
@@ -224,21 +182,23 @@ class Occurrence(Base):
     """When an item happens: local days and a local time, in the tenant's timezone. The pipeline
     converts, so the core does date arithmetic on dates (CLAUDE.md § 8) and converts nothing. An
     exhibition is usually one occurrence spanning its run; a recurring event has several.
-    `external_id` is unique within its item."""
+    `external_id` is unique within its item. A day the source does not know is NULL, and at least
+    one of the two is known (`contract.Occurrence`)."""
 
     __tablename__ = "occurrences"
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     item_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"))
     external_id: Mapped[str]
-    starts_on: Mapped[date]
-    ends_on: Mapped[date | None]  # NULL: a single day
+    starts_on: Mapped[date | None]  # NULL: some day before `ends_on`
+    ends_on: Mapped[date | None]  # NULL: an event's start day; an exhibition open-ended
     start_time: Mapped[time | None]
 
     __table_args__ = (
         UniqueConstraint("item_id", "external_id"),
         Index("ix_occurrences_starts_on", "starts_on"),
         CheckConstraint("ends_on >= starts_on", name="dates"),
+        CheckConstraint("starts_on IS NOT NULL OR ends_on IS NOT NULL", name="a_day"),
     )
 
 

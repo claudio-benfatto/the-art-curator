@@ -36,8 +36,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from art_curator.ingest.embedding import Item
-from art_curator.ingest.extraction import title_key
-from art_curator.ingest.matching import normalize_name
+from art_curator.text import normalize_name, title_key
 
 GOLD_FILE = "gold/retrieval.yaml"
 

@@ -19,7 +19,8 @@ What the contract decides, and the loader then relies on:
   source as `{source, external_id}`**: a ticketing source's items may hang off a CRM's venues.
   The core never matches venues across sources; merging is the pipeline's job.
 - **Dates are local days and times in the tenant's timezone.** The pipeline converts, so the core
-  never does (CLAUDE.md § 8).
+  never does (CLAUDE.md § 8). A day the source does not know is left out, never guessed
+  (`Occurrence`).
 - **Prose has an owner** (ADR 0005). `description` comes with `description_origin`: `owner` for
   the tenant's own text, `generated` for a summary we wrote of text we do not own. A pipeline
   never marks third-party text `owner`, and a deployment that takes no owner text refuses it.
@@ -39,6 +40,21 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 CONTRACT_VERSION = 1
+
+# The product's vocabulary (ADR 0004): a source maps onto it, and keeps its own label in
+# `category`. The canonical tables hold every column to it with a CHECK, so a new value needs a
+# migration.
+MEDIA = (
+    "painting", "drawing", "sculpture", "installation", "photography", "video", "film", "sound",
+    "performance", "print", "textile", "ceramics", "digital", "architecture", "design",
+    "mixed_media", "other",
+)  # fmt: skip
+EVENT_KINDS = (
+    "opening", "talk", "workshop", "performance", "screening", "guided_tour", "concert", "fair",
+    "other",
+)  # fmt: skip
+# What an item is: an exhibition, or an event of one of EVENT_KINDS.
+ITEM_KINDS = ("exhibition", *EVENT_KINDS)
 
 # A source's name: what `source` columns hold, and what a cross-source reference names.
 SourceName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]*$", max_length=40)]
@@ -105,16 +121,23 @@ class VenueRef(_Strict):
 
 
 class Occurrence(_Strict):
-    """When an item happens: local days, and the local time it starts, if it has one."""
+    """When an item happens: local days, and the local time it starts, if it has one.
+
+    A source does not always know both days, and a missing one is carried as missing, never
+    guessed. A missing start may have passed: the item runs from some day before its end. A
+    missing end means one day for an event (its start day), and for an exhibition that it may
+    still be on, open-ended. An item with no date at all has no occurrence."""
 
     external_id: ExternalId
-    starts_on: date
-    ends_on: date | None = None  # None: one day
+    starts_on: date | None = None  # None: some day before `ends_on`
+    ends_on: date | None = None  # None: an event's start day; an exhibition open-ended
     start_time: time | None = None
 
     @model_validator(mode="after")
-    def _ends_after_it_starts(self) -> Self:
-        if self.ends_on is not None and self.ends_on < self.starts_on:
+    def _a_day_in_order(self) -> Self:
+        if self.starts_on is None and self.ends_on is None:
+            raise ValueError("an occurrence has a start day, an end day or both")
+        if self.starts_on and self.ends_on and self.ends_on < self.starts_on:
             raise ValueError(f"ends on {self.ends_on}, before it starts on {self.starts_on}")
         return self
 

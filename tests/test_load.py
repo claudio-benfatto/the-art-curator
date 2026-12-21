@@ -193,6 +193,24 @@ def test_a_change_writes_that_row_and_keeps_occurrence_ids(db):
     assert (dropped.occurrences_written, dropped.occurrences_deleted) == (0, 1)
 
 
+def test_an_occurrence_without_a_start_loads_and_a_reload_changes_nothing(db):
+    """`core_0002`: a run whose start may have passed keeps its missing day."""
+    batch = _batch([_item("i1", occurrences=[{"external_id": "o1", "ends_on": "2027-02-01"}])])
+    _load(db, batch)
+
+    again = _load(db, batch)
+
+    assert again.rows_changed == 0
+    assert _rows(db, "SELECT starts_on, ends_on::text FROM occurrences") == [(None, "2027-02-01")]
+
+
+def test_the_database_refuses_an_occurrence_with_no_day(db):
+    """The CHECK behind the contract, for a write that does not come through it."""
+    _load(db, _batch())
+    with pytest.raises(Exception, match="ck_occurrences_a_day"):
+        run_sql(db, "UPDATE occurrences SET starts_on = NULL, ends_on = NULL")
+
+
 def test_a_snapshot_withdraws_only_its_own_sources_missing_items(db):
     _load(db, _batch())
     _load(

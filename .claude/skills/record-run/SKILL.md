@@ -46,7 +46,7 @@ GROUP BY purpose, model ORDER BY cost_usd DESC;"
 
 Cache share only means something on calls whose prefix passed the model's cache minimum (4096 tokens for Opus 4.6 and Haiku 4.5, `.claude/rules/cache.md`). Say which calls you counted. Extraction never caches, so don't report a cache share for it.
 
-For runs with no model calls (`crawl`, `sync-graf`, `load-places`), take the counts from the command's own report or from SQL on the tables it wrote.
+For runs with no model calls (`pipeline graf crawl`, `sync`, `load-places`, `load`), take the counts from the command's own report or from SQL on the tables it wrote.
 
 ## 3. Write it in house style
 

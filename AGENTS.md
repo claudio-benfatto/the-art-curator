@@ -25,7 +25,7 @@ What prose may be stored depends on who owns it (ADR 0005). A tenant's own texts
 
 - **Do not add a description/summary/body column to any GRAF-sourced table.** If a schema change seems to need one, it is the wrong schema change.
 - `acf.desc_ca` / `desc_es` / `desc_en` from the GRAF API are **read-and-discard**. Never write them to Postgres, never put them in a prompt that produces stored output, never log them anywhere persistent. The same goes for `content` / `excerpt` on events and `description` on terms and users: `graf.scrub()` drops all of them from every response before validation.
-- **Third-party prose must not enter the repository either.** Fixtures are scrubbed at capture (`sync-graf --record`), and `test_no_verbatim.py` scans `tests/fixtures/` for banned keys. Prose in a pushed commit means a history rewrite.
+- **Third-party prose must not enter the repository either.** Fixtures are scrubbed at capture (`pipeline graf sync --record`), and `test_no_verbatim.py` scans every `fixtures/` folder under `tests/` for banned keys. Prose in a pushed commit means a history rewrite.
 - Venue-page text lands in `graf.venue_pages.raw_text`, and a listing's numbered links in `graf.venue_pages.links`, with a **7-day TTL**. That table is a processing cache, not a corpus, and the purge job is not optional. What text is kept, and why: `.claude/rules/venue-pages.md`.
 - Embeddings are computed **only from our own summaries** (summary, themes, media: `ingest/embedding.document`), never from `raw_text`, titles or GRAF prose. Never feed third-party text into a persistent vector store (this rules out Bedrock Knowledge Bases over venue pages).
 - What survives extraction is an **LLM-written original summary** plus `source_url`. The extraction prompt forbids reproducing spans longer than ~25 words.
@@ -43,6 +43,8 @@ Token counts and cost are recorded *inside* the client wrapper. There is no code
 `api/` and `agent/` must not import or reference Telegram types. The bot is a client over `POST /chat`. A web client later should require zero backend changes.
 
 Similarly, `queries/events.py` is the shared query module — it backs both the agent tools and the dev-time MCP server. Keep it free of agent or transport concerns.
+
+And the core never knows a pipeline (ADR 0004). A pipeline lives in `pipelines/<name>/` and reaches the core only through `contract.py`, `ingest/load.py` and `llm/client.py`, plus the few modules `PIPELINE_MAY_IMPORT` in `tests/test_boundaries.py` names (settings, sessions, column helpers, `text.py`). Nothing outside `pipelines/` imports one: the CLI finds each pipeline's `cli` module and mounts it as `pipeline <name>`. Until PR 46, `queries/events.py` and `ingest/embedding.py` still read GRAF's tables, as named exceptions.
 
 ### 4. Amazon Bedrock; chat is Claude-only
 
@@ -120,17 +122,18 @@ uv run alembic upgrade heads                        # core + graf branches; a ne
 
 uv run python -m art_curator.cli smoke              # traced test call, verifies cost recording; --model PROVIDER:ID, --via request|stream|embed
 uv run python -m art_curator.cli load FILE          # one batch (contract.py) -> canonical tables; --dry-run rolls back
-uv run python -m art_curator.cli sync-graf          # pull GRAF facts, snapshot events; --dry-run rolls back
-uv run python -m art_curator.cli load-places        # barris, districts, municipalities from open data -> places; --dry-run
-uv run python -m art_curator.cli discover           # find each pilot site's listing page (model calls); --venue, --dry-run
-uv run python -m art_curator.cli crawl --pilot      # fetch pinned/accepted listing pages; purges first; --venue, --dry-run
-uv run python -m art_curator.cli purge-pages        # NULL raw_text + links older than 7 days (crawl also does this)
-uv run python -m art_curator.cli extract            # crawled pages -> exhibitions + art_events (model calls); purges first; --venue, --limit, --dry-run
+uv run python -m art_curator.cli pipeline graf sync          # pull GRAF facts, snapshot events; --dry-run rolls back
+uv run python -m art_curator.cli pipeline graf load-places   # barris, districts, municipalities from open data -> graf.places; --dry-run
+uv run python -m art_curator.cli pipeline graf discover      # find each pilot site's listing page (model calls); --venue, --dry-run
+uv run python -m art_curator.cli pipeline graf crawl --pilot # fetch pinned/accepted listing pages; purges first; --venue, --dry-run
+uv run python -m art_curator.cli pipeline graf purge-pages   # NULL raw_text + links older than 7 days (crawl also does this)
+uv run python -m art_curator.cli pipeline graf extract       # crawled pages -> exhibitions + art_events (model calls); purges first; --venue, --limit, --dry-run
+uv run python -m art_curator.cli pipeline graf load          # graf.* -> batches (open-data, graf, venue-sites) -> canonical tables; no model; --dry-run
 uv run python -m art_curator.cli embed              # summaries -> pgvector with EMBED_MODEL, skips unchanged (model calls)
 uv run python -m art_curator.cli eval-retrieval     # score the embedding candidates on eval/gold/retrieval.yaml (model calls); --model, --draft FILE
-uv run python -m art_curator.cli eval-extraction    # score extraction + discovery against the gold set (model calls); --venue
-uv run python -m art_curator.cli eval-extraction --draft FILE  # unconfirmed labels for the pages not labelled yet
-uv run python -m art_curator.cli eval-extraction --judge  # also check every summary against its page (JUDGE_MODEL)
+uv run python -m art_curator.cli pipeline graf eval-extraction  # score extraction + discovery against the gold set (model calls); --venue
+uv run python -m art_curator.cli pipeline graf eval-extraction --draft FILE  # unconfirmed labels for the pages not labelled yet
+uv run python -m art_curator.cli pipeline graf eval-extraction --judge  # also check every summary against its page (JUDGE_MODEL)
 uv run python -m art_curator.cli eval-curation      # scripted conversations through the curator, scored (model calls); --scenario, --effort, --model, --semantic/--filters, --arm, --today, --no-judge, --transcript
 uv run python -m art_curator.cli chat               # talk to the curator; resumes the open conversation; /new, /good, /bad, /profile, /forget; --user, --today, --at LAT,LON
 uv run python -m art_curator.cli chat --api http://127.0.0.1:8000  # the same conversation over HTTP, streamed; CLI_API_KEY
@@ -151,13 +154,13 @@ docker compose up -d                                # full stack incl. api + bot
 
 ## Current state
 
-- **Phases.** P0 to P4 are done; P3 was signed off 2026-12-03, with 9 of 10 scenarios judged sensible by a person, and P4, the Telegram bot, on 2026-12-14. P5 is under way (`docs/phases/p5.md`): a single-tenant core fed by ingestion pipelines, with GRAF as the first, and owner-supplied texts allowed (ADR 0004, ADR 0005; § 1 rewritten in PR 44, § 3 changes with the pipeline boundary in PR 45). Since PR 44 the canonical tables and loader exist but are empty, and GRAF's working tables are in the `graf` schema, from which chat still serves until PR 46. `build_itinerary` is P6. P3 was the real checkpoint: if the curator isn't good over 20 venues of data, scaling to 158 won't fix it.
+- **Phases.** P0 to P4 are done; P3 was signed off 2026-12-03, with 9 of 10 scenarios judged sensible by a person, and P4, the Telegram bot, on 2026-12-14. P5 is under way (`docs/phases/p5.md`): a single-tenant core fed by ingestion pipelines, with GRAF as the first, and owner-supplied texts allowed (ADR 0004, ADR 0005; § 1 rewritten in PR 44, § 3's pipeline boundary in PR 45). Since PR 45 the GRAF code is a pipeline (`pipelines/graf/`), and `pipeline graf load` fills the canonical tables from its `graf` schema, but chat still serves from the `graf` tables until PR 46. `build_itinerary` is P6. P3 was the real checkpoint: if the curator isn't good over 20 venues of data, scaling to 158 won't fix it.
 - **Chat** runs on Opus 4.6 via InvokeModel at effort `medium`, and the loop keeps its cap of 4. Semantic ranking is built but off: `EMBED_MODEL` stays blank, since the A/B showed no gain.
 - **Bedrock access is partly blocked.** Opus 5 and every Mantle call are refused for this account. Nothing we can configure, so don't spend time on it. Switching back is `CHAT_MODEL` plus the Terraform `chat_model_id`.
 - **Opus 4.6 allows 5 requests a minute** on this account, and one turn can make 5 calls. The model-calling commands pace to `REQUESTS_PER_MINUTE`. Raising it is an AWS support case, not Terraform.
 - **`anthropic[bedrock]` is pinned `<2`:** 2.x sends an API version Bedrock refuses for Opus 4.6 and Haiku 4.5.
 - **Database tests** create and drop throwaway databases on the `DATABASE_URL` server and skip if it's unreachable; CI sets `REQUIRE_DB=1` so they fail instead. Several modules' database tests have only run in CI, because the sandbox blocks the local Postgres socket. The API image has been built and the API has run live in Compose, with the bot, since 2026-12-14 (P4 PR 41).
-- **Event history** accrues only where `sync-graf` runs against a database that is kept; the `GRAF` workflow's is thrown away. Until P7 schedules it, run it locally to keep snapshots.
+- **Event history** accrues only where `pipeline graf sync` runs against a database that is kept; the `GRAF` workflow's is thrown away. Until P7 schedules it, run it locally to keep snapshots.
 - **`pricing.yaml`** holds Anthropic list prices, checked against the AWS Price List API but not yet against a bill.
 
 ## Keeping these docs current

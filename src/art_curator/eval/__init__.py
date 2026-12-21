@@ -1,8 +1,10 @@
-"""Evaluation: extraction and discovery scored against hand-checked labels (P2), and the curator
-scored over scripted conversations (P3).
+"""Evaluation of the curator: scored over scripted conversations (P3), and the embedding
+candidates scored on labelled queries (P3).
 
-`extraction.py` and `curation.py` are the scorers and do no I/O beyond reading their gold files.
-`runner.py` finds the labelled pages' text and calls the model, through `llm/extract.py` like
-`cli extract` does; `curation_runner.py` runs each scenario through the curator over the live
-database and checks what its replies name in SQL.
+`curation.py` and `retrieval.py` are the scorers and do no I/O beyond reading their gold files.
+`curation_runner.py` runs each scenario through the curator over the live database and checks what
+its replies name in SQL; `retrieval_runner.py` embeds the pool and the queries.
+
+Extraction and discovery are scored with the GRAF pipeline that does them
+(`pipelines/graf/eval_extraction.py`).
 """

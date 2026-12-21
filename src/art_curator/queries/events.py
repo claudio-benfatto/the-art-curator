@@ -54,7 +54,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import CompoundSelect
 
-from art_curator.db.graf_models import (
+from art_curator.config import SITE_TIMEZONE
+from art_curator.contract import EVENT_KINDS
+from art_curator.db.columns import EMBED_DIMENSIONS
+from art_curator.db.models import LlmCall
+from art_curator.pipelines.graf.api import CATEGORIES
+from art_curator.pipelines.graf.api import SOURCE as GRAF_SOURCE
+from art_curator.pipelines.graf.models import (
     PLACE_KINDS,
     ArtEvent,
     EventOccurrence,
@@ -65,10 +71,6 @@ from art_curator.db.graf_models import (
     VenuePage,
     VenueSeed,
 )
-from art_curator.db.models import EMBED_DIMENSIONS, EVENT_KINDS, LlmCall
-from art_curator.ingest.extraction import SITE_TIMEZONE
-from art_curator.ingest.graf import CATEGORIES
-from art_curator.ingest.graf import SOURCE as GRAF_SOURCE
 
 VENUES = Venue.__table__
 SEEDS = VenueSeed.__table__
@@ -170,7 +172,7 @@ async def venues(
 @dataclass(frozen=True)
 class SeedRow:
     """What `discover` concluded about one candidate listing page. A person's pins and
-    rejections are in `ingest/seeds.yaml`, not here."""
+    rejections are in `pipelines/graf/seeds.yaml`, not here."""
 
     venue_id: int
     venue_name: str

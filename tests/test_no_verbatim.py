@@ -23,10 +23,10 @@ Crawl fixtures (P2): tests for discovery and crawling need HTML, and a recorded 
 third-party prose in git. Every HTML fixture is therefore hand-written, says so with a
 `<!-- synthetic -->` marker on its first line, and stays small enough to read in review.
 
-Gold set (P2): the extraction labels are committed (`eval/gold/extraction.yaml`), so they are facts
-only: URLs, a hash, titles, artists, dates and flags. The loader refuses any key it does not know,
-and every field of its schema is listed here, so a field that could hold a sentence fails until
-someone decides it may.
+Gold set (P2): the extraction labels are committed (`pipelines/graf/gold/extraction.yaml`), so
+they are facts only: URLs, a hash, titles, artists, dates and flags. The loader refuses any key it
+does not know, and every field of its schema is listed here, so a field that could hold a sentence
+fails until someone decides it may.
 
 Extraction half (P2): `summary_en` is the only prose that outlives a venue page, so it has to be
 ours. The prompt forbids reproducing ~25 consecutive words; `extract.longest_shared_run` enforces
@@ -49,8 +49,14 @@ through each of them.
 Embedding half (P3, PR 35): a vector is a persistent store of the text it was made from, so only
 our own text may go in: the summary, themes and media, never a title, a page or GRAF's prose. The
 retrieval labels, like extraction's, are facts.
+
+Pipeline half (P5, PR 45): the GRAF pipeline's batches are how its tables reach the canonical
+ones, so a batch is one more place prose could travel. Built from a corpus whose page and link
+text carry planted markers, no batch carries either, and every description in them is ours,
+marked `generated`: the pipeline never marks text `owner`, and it never reads `venue_pages`.
 """
 
+import ast
 import asyncio
 import inspect
 import json
@@ -66,28 +72,30 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from art_curator import contract
 from art_curator.agent.tools import TOOL_DEFINITIONS, CuratorTools, ToolResult
 from art_curator.config import Settings
-from art_curator.db.graf_models import GrafBase
 from art_curator.db.models import Base
 from art_curator.eval import retrieval
-from art_curator.eval.extraction import GoldItem, GoldPage, GoldSet, load_gold
 from art_curator.ingest import embedding
-from art_curator.ingest.graf import DROP_KEYS, DROP_PREFIXES, banned_keys, scrub
 from art_curator.ingest.load import ContentPolicyError, LoadPolicy, check_policy
-from art_curator.llm import extract, judge
-from art_curator.llm.extract import MAX_SHARED_WORDS, longest_shared_run
 from art_curator.llm.spec import ModelSpec
+from art_curator.pipelines.graf import batch, extract, judge
+from art_curator.pipelines.graf.api import DROP_KEYS, DROP_PREFIXES, banned_keys, scrub
+from art_curator.pipelines.graf.eval_extraction import GoldItem, GoldPage, GoldSet, load_gold
+from art_curator.pipelines.graf.extract import MAX_SHARED_WORDS, longest_shared_run
+from art_curator.pipelines.graf.models import GrafBase
 from tests.corpus import LINK_MARKER, LISTING_URL, PAGE_MARKER, call_tools, list_tools
 from tests.db import run_sql
 from tests.llm_stub import StubLlm
 
-FIXTURES = Path(__file__).parent / "fixtures"
+TESTS = Path(__file__).parent
+# Every `fixtures/` folder under tests/: the GRAF pipeline's today, a later pipeline's too.
+FIXTURE_DIRS = sorted(p for p in TESTS.rglob("fixtures") if p.is_dir())
 
 # Every table must be classified here, GRAF's under their `graf.` schema. A new table fails
 # `test_every_table_is_classified` until someone decides which rules apply to it — that decision
 # is the point.
 # Facts only, ever. The canonical `venues`, `occurrences` and `places` (ADR 0004), whose
 # `attributes` the contract holds to short values (`test_contract.py`); GRAF's venue terms and
-# events; Catalunya's open-data places: names, codes and points (ingest/places.py).
+# events; Catalunya's open-data places: names, codes and points (pipelines/graf/places.py).
 SOURCE_TABLES = {
     "venues", "occurrences", "places",
     "graf.venues", "graf.event_snapshots", "graf.event_occurrences", "graf.places",
@@ -96,11 +104,11 @@ SOURCE_TABLES = {
 # (`test_items_hold_no_sentence_but_their_description`). Never a third party's.
 OWNED_PROSE = {"items": {"description"}}
 # Third-party text, 7-day TTL, purged. `links` carries each link's text, and a CHECK ties it to
-# `raw_text`, so one purge covers both (tests/test_crawl.py).
+# `raw_text`, so one purge covers both (tests/pipelines/graf/test_crawl.py).
 PROSE_CACHE = {"graf.venue_pages": {"raw_text", "links"}}
-# Our data; no third-party text. `venue_seeds` is enums, counts and URLs (tests/test_seeds.py);
-# `turn_traces` is ids and times (migration 0014); `invites` is hashes, ids, times and the admin's
-# own `note` (migration 0015).
+# Our data; no third-party text. `venue_seeds` is enums, counts and URLs
+# (tests/pipelines/graf/test_seeds.py); `turn_traces` is ids and times (migration 0014);
+# `invites` is hashes, ids, times and the admin's own `note` (migration 0015).
 OWN_TABLES = {"llm_calls", "graf.venue_seeds", "turn_traces", "invites"}
 # Facts read off a page, plus prose that is ours: `summary_en`, and nothing else that could hold
 # a sentence, passed `longest_shared_run` before it was written (`test_extraction_tables_*`).
@@ -301,19 +309,19 @@ def test_planted_column_is_caught(table, column):
 
 
 def _fixture_files() -> list[Path]:
-    return sorted(FIXTURES.rglob("*.json"))
+    return sorted(p for d in FIXTURE_DIRS for p in d.rglob("*.json"))
 
 
 def test_there_are_fixtures_to_scan():
     """A scan matching nothing would pass forever. Fail instead if the fixtures ever move."""
-    assert _fixture_files(), f"no JSON fixtures under {FIXTURES}"
+    assert _fixture_files(), f"no JSON fixtures under {TESTS}/**/fixtures/"
 
 
 @pytest.mark.parametrize("path", _fixture_files(), ids=lambda p: p.name)
 def test_fixtures_carry_no_third_party_prose(path: Path):
     found = banned_keys(json.loads(path.read_text()))
     assert not found, (
-        f"{path.relative_to(FIXTURES.parent)} carries {sorted(found)}. Re-record it with "
+        f"{path.relative_to(TESTS)} carries {sorted(found)}. Re-record it with "
         f"`--record`, which scrubs; do not hand-edit, and do not push this."
     )
 
@@ -366,7 +374,9 @@ MAX_HTML_FIXTURE_BYTES = 8_000
 
 
 def _html_fixtures() -> list[Path]:
-    return sorted(p for p in FIXTURES.rglob("*") if p.suffix.lower() in (".html", ".htm"))
+    return sorted(
+        p for d in FIXTURE_DIRS for p in d.rglob("*") if p.suffix.lower() in (".html", ".htm")
+    )
 
 
 def _html_fixture_problem(content: bytes) -> str | None:
@@ -378,14 +388,14 @@ def _html_fixture_problem(content: bytes) -> str | None:
 
 
 def test_there_are_html_fixtures_to_scan():
-    assert _html_fixtures(), f"no HTML fixtures under {FIXTURES}"
+    assert _html_fixtures(), f"no HTML fixtures under {TESTS}/**/fixtures/"
 
 
 @pytest.mark.parametrize("path", _html_fixtures(), ids=lambda p: p.name)
 def test_html_fixtures_are_synthetic(path: Path):
     problem = _html_fixture_problem(path.read_bytes())
     assert problem is None, (
-        f"{path.relative_to(FIXTURES.parent)} {problem}. HTML fixtures are written by hand, "
+        f"{path.relative_to(TESTS)} {problem}. HTML fixtures are written by hand, "
         f"never saved from a venue site; do not push a recorded page."
     )
 
@@ -814,3 +824,58 @@ def test_a_summary_planted_in_a_retrieval_label_is_refused():
     )
     with pytest.raises(ValueError, match="Extra inputs are not permitted"):
         retrieval.load_gold(planted)
+
+
+# --- Pipeline batches (P5, PR 45) -----------------------------------------------------------------
+
+
+def _graf_batches(url) -> list[contract.Batch]:
+    async def build() -> list[contract.Batch]:
+        engine = create_async_engine(url)
+        try:
+            async with async_sessionmaker(engine)() as session:
+                return (await batch.build(session)).in_load_order()
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(build())
+
+
+def test_no_graf_batch_carries_page_text(corpus_db):
+    batches = _graf_batches(corpus_db)
+    assert {b.source for b in batches} == {"open-data", "graf", "venue-sites"}
+    for built in batches:
+        sent = built.model_dump_json()
+        assert PAGE_MARKER not in sent and LINK_MARKER not in sent, built.source
+
+
+def test_every_description_the_pipeline_sends_is_our_summary(corpus_db):
+    """`generated`, and word for word a stored `summary_en`: no other text becomes one."""
+    summaries = {
+        row[0]
+        for row in run_sql(
+            corpus_db,
+            "SELECT summary_en FROM graf.exhibitions WHERE summary_en IS NOT NULL "
+            "UNION SELECT summary_en FROM graf.art_events WHERE summary_en IS NOT NULL",
+        )[0]
+    }
+    described = [i for b in _graf_batches(corpus_db) for i in b.items if i.description]
+    assert described, "the corpus has a summary: the check would pass on nothing"
+    assert {i.description_origin for i in described} == {"generated"}
+    assert {i.description for i in described} <= summaries
+
+
+def test_the_batch_builder_never_reads_page_text():
+    """The cheapest guarantee: `batch.py`'s code, its docstrings aside, does not name the table
+    page text waits in."""
+    tree = ast.parse(inspect.getsource(batch))
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        first = body[0] if isinstance(body, list) and body else None
+        if (
+            isinstance(first, ast.Expr)
+            and isinstance(first.value, ast.Constant)
+            and isinstance(first.value.value, str)
+        ):
+            body.pop(0)  # a docstring: it may say what is not read
+    assert not re.search(r"VenuePage|venue_pages|raw_text|\blinks\b", ast.unparse(tree))
