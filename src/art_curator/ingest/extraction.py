@@ -48,7 +48,7 @@ from sqlalchemy import Date, case, cast, func, select, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from art_curator.db.models import ArtEvent, Exhibition, Venue, VenuePage
+from art_curator.db.graf_models import ArtEvent, Exhibition, Venue, VenuePage
 from art_curator.ingest.crawl import BROKEN_ADVICE
 from art_curator.ingest.matching import normalize_name
 from art_curator.llm.client import LlmClient

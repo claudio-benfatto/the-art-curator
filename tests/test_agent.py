@@ -718,7 +718,7 @@ def test_a_search_with_a_query_keeps_what_is_closest_to_it(corpus_db):
 def conversations_db(fresh_database) -> Iterator[URL]:
     """A migrated database the tests below share, each as its own user."""
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         yield url
 
 
@@ -1380,7 +1380,7 @@ def test_near_me_measures_from_the_shared_point_exactly(writable_corpus_db, monk
     [[(from_venues,)]] = run_sql(
         writable_corpus_db,
         "SELECT array_agg(round((ST_Distance(v.geom, c.location) / 1000)::numeric, 1)::float) "
-        "FROM venues v, conversations c WHERE c.location IS NOT NULL AND v.geom IS NOT NULL",
+        "FROM graf.venues v, conversations c WHERE c.location IS NOT NULL AND v.geom IS NOT NULL",
     )
     distances = [row["distance_km"] for row in rows["events"] if row["distance_km"] is not None]
     assert distances and set(distances) <= set(from_venues)

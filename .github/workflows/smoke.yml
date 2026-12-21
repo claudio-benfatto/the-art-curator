@@ -76,7 +76,7 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_SMOKE_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
-      - run: uv run alembic upgrade head
+      - run: uv run alembic upgrade heads
       # Matrix values go through env, never interpolated into the script.
       - name: Smoke call
         env:

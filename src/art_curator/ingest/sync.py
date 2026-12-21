@@ -35,7 +35,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from art_curator.db.models import EventOccurrence, EventSnapshot, Venue
+from art_curator.db.graf_models import EventOccurrence, EventSnapshot, Venue
 from art_curator.ingest.graf import (
     SOURCE,
     Capture,

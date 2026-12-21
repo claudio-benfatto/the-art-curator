@@ -8,6 +8,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from art_curator.config import get_settings
+from art_curator.db.graf_models import SCHEMA as GRAF_SCHEMA
+from art_curator.db.graf_models import GrafBase
 from art_curator.db.models import Base
 
 config = context.config
@@ -15,15 +17,25 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-target_metadata = Base.metadata
+# Two Alembic branches, two metadatas (ADR 0004): `core`, the tables every deployment has, in
+# `public`; and `graf`, the GRAF pipeline's working tables, in the `graf` schema, applied only
+# where the pipeline runs. `migrations/legacy/` is the chain Catalunya's database grew through,
+# loaded only by `migrations/legacy.ini`.
+target_metadata = [Base.metadata, GrafBase.metadata]
 
 # Tables that extensions create in `public`; they are not ours to migrate.
 EXTENSION_TABLES = {"spatial_ref_sys"}
+# The schemas our tables live in: None is the default one, `public`.
+SCHEMAS = {None, "public", GRAF_SCHEMA}
 
 
 def _database_url() -> str:
     # Tests point Alembic at a throwaway database via sqlalchemy.url; otherwise config.py decides.
     return config.get_main_option("sqlalchemy.url") or get_settings().database_url
+
+
+def _include_name(name, type_, parent_names) -> bool:
+    return name in SCHEMAS if type_ == "schema" else True
 
 
 def _include_object(obj, name, type_, reflected, compare_to) -> bool:
@@ -34,6 +46,8 @@ def _include_object(obj, name, type_, reflected, compare_to) -> bool:
 
 CONFIGURE_KWARGS = dict(
     target_metadata=target_metadata,
+    include_schemas=True,
+    include_name=_include_name,
     include_object=_include_object,
     process_revision_directives=alembic_helpers.writer,
     render_item=alembic_helpers.render_item,

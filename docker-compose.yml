@@ -40,7 +40,7 @@ services:
   # hashes, so the other clients' keys in .env are blanked; OPS_API_KEY stays, for the healthcheck.
   # Bedrock calls use your AWS credentials, mounted read-only: set AWS_PROFILE in .env if they are
   # not the default profile.
-  # Migrations still run from the host (`uv run alembic upgrade head`).
+  # Migrations still run from the host (`uv run alembic upgrade heads`).
   api:
     build: &app-build
       context: .

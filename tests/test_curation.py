@@ -637,7 +637,7 @@ def test_the_transcript_names_the_shared_location_and_the_searches_from_it():
 def eval_db(fresh_database) -> Iterator[URL]:
     """The test corpus in a database of its own: the runs below add users and `llm_calls`."""
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         run_sql(url, *CORPUS)
         yield url
 

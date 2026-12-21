@@ -37,7 +37,7 @@ from pydantic_ai.exceptions import ModelAPIError
 from sqlalchemy import Date, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from art_curator.db.models import Venue, VenuePage, VenueSeed
+from art_curator.db.graf_models import Venue, VenuePage, VenueSeed
 from art_curator.eval.extraction import (
     GoldPage,
     GoldSet,

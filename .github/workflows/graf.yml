@@ -54,7 +54,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
-      - run: uv run alembic upgrade head
+      - run: uv run alembic upgrade heads
 
       # --min-venues defaults to 500; an unmatched pilot exits 1.
       - name: First sync

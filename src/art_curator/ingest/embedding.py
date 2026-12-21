@@ -31,7 +31,7 @@ from pydantic_ai.exceptions import ModelAPIError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from art_curator.db.models import ArtEvent, Exhibition, Venue
+from art_curator.db.graf_models import ArtEvent, Exhibition, Venue
 from art_curator.llm.client import LlmClient
 from art_curator.llm.spec import ModelSpec
 

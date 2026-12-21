@@ -32,7 +32,7 @@ Sessions = async_sessionmaker[AsyncSession]
 @pytest.fixture
 def url(fresh_database) -> Iterator[URL]:
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         yield url
 
 

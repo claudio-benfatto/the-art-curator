@@ -31,7 +31,7 @@ A_DAY_S = 25 * 3600  # the longest a day can be, on the night the clocks go back
 @pytest.fixture
 def url(fresh_database) -> Iterator[URL]:
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         run_sql(url, "INSERT INTO users (client, external_id) VALUES ('test', 'u')")
         yield url
 

@@ -47,7 +47,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from art_curator.db.models import Exhibition, VenuePage
+from art_curator.db.graf_models import Exhibition, VenuePage
 from art_curator.ingest.discover import Link, collect_links, url_key
 from art_curator.ingest.http import PoliteClient, RobotsPolicy
 from art_curator.ingest.matching import normalize_name

@@ -20,7 +20,14 @@ The HTTP API (`POST /chat` and the rest) is what every client talks to. Compose 
 
    ```bash
    docker compose up -d db
-   uv run alembic upgrade head
+   uv run alembic upgrade heads
+   ```
+
+   `heads` is both branches: `core`, which every deployment has, and `graf`, the GRAF pipeline's working tables. A database migrated before P5 (at revision `0016`) is moved onto them in place, once, before this:
+
+   ```bash
+   uv run alembic -c migrations/legacy.ini upgrade 0017
+   uv run alembic stamp --purge heads
    ```
 
 3. **API.** Build and start it, then wait until Compose reports it `healthy`:
@@ -36,7 +43,7 @@ The HTTP API (`POST /chat` and the rest) is what every client talks to. Compose 
    curl -H "Authorization: Bearer <OPS_API_KEY>" http://127.0.0.1:8000/health
    ```
 
-   It answers with the database's migration revision, the chat model and the requests-per-minute pace. A 503 names what is wrong: usually a database that needs `alembic upgrade head`.
+   It answers with the database's migration revision, the chat model and the requests-per-minute pace. A 503 names what is wrong: usually a database that needs `alembic upgrade heads`.
 
 4. **Talk to it.** The API answers only people it has admitted, so admit yourself first: `local` is who `cli chat` says you are, unless you pass `--user`. Then `cli chat --api` sends each message to the API and prints the reply as it streams. Each exchange calls the chat model and costs a few cents:
 

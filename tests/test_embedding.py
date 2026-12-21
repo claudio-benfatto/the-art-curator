@@ -91,7 +91,8 @@ def test_cli_embed_embeds_a_changed_summary_once(embed_cli, writable_corpus_db):
     assert "0 to embed   1 unchanged" in second.output
     [[(model, hashed, third)]] = run_sql(
         writable_corpus_db,
-        "SELECT embed_model, embedded_hash, (embedding::real[])[3] FROM exhibitions WHERE id = 1",
+        "SELECT embed_model, embedded_hash, (embedding::real[])[3] FROM graf.exhibitions "
+        "WHERE id = 1",
     )
     assert (model, third) == (EMBEDDED_BY, 1.0)
     assert hashed == embedding.text_hash("Drawings on paper, made for this show.")

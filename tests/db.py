@@ -18,6 +18,14 @@ def alembic_config(url: URL) -> Config:
     return cfg
 
 
+def legacy_alembic_config(url: URL) -> Config:
+    """The chain Catalunya's database grew through, as `migrations/legacy.ini` loads it."""
+    cfg = alembic_config(url)
+    cfg.set_main_option("path_separator", "os")
+    cfg.set_main_option("version_locations", str(ROOT / "migrations" / "legacy"))
+    return cfg
+
+
 def run_sql(url: URL, *statements: str, autocommit: bool = False) -> list[list[tuple]]:
     async def _run() -> list[list[tuple]]:
         engine = create_async_engine(url, isolation_level="AUTOCOMMIT" if autocommit else None)

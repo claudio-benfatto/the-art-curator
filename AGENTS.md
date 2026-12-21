@@ -12,19 +12,23 @@ The Art Curator: an LLM art curator for Catalunya. Ingests venue/exhibition data
 
 These are not style preferences. Violating any of them breaks a decision that was made deliberately.
 
-### 1. Never persist third-party prose
+### 1. Prose is stored only when its owner gave it to us
 
-The copyright posture is **facts from GRAF, prose from nobody**. GRAF's descriptive text and venue-site prose are copyrighted; facts are not.
+What prose may be stored depends on who owns it (ADR 0005). A tenant's own texts are theirs to give; GRAF's descriptive text and venue-site prose are copyrighted by others; facts are nobody's.
+
+- **The canonical tables** (`venues`, `items`, `occurrences`, `places`) hold facts and short labels, and one column of prose: `items.description`, whose `description_origin` says whose it is. `owner` is the tenant's own text, stored, embedded and shown as given, and only where `OWNER_DESCRIPTIONS` is true; the loader refuses it elsewhere, and Catalunya runs false. `generated` is our summary of text we do not own. `attributes` hold short values only (`contract.py`).
+- **A pipeline never marks third-party text `owner`.** Onboarding a tenant includes their confirmation that they own what they send.
+- Exhibition/event **titles are persisted** — they are needed as dedup identifiers. Explicitly decided, not an oversight.
+- `tests/test_no_verbatim.py` enforces both halves. Do not skip or weaken it.
+
+**Third-party prose is never persisted.** These are the GRAF pipeline's rules, for GRAF's and venue sites' text:
 
 - **Do not add a description/summary/body column to any GRAF-sourced table.** If a schema change seems to need one, it is the wrong schema change.
 - `acf.desc_ca` / `desc_es` / `desc_en` from the GRAF API are **read-and-discard**. Never write them to Postgres, never put them in a prompt that produces stored output, never log them anywhere persistent. The same goes for `content` / `excerpt` on events and `description` on terms and users: `graf.scrub()` drops all of them from every response before validation.
 - **Third-party prose must not enter the repository either.** Fixtures are scrubbed at capture (`sync-graf --record`), and `test_no_verbatim.py` scans `tests/fixtures/` for banned keys. Prose in a pushed commit means a history rewrite.
-- Venue-page text lands in `venue_pages.raw_text`, and a listing's numbered links in `venue_pages.links`, with a **7-day TTL**. That table is a processing cache, not a corpus, and the purge job is not optional. What text is kept, and why: `.claude/rules/venue-pages.md`.
+- Venue-page text lands in `graf.venue_pages.raw_text`, and a listing's numbered links in `graf.venue_pages.links`, with a **7-day TTL**. That table is a processing cache, not a corpus, and the purge job is not optional. What text is kept, and why: `.claude/rules/venue-pages.md`.
 - Embeddings are computed **only from our own summaries** (summary, themes, media: `ingest/embedding.document`), never from `raw_text`, titles or GRAF prose. Never feed third-party text into a persistent vector store (this rules out Bedrock Knowledge Bases over venue pages).
 - What survives extraction is an **LLM-written original summary** plus `source_url`. The extraction prompt forbids reproducing spans longer than ~25 words.
-- `tests/test_no_verbatim.py` enforces this. Do not skip or weaken it.
-
-Exhibition/event **titles are persisted** — they are needed as dedup identifiers. Explicitly decided, not an oversight.
 
 ### 2. Every model call goes through `llm/client.py`
 
@@ -112,9 +116,10 @@ uv run ruff check . && uv run ruff format --check .
 uv run python -m art_curator.cli config             # print effective settings
 
 docker compose up -d db langfuse
-uv run alembic upgrade head
+uv run alembic upgrade heads                        # core + graf branches; a new tenant: core@head (no GRAF table)
 
 uv run python -m art_curator.cli smoke              # traced test call, verifies cost recording; --model PROVIDER:ID, --via request|stream|embed
+uv run python -m art_curator.cli load FILE          # one batch (contract.py) -> canonical tables; --dry-run rolls back
 uv run python -m art_curator.cli sync-graf          # pull GRAF facts, snapshot events; --dry-run rolls back
 uv run python -m art_curator.cli load-places        # barris, districts, municipalities from open data -> places; --dry-run
 uv run python -m art_curator.cli discover           # find each pilot site's listing page (model calls); --venue, --dry-run
@@ -146,7 +151,7 @@ docker compose up -d                                # full stack incl. api + bot
 
 ## Current state
 
-- **Phases.** P0 to P4 are done; P3 was signed off 2026-12-03, with 9 of 10 scenarios judged sensible by a person, and P4, the Telegram bot, on 2026-12-14. Next is P5, planned 2026-12-21 (`docs/phases/p5.md`): a single-tenant core fed by ingestion pipelines, with GRAF as the first, and owner-supplied texts allowed (ADR 0004, ADR 0005, both proposed: § 1 and § 3 change when they land). `build_itinerary` is P6. P3 was the real checkpoint: if the curator isn't good over 20 venues of data, scaling to 158 won't fix it.
+- **Phases.** P0 to P4 are done; P3 was signed off 2026-12-03, with 9 of 10 scenarios judged sensible by a person, and P4, the Telegram bot, on 2026-12-14. P5 is under way (`docs/phases/p5.md`): a single-tenant core fed by ingestion pipelines, with GRAF as the first, and owner-supplied texts allowed (ADR 0004, ADR 0005; § 1 rewritten in PR 44, § 3 changes with the pipeline boundary in PR 45). Since PR 44 the canonical tables and loader exist but are empty, and GRAF's working tables are in the `graf` schema, from which chat still serves until PR 46. `build_itinerary` is P6. P3 was the real checkpoint: if the curator isn't good over 20 venues of data, scaling to 158 won't fix it.
 - **Chat** runs on Opus 4.6 via InvokeModel at effort `medium`, and the loop keeps its cap of 4. Semantic ranking is built but off: `EMBED_MODEL` stays blank, since the A/B showed no gain.
 - **Bedrock access is partly blocked.** Opus 5 and every Mantle call are refused for this account. Nothing we can configure, so don't spend time on it. Switching back is `CHAT_MODEL` plus the Terraform `chat_model_id`.
 - **Opus 4.6 allows 5 requests a minute** on this account, and one turn can make 5 calls. The model-calling commands pace to `REQUESTS_PER_MINUTE`. Raising it is an AWS support case, not Terraform.
