@@ -1,5 +1,5 @@
 ---
-status: proposed (2026-12-21); changes AGENTS.md § 1 when accepted
+status: accepted (2026-12-21); AGENTS.md § 1 rewritten and the ownership half enforced in P5 PR 44
 ---
 
 # What prose may be stored depends on who owns it
