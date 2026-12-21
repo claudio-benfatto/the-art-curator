@@ -54,20 +54,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import CompoundSelect
 
-from art_curator.db.models import (
-    EMBED_DIMENSIONS,
-    EVENT_KINDS,
+from art_curator.db.graf_models import (
     PLACE_KINDS,
     ArtEvent,
     EventOccurrence,
     EventSnapshot,
     Exhibition,
-    LlmCall,
     Place,
     Venue,
     VenuePage,
     VenueSeed,
 )
+from art_curator.db.models import EMBED_DIMENSIONS, EVENT_KINDS, LlmCall
 from art_curator.ingest.extraction import SITE_TIMEZONE
 from art_curator.ingest.graf import CATEGORIES
 from art_curator.ingest.graf import SOURCE as GRAF_SOURCE

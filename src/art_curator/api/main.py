@@ -187,7 +187,8 @@ class ProfileFact(BaseModel):
 
 class Health(BaseModel):
     status: Literal["ok"]
-    # The migration the database is at. Migrations run from the host, not the image, so a
+    # The migrations the database is at, one a branch (`core`, and `graf` where the GRAF pipeline
+    # runs), sorted and joined by commas. Migrations run from the host, not the image, so a
     # database left behind the code shows here first.
     database_revision: str
     chat_model: str  # provider:model_id, as CHAT_MODEL names it
@@ -202,7 +203,9 @@ async def health(
     migrated. 503 if the database is unreachable or not migrated. Guarded like every route."""
     try:
         async with sessions() as session:
-            revision = await session.scalar(sql("SELECT version_num FROM alembic_version"))
+            revision = await session.scalar(
+                sql("SELECT string_agg(version_num, ',' ORDER BY version_num) FROM alembic_version")
+            )
     except Exception as exc:
         log.exception("health check could not read the database")
         raise HTTPException(

@@ -54,7 +54,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
-      - run: uv run alembic upgrade head
+      - run: uv run alembic upgrade heads
 
       # --min-venues defaults to 500; an unmatched pilot exits 1.
       - name: First sync
@@ -71,9 +71,9 @@ jobs:
         run: |
           docker exec -i "$DB_CONTAINER" psql -U art_curator -d art_curator -v ON_ERROR_STOP=1 -At \
             > before.txt <<'SQL'
-          SELECT id, source_venue_id, source_profile_id, updated_at FROM venues ORDER BY id;
-          SELECT id, source_event_id, venue_id, first_seen_at FROM event_snapshots ORDER BY id;
-          SELECT id, source_occurrence_id, event_id, first_seen_at FROM event_occurrences ORDER BY id;
+          SELECT id, source_venue_id, source_profile_id, updated_at FROM graf.venues ORDER BY id;
+          SELECT id, source_event_id, venue_id, first_seen_at FROM graf.event_snapshots ORDER BY id;
+          SELECT id, source_occurrence_id, event_id, first_seen_at FROM graf.event_occurrences ORDER BY id;
           SQL
 
       - name: Second sync
@@ -89,9 +89,9 @@ jobs:
         run: |
           docker exec -i "$DB_CONTAINER" psql -U art_curator -d art_curator -v ON_ERROR_STOP=1 -At \
             > after.txt <<'SQL'
-          SELECT id, source_venue_id, source_profile_id, updated_at FROM venues ORDER BY id;
-          SELECT id, source_event_id, venue_id, first_seen_at FROM event_snapshots ORDER BY id;
-          SELECT id, source_occurrence_id, event_id, first_seen_at FROM event_occurrences ORDER BY id;
+          SELECT id, source_venue_id, source_profile_id, updated_at FROM graf.venues ORDER BY id;
+          SELECT id, source_event_id, venue_id, first_seen_at FROM graf.event_snapshots ORDER BY id;
+          SELECT id, source_occurrence_id, event_id, first_seen_at FROM graf.event_occurrences ORDER BY id;
           SQL
           # A diff here is a real failure unless GRAF changed in the seconds between runs; rerun.
           diff before.txt after.txt
@@ -108,8 +108,8 @@ jobs:
                  count(*) FILTER (WHERE website_url IS NOT NULL) AS with_website,
                  count(*) FILTER (WHERE crawl_enabled) AS crawlable,
                  count(*) FILTER (WHERE is_pilot) AS pilots,
-                 (SELECT count(*) FROM event_snapshots) AS events
-          FROM venues WHERE source = 'graf';
+                 (SELECT count(*) FROM graf.event_snapshots) AS events
+          FROM graf.venues WHERE source = 'graf';
 
           DO $$
           DECLARE
@@ -120,7 +120,7 @@ jobs:
                    count(*) FILTER (WHERE geom IS NOT NULL
                                     AND ST_X(geom::geometry) = 0
                                     AND ST_Y(geom::geometry) = 0) AS at_zero
-              INTO r FROM venues WHERE source = 'graf';
+              INTO r FROM graf.venues WHERE source = 'graf';
             IF r.with_website < 145 THEN
               RAISE EXCEPTION 'only % venue terms joined to a website, floor is 145', r.with_website;
             END IF;
@@ -130,10 +130,10 @@ jobs:
             IF r.at_zero > 0 THEN
               RAISE EXCEPTION '% venues stored at 0,0 instead of NULL', r.at_zero;
             END IF;
-            IF NOT EXISTS (SELECT 1 FROM event_snapshots) THEN
+            IF NOT EXISTS (SELECT 1 FROM graf.event_snapshots) THEN
               RAISE EXCEPTION 'no events: GRAF served an empty live window';
             END IF;
-            IF EXISTS (SELECT 1 FROM event_snapshots WHERE last_seen_at <= first_seen_at) THEN
+            IF EXISTS (SELECT 1 FROM graf.event_snapshots WHERE last_seen_at <= first_seen_at) THEN
               RAISE EXCEPTION 'the second sync did not bump last_seen_at';
             END IF;
           END $$;

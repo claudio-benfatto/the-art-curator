@@ -37,6 +37,7 @@ from art_curator.clients.api import (
     ToolStatus,
 )
 from art_curator.config import CLIENT_NAME, Effort, get_settings
+from art_curator.contract import Batch
 from art_curator.db.models import LlmCall
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.eval import curation, curation_runner, retrieval, retrieval_runner
@@ -45,6 +46,8 @@ from art_curator.eval import runner as eval_runner
 from art_curator.ingest import crawl as crawling
 from art_curator.ingest import embedding, extraction, graf, places, seeds
 from art_curator.ingest.http import FetchError, RobotsPolicy, open_client
+from art_curator.ingest.load import ContentPolicyError, LoadPolicy, LoadReport, report_lines
+from art_curator.ingest.load import load as load_batch
 from art_curator.ingest.sync import (
     GrafSnapshot,
     SyncPlan,
@@ -243,6 +246,50 @@ async def _smoke(model: ModelSpec, *, via: SmokeVia) -> SmokeResult:
         return SmokeResult(row, error, dimensions)
     finally:
         telemetry.setup_telemetry().force_flush()
+        await get_engine().dispose()
+
+
+@app.command()
+def load(
+    file: Annotated[Path, typer.Argument(help="A batch: JSON in the shape `contract.py` defines.")],
+    dry_run: Annotated[
+        bool, typer.Option(help="Run every write, print the report, then roll back.")
+    ] = False,
+) -> None:
+    """Load one batch into the canonical tables (ADR 0004). No model is called.
+
+    A batch that does not parse, or that carries text the deployment takes none of
+    (OWNER_DESCRIPTIONS), fails without writing anything. An item whose venue or parent is not
+    loaded is left out and named: the rest is committed, and the exit code is 1, so a scheduled
+    run cannot swallow it.
+    """
+    try:
+        batch = Batch.model_validate_json(file.read_bytes())
+    except (OSError, ValueError) as exc:
+        typer.echo(f"FAIL: {file}: {exc}\nNothing written.")
+        raise typer.Exit(1) from exc
+    settings = get_settings()
+    policy = LoadPolicy(owner_descriptions=settings.owner_descriptions, currency=settings.currency)
+    try:
+        result = asyncio.run(_load(batch, policy, dry_run=dry_run))
+    except ContentPolicyError as exc:
+        typer.echo(f"FAIL: {exc}")
+        raise typer.Exit(1) from exc
+
+    typer.echo(f"Load {file.name} (dry run, rolled back)" if dry_run else f"Load {file.name}")
+    for line in report_lines(result):
+        typer.echo(f"  {line}")
+    if result.errors:
+        raise typer.Exit(1)
+
+
+async def _load(batch: Batch, policy: LoadPolicy, *, dry_run: bool) -> LoadReport:
+    try:
+        async with get_sessionmaker()() as session:
+            result = await load_batch(session, batch, policy)
+            await (session.rollback() if dry_run else session.commit())
+            return result
+    finally:
         await get_engine().dispose()
 
 

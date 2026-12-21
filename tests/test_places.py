@@ -253,7 +253,7 @@ def test_fetch_refuses_a_failed_download():
 # Real GRAF terms, at GRAF's points; ethall is a pilot. Sala Sense Lloc is invented and has no
 # point, so it is nowhere to measure from.
 VENUES = """
-INSERT INTO venues (source_venue_id, name, slug, city, geom) VALUES
+INSERT INTO graf.venues (source_venue_id, name, slug, city, geom) VALUES
   (159, 'MACBA', 'macba', 'Barcelona', ST_GeogFromText('POINT(2.166940 41.383152)')),
   (487, 'MACBA, Museu d''Art Contemporani de Barcelona', 'macba-museu', 'Barcelona',
    ST_GeogFromText('POINT(2.166867 41.383191)')),
@@ -300,7 +300,7 @@ def resolve(url: URL, name: str) -> q.PlaceMatch:
 @pytest.fixture(scope="module")
 def places_db(fresh_database) -> Iterator[URL]:
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         run_sql(url, VENUES)
         write(url, records())
         yield url
@@ -310,7 +310,7 @@ def test_write_stores_an_area_at_its_centroid_and_a_town_at_its_seat(places_db):
     [rows] = run_sql(
         places_db,
         "SELECT name, round(ST_Y(geom::geometry)::numeric, 4), round(ST_X(geom::geometry)::numeric,"
-        " 4), aliases FROM places WHERE name IN ('el Poblenou', 'Vic') ORDER BY name",
+        " 4), aliases FROM graf.places WHERE name IN ('el Poblenou', 'Vic') ORDER BY name",
     )
 
     assert [(name, float(lat), float(lon), aliases) for name, lat, lon, aliases in rows] == [
@@ -409,11 +409,11 @@ def test_a_name_for_nowhere_resolves_to_nothing(places_db, asked):
 
 def test_a_second_write_replaces_the_table(fresh_database):
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         write(url, records())
         write(url, [by_name("Vic")])
 
-        assert run_sql(url, "SELECT name FROM places") == [[("Vic",)]]
+        assert run_sql(url, "SELECT name FROM graf.places") == [[("Vic",)]]
 
 
 # --- cli load-places -----------------------------------------------------------------------------
@@ -423,7 +423,7 @@ def test_a_second_write_replaces_the_table(fresh_database):
 def run(fresh_database, monkeypatch) -> Iterator[Callable[..., Any]]:
     """`run(*args, sources=FakeSources())` invokes `load-places` against a fresh database."""
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         monkeypatch.setenv("DATABASE_URL", url.render_as_string(hide_password=False))
         _clear_caches()
 
@@ -453,7 +453,7 @@ def test_load_places_writes_and_credits_its_sources(run, small_download):
     assert "municipality  4" in result.output
     assert "CC BY 4.0" in result.output
     assert "Llicència oberta" in result.output
-    assert run_sql(run.url, "SELECT count(*) FROM places") == [[(9,)]]
+    assert run_sql(run.url, "SELECT count(*) FROM graf.places") == [[(9,)]]
 
 
 def test_load_places_dry_run_writes_nothing(run, small_download):
@@ -461,7 +461,7 @@ def test_load_places_dry_run_writes_nothing(run, small_download):
 
     assert result.exit_code == 0, result.output
     assert "dry run, rolled back" in result.output
-    assert run_sql(run.url, "SELECT count(*) FROM places") == [[(0,)]]
+    assert run_sql(run.url, "SELECT count(*) FROM graf.places") == [[(0,)]]
 
 
 def test_load_places_refuses_a_short_download(run):
@@ -470,7 +470,7 @@ def test_load_places_refuses_a_short_download(run):
     assert result.exit_code == 1
     assert "4 barri rows, expected at least 73" in result.output
     assert "Nothing written" in result.output
-    assert run_sql(run.url, "SELECT count(*) FROM places") == [[(0,)]]
+    assert run_sql(run.url, "SELECT count(*) FROM graf.places") == [[(0,)]]
 
 
 def test_load_places_refuses_a_failed_download(run, small_download):

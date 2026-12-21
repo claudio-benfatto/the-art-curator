@@ -1,4 +1,11 @@
-"""CLAUDE.md § 1: facts from GRAF, prose from nobody. Do not skip or weaken these tests.
+"""CLAUDE.md § 1: what prose may be stored depends on who owns it (ADR 0005). Do not skip or
+weaken these tests.
+
+Ownership half (P5, PR 44): the canonical tables any source loads into hold facts, plus one
+column of prose, `items.description`, which is the tenant's own text (`owner`) or a summary we
+wrote (`generated`), never a third party's. The loader refuses `owner` text where the deployment
+takes none, as Catalunya's does, and the contract has no other field a sentence could arrive in.
+GRAF's working tables keep every rule below, now in the `graf` schema.
 
 Schema half (P0): no source-fact table may carry a prose column, and third-party page text may
 live only in `venue_pages.raw_text` and, for link text, `venue_pages.links`. Checked against the
@@ -56,12 +63,16 @@ from mcp.types import TextContent
 from pydantic_core import to_json
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from art_curator import contract
 from art_curator.agent.tools import TOOL_DEFINITIONS, CuratorTools, ToolResult
+from art_curator.config import Settings
+from art_curator.db.graf_models import GrafBase
 from art_curator.db.models import Base
 from art_curator.eval import retrieval
 from art_curator.eval.extraction import GoldItem, GoldPage, GoldSet, load_gold
 from art_curator.ingest import embedding
 from art_curator.ingest.graf import DROP_KEYS, DROP_PREFIXES, banned_keys, scrub
+from art_curator.ingest.load import ContentPolicyError, LoadPolicy, check_policy
 from art_curator.llm import extract, judge
 from art_curator.llm.extract import MAX_SHARED_WORDS, longest_shared_run
 from art_curator.llm.spec import ModelSpec
@@ -71,20 +82,29 @@ from tests.llm_stub import StubLlm
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
-# Every table must be classified here. A new table fails `test_every_table_is_classified` until
-# someone decides which rules apply to it — that decision is the point.
-# Facts only, ever. `places` is open reference data: names, codes and points (ingest/places.py).
-SOURCE_TABLES = {"venues", "event_snapshots", "event_occurrences", "places"}
+# Every table must be classified here, GRAF's under their `graf.` schema. A new table fails
+# `test_every_table_is_classified` until someone decides which rules apply to it — that decision
+# is the point.
+# Facts only, ever. The canonical `venues`, `occurrences` and `places` (ADR 0004), whose
+# `attributes` the contract holds to short values (`test_contract.py`); GRAF's venue terms and
+# events; Catalunya's open-data places: names, codes and points (ingest/places.py).
+SOURCE_TABLES = {
+    "venues", "occurrences", "places",
+    "graf.venues", "graf.event_snapshots", "graf.event_occurrences", "graf.places",
+}  # fmt: skip
+# Prose with an owner (ADR 0005): the tenant's own text, or our summary of text nobody gave us
+# (`test_items_hold_no_sentence_but_their_description`). Never a third party's.
+OWNED_PROSE = {"items": {"description"}}
 # Third-party text, 7-day TTL, purged. `links` carries each link's text, and a CHECK ties it to
 # `raw_text`, so one purge covers both (tests/test_crawl.py).
-PROSE_CACHE = {"venue_pages": {"raw_text", "links"}}
+PROSE_CACHE = {"graf.venue_pages": {"raw_text", "links"}}
 # Our data; no third-party text. `venue_seeds` is enums, counts and URLs (tests/test_seeds.py);
 # `turn_traces` is ids and times (migration 0014); `invites` is hashes, ids, times and the admin's
 # own `note` (migration 0015).
-OWN_TABLES = {"llm_calls", "venue_seeds", "turn_traces", "invites"}
+OWN_TABLES = {"llm_calls", "graf.venue_seeds", "turn_traces", "invites"}
 # Facts read off a page, plus prose that is ours: `summary_en`, and nothing else that could hold
 # a sentence, passed `longest_shared_run` before it was written (`test_extraction_tables_*`).
-OWN_PROSE = {"exhibitions": {"summary_en"}, "art_events": {"summary_en"}}
+OWN_PROSE = {"graf.exhibitions": {"summary_en"}, "graf.art_events": {"summary_en"}}
 # Conversations: the user's words, the curator's, and tool results, which are what the agent tools
 # return (`test_no_agent_tool_returns_page_text`). `conversations.context` is our calendar block and
 # the profile; `profile_facts.fact` is the curator's sentence about what the user said.
@@ -92,18 +112,25 @@ CONVERSATION_TABLES = {"users", "conversations", "messages", "feedback", "profil
 
 PROSE = re.compile(r"desc|summary|body|content|excerpt|abstract|prose|blurb|text|html", re.I)
 THIRD_PARTY_TEXT = re.compile(r"raw|html|body|excerpt|page_text", re.I)
+# Columns THIRD_PARTY_TEXT matches by accident, each named: the pattern stays a substring match.
+NOT_TEXT = {"items": {"withdrawn_at"}}  # "withdrawn" contains "raw": it is a timestamp
 
-# Base tables only: PostGIS adds views (geometry_columns, ...) and its own spatial_ref_sys.
+# Base tables only: PostGIS adds views (geometry_columns, ...) and its own spatial_ref_sys. A
+# `graf` table is named as the models name it, `graf.<table>`.
 DB_COLUMNS = (
-    "SELECT c.table_name, c.column_name FROM information_schema.columns c "
+    "SELECT CASE c.table_schema WHEN 'public' THEN c.table_name "
+    "ELSE c.table_schema || '.' || c.table_name END, c.column_name "
+    "FROM information_schema.columns c "
     "JOIN information_schema.tables t USING (table_schema, table_name) "
-    "WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE' "
+    "WHERE c.table_schema IN ('public', 'graf') AND t.table_type = 'BASE TABLE' "
     "AND c.table_name NOT IN ('spatial_ref_sys', 'alembic_version')"
 )
+# Every table of both metadatas: the core's and GRAF's.
+TABLES = {**Base.metadata.tables, **GrafBase.metadata.tables}
 
 
 def _model_columns() -> dict[str, set[str]]:
-    return {name: {c.name for c in table.columns} for name, table in Base.metadata.tables.items()}
+    return {name: {c.name for c in table.columns} for name, table in TABLES.items()}
 
 
 def _db_columns(url) -> dict[str, set[str]]:
@@ -123,16 +150,22 @@ def _violations(columns: dict[str, set[str]]) -> list[str]:
                 table not in SOURCE_TABLES
                 and THIRD_PARTY_TEXT.search(name)
                 and name not in PROSE_CACHE.get(table, set())
+                and name not in NOT_TEXT.get(table, set())
             ):
-                found.append(f"{table}.{name}: third-party text outside venue_pages.raw_text")
+                found.append(f"{table}.{name}: third-party text outside graf.venue_pages.raw_text")
     return found
 
 
 def test_every_table_is_classified():
     classified = (
-        SOURCE_TABLES | set(PROSE_CACHE) | OWN_TABLES | set(OWN_PROSE) | CONVERSATION_TABLES
+        SOURCE_TABLES
+        | set(OWNED_PROSE)
+        | set(PROSE_CACHE)
+        | OWN_TABLES
+        | set(OWN_PROSE)
+        | CONVERSATION_TABLES
     )
-    assert set(Base.metadata.tables) == classified
+    assert set(TABLES) == classified
 
 
 # Every column that can hold free text the model wrote, beyond `summary_en`, is capped by the
@@ -148,11 +181,89 @@ def test_extraction_tables_hold_no_sentence_but_our_summary(table):
         "confidence", "source_url", "content_hash", "model", "extract_version", "first_seen_at",
         "last_seen_at",
     }  # fmt: skip
-    event_only = {"kind", "start_time", "exhibition_id"} if table == "art_events" else set()
+    event_only = {"kind", "start_time", "exhibition_id"} if table == "graf.art_events" else set()
     # A vector of our own text (`test_only_our_own_text_is_embedded`), and its markers.
     embedded = {"embedding", "embed_model", "embedded_hash"}
-    columns = set(Base.metadata.tables[table].columns.keys())
+    columns = set(TABLES[table].columns.keys())
     assert columns == shared | event_only | embedded | SHORT_TEXT | OWN_PROSE[table]
+
+
+def test_items_hold_no_sentence_but_their_description():
+    """Adding a column here is a copyright decision (ADR 0005), not a refactor. Every other
+    column a source fills is a fact, an enum, a short label (`contract.Label`, ≤ 300 characters)
+    or `attributes`, which the contract holds to short values."""
+    facts = {
+        "id", "source", "external_id", "venue_id", "kind", "is_free", "price_min", "price_max",
+        "currency", "url", "source_url", "at_venue", "is_online", "parent_item_id",
+        "withdrawn_at", "content_hash", "first_seen_at", "updated_at", "media", "attributes",
+    }  # fmt: skip
+    labels = {"category", "title", "title_en", "artists", "themes"}
+    # Made from the description, themes and media (P5, PR 46), and its markers.
+    embedded = {"embedding", "embed_model", "embedded_hash"}
+    origin = {"description_origin"}
+    columns = set(TABLES["items"].columns.keys())
+    assert columns == facts | labels | embedded | origin | OWNED_PROSE["items"]
+
+
+# Every field of the contract a source can send text in. A new one fails
+# `test_the_contract_has_no_field_for_a_sentence_but_the_description` until someone decides it
+# holds no sentence: any field a pipeline fills is a field third-party prose could arrive in.
+CONTRACT_FIELDS = {
+    contract.Batch: {"contract_version", "source", "mode", "venues", "items", "places"},
+    contract.Venue: {
+        "external_id", "name", "address", "city", "region", "postcode", "country", "latitude",
+        "longitude", "website_url", "attributes",
+    },
+    contract.VenueRef: {"source", "external_id"},
+    contract.Item: {
+        "external_id", "venue", "kind", "category", "title", "title_en", "artists", "media",
+        "themes", "description", "description_origin", "is_free", "price_min", "price_max",
+        "currency", "url", "source_url", "at_venue", "is_online", "parent", "attributes",
+        "occurrences",
+    },
+    contract.Occurrence: {"external_id", "starts_on", "ends_on", "start_time"},
+    contract.Place: {
+        "external_id", "name", "aliases", "kind", "rank", "within", "latitude", "longitude",
+    },
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("model", CONTRACT_FIELDS, ids=lambda model: model.__name__)
+def test_the_contract_has_no_field_for_a_sentence_but_the_description(model):
+    assert set(model.model_fields) == CONTRACT_FIELDS[model]
+    assert model.model_config.get("extra") == "forbid"
+
+
+def _owned(origin: str) -> contract.Batch:
+    return contract.Batch.model_validate(
+        {
+            "contract_version": contract.CONTRACT_VERSION,
+            "source": "graf",
+            "mode": "upsert",
+            "items": [
+                {
+                    "external_id": "1",
+                    "kind": "exhibition",
+                    "title": "Prova U",
+                    "description": PASSAGE,
+                    "description_origin": origin,
+                }
+            ],
+        }
+    )
+
+
+def test_the_loader_refuses_owner_text_where_the_deployment_takes_none():
+    """ADR 0005: the second line of defence behind a pipeline that mislabels third-party text."""
+    with pytest.raises(ContentPolicyError, match="owner_descriptions is false"):
+        check_policy(_owned("owner"), LoadPolicy(owner_descriptions=False, currency="EUR"))
+    check_policy(_owned("owner"), LoadPolicy(owner_descriptions=True, currency="EUR"))
+    check_policy(_owned("generated"), LoadPolicy(owner_descriptions=False, currency="EUR"))
+
+
+def test_a_deployment_takes_no_owner_text_unless_it_says_so():
+    """Catalunya's data is GRAF's and venue sites': the default must be the safe one."""
+    assert Settings.model_fields["owner_descriptions"].default is False
 
 
 def test_models_carry_no_third_party_prose():
@@ -161,7 +272,7 @@ def test_models_carry_no_third_party_prose():
 
 def test_database_carries_no_third_party_prose(migrated_db):
     db = _db_columns(migrated_db)
-    assert set(db) == set(Base.metadata.tables), "database has tables the models don't declare"
+    assert set(db) == set(TABLES), "database has tables the models don't declare"
     assert not _violations(db)
 
 
@@ -169,12 +280,17 @@ def test_database_carries_no_third_party_prose(migrated_db):
     ("table", "column"),
     [
         ("venues", "description"),
-        ("event_snapshots", "desc_en"),
-        ("event_snapshots", "summary"),
+        ("graf.venues", "description"),
+        ("graf.event_snapshots", "desc_en"),
+        ("graf.event_snapshots", "summary"),
         ("venues", "body_html"),
         ("llm_calls", "response_body"),
-        ("venue_pages", "raw_html"),
+        ("graf.venue_pages", "raw_html"),
         ("places", "description"),
+        ("graf.places", "description"),
+        ("occurrences", "description"),
+        ("items", "raw_text"),
+        ("items", "body_html"),
     ],
 )
 def test_planted_column_is_caught(table, column):
@@ -555,7 +671,7 @@ MCP_CALLS: dict[str, dict] = {
     "resolve_place": {"name": "Galeria Exemple"},
     "llm_costs": {},
 }
-PAGE_TEXT_FIELDS = PROSE_CACHE["venue_pages"] | {"text"}
+PAGE_TEXT_FIELDS = PROSE_CACHE["graf.venue_pages"] | {"text"}
 # Whole words of a field name, not substrings: `crawl_enabled` is not raw, `text_held` is a flag.
 PAGE_TEXT_WORDS = {"raw", "html", "body", "excerpt"}
 

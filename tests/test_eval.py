@@ -712,43 +712,48 @@ def test_judge_and_draft_are_not_run_together(tmp_path):
 # --- cli (database) ------------------------------------------------------------------------------
 
 VENUE_ROWS = f"""
-INSERT INTO venues (id, source_venue_id, name, slug, website_url, crawl_enabled, is_pilot)
+INSERT INTO graf.venues (id, source_venue_id, name, slug, website_url, crawl_enabled, is_pilot)
 OVERRIDING SYSTEM VALUE VALUES (1, 101, 'Galeria Exemple', 'galeria-exemple', '{HOST}/', true, true)
 """
 PAGE_ROW = f"""
-INSERT INTO venue_pages (venue_id, url, kind, status, http_status, content_hash, raw_text, links,
+INSERT INTO graf.venue_pages
+    (venue_id, url, kind, status, http_status, content_hash, raw_text, links,
                          fetched_at)
 VALUES (1, '{LISTING_URL}', 'listing', 'ok', 200, '{LISTING_HASH}', $${LISTING_TEXT}$$,
         '[{{"number": 1, "url": "{DETAIL_URL}", "text": "Prova U"}}]', now())
 """
 SEED_ROW = f"""
-INSERT INTO venue_seeds (venue_id, url, page_type, confidence, dated_items, language, status,
+INSERT INTO graf.venue_seeds (venue_id, url, page_type, confidence, dated_items, language, status,
                          model)
 VALUES (1, '{LISTING_URL}', 'current_listing', 'high', 3, 'ca', 'accepted', '{HAIKU}')
 """
 DETAIL_TEXT = "Prova U. Artista Inventada. Pintures sobre fusta recuperada. 12.09 – 30.11"
 DETAIL_ROW = f"""
-INSERT INTO venue_pages (venue_id, url, kind, status, http_status, content_hash, raw_text,
+INSERT INTO graf.venue_pages (venue_id, url, kind, status, http_status, content_hash, raw_text,
                          fetched_at)
 VALUES (1, '{DETAIL_URL}', 'detail', 'ok', 200, '{text_hash(DETAIL_TEXT)}', $${DETAIL_TEXT}$$,
         now())
 """
 UNTOUCHED = (
-    "SELECT (SELECT count(*) FROM exhibitions) + (SELECT count(*) FROM art_events), "
-    "(SELECT count(*) FROM venue_pages WHERE extract_status IS NOT NULL)"
+    "SELECT (SELECT count(*) FROM graf.exhibitions) + (SELECT count(*) FROM graf.art_events), "
+    "(SELECT count(*) FROM graf.venue_pages WHERE extract_status IS NOT NULL)"
 )
 
 
 @pytest.fixture(scope="module")
 def eval_db(fresh_database) -> Iterator[URL]:
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         yield url
 
 
 @pytest.fixture
 def db(eval_db) -> URL:
-    run_sql(eval_db, "TRUNCATE venue_pages, venue_seeds, venues, llm_calls CASCADE", VENUE_ROWS)
+    run_sql(
+        eval_db,
+        "TRUNCATE graf.venue_pages, graf.venue_seeds, graf.venues, llm_calls CASCADE",
+        VENUE_ROWS,
+    )
     return eval_db
 
 
@@ -811,11 +816,12 @@ def test_eval_scores_the_stored_text_and_discovery_and_writes_nothing(run, db):
 def test_eval_of_one_venue_scores_only_its_discovery(run, db):
     # One statement each: asyncpg prepares every statement, and a prepared one holds one command.
     other_venue = """
-    INSERT INTO venues (id, source_venue_id, name, slug, website_url, crawl_enabled, is_pilot)
+    INSERT INTO graf.venues (id, source_venue_id, name, slug, website_url, crawl_enabled, is_pilot)
     OVERRIDING SYSTEM VALUE VALUES (2, 102, 'MACBA', 'macba', 'https://macba.test/', true, true)
     """
     other_seed = f"""
-    INSERT INTO venue_seeds (venue_id, url, page_type, confidence, dated_items, language, status,
+    INSERT INTO graf.venue_seeds
+        (venue_id, url, page_type, confidence, dated_items, language, status,
                              model)
     VALUES (2, 'https://macba.test/ara', 'current_listing', 'high', 3, 'ca', 'accepted',
             '{HAIKU}')

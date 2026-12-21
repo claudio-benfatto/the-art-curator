@@ -21,7 +21,7 @@ from typer.testing import CliRunner
 
 from art_curator import cli
 from art_curator.config import get_settings
-from art_curator.db import models
+from art_curator.db import graf_models, models
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.ingest import crawl, extraction, pages
 from art_curator.ingest.extraction import (
@@ -101,9 +101,9 @@ def page(url: str = LISTING_URL, *, listing: bool = True, previous: int | None =
 
 
 def test_database_enums_are_the_model_output_enums():
-    """The CHECKs are spelled out in `db/models.py` and migration 0007. A value the model may
+    """The CHECKs are spelled out in `db/graf_models.py` and migration 0007. A value the model may
     answer with but the table refuses would fail at write time, after the spend."""
-    assert get_args(extract.Confidence) == models.EXTRACT_CONFIDENCES
+    assert get_args(extract.Confidence) == graf_models.EXTRACT_CONFIDENCES
     assert get_args(extract.Medium) == models.MEDIA
     assert get_args(extract.EventKind) == models.EVENT_KINDS
 
@@ -270,7 +270,7 @@ def test_a_listing_gives_facts_and_a_show_page_its_description():
 # --- real database -------------------------------------------------------------------------------
 
 VENUE_ROWS = f"""
-INSERT INTO venues (id, source_venue_id, name, slug, website_url, crawl_enabled, is_pilot)
+INSERT INTO graf.venues (id, source_venue_id, name, slug, website_url, crawl_enabled, is_pilot)
 OVERRIDING SYSTEM VALUE VALUES
   (1, 101, 'Galeria Exemple', 'galeria-exemple', '{HOST}/', true, true),
   (2, 102, 'MACBA', 'macba', 'http://macba.test', true, true)
@@ -278,24 +278,24 @@ OVERRIDING SYSTEM VALUE VALUES
 
 SHOWS = (
     "SELECT title, start_date, end_date, artists, detail_url, summary_en, source_url, "
-    "first_seen_at, last_seen_at FROM exhibitions ORDER BY id"
+    "first_seen_at, last_seen_at FROM graf.exhibitions ORDER BY id"
 )
 MARKS = (
     "SELECT url, extract_status, extracted_hash = content_hash, extract_version, extract_model, "
-    "extracted_items FROM venue_pages ORDER BY id"
+    "extracted_items FROM graf.venue_pages ORDER BY id"
 )
 
 
 @pytest.fixture(scope="module")
 def extract_db(fresh_database) -> Iterator[URL]:
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         yield url
 
 
 @pytest.fixture
 def db(extract_db) -> URL:
-    run_sql(extract_db, "TRUNCATE venue_pages, venues, llm_calls CASCADE", VENUE_ROWS)
+    run_sql(extract_db, "TRUNCATE graf.venue_pages, graf.venues, llm_calls CASCADE", VENUE_ROWS)
     return extract_db
 
 
@@ -418,8 +418,8 @@ def test_shows_and_events_are_written_and_the_page_is_marked(db):
     )
     linked = run_sql(
         db,
-        "SELECT e.title, e.kind, e.start_time, x.title FROM art_events e "
-        "LEFT JOIN exhibitions x ON x.id = e.exhibition_id ORDER BY e.id",
+        "SELECT e.title, e.kind, e.start_time, x.title FROM graf.art_events e "
+        "LEFT JOIN graf.exhibitions x ON x.id = e.exhibition_id ORDER BY e.id",
     )[0]
     assert linked == [
         ("Inauguració", "opening", time(19), "Prova U"),
@@ -489,7 +489,7 @@ def test_a_recurring_event_is_one_row_per_date_and_a_missing_date_is_one_too(db)
     _write(db, [_result(db, AGENDA_URL, events=tours)])
     _write(db, [_result(db, f"{HOST}/ca/agenda?p=2", events=[event(start_date=None)])])
 
-    [[(rows,)]] = run_sql(db, "SELECT count(*) FROM art_events")
+    [[(rows,)]] = run_sql(db, "SELECT count(*) FROM graf.art_events")
     assert rows == 3
 
 

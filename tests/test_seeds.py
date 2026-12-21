@@ -19,7 +19,7 @@ from typer.testing import CliRunner
 
 from art_curator import cli
 from art_curator.config import get_settings
-from art_curator.db import models
+from art_curator.db import graf_models as models
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.ingest import discover, pages, seeds
 from art_curator.ingest.discover import (
@@ -430,7 +430,7 @@ def test_report_groups_sites_by_outcome_and_marks_each_candidate():
 
 
 def test_database_enums_are_the_model_output_enums():
-    """`venue_seeds` CHECKs are spelled out in `db/models.py` and migration 0004. A value the
+    """`venue_seeds` CHECKs are spelled out in `db/graf_models.py` and migration 0004. A value the
     model may answer with but the table refuses would fail at write time, after the spend."""
     assert get_args(discover.PageType) == models.SEED_PAGE_TYPES
     assert get_args(discover.Confidence) == models.SEED_CONFIDENCES
@@ -452,20 +452,20 @@ MACBA_URL = "http://macba.test"
 
 # Two pilots. MACBA is two terms on one URL, with its events on the term that is *not* the pilot.
 SEED_ROWS = f"""
-INSERT INTO venues (id, source_venue_id, name, slug, website_url, crawl_enabled, is_pilot)
+INSERT INTO graf.venues (id, source_venue_id, name, slug, website_url, crawl_enabled, is_pilot)
 OVERRIDING SYSTEM VALUE VALUES
   (1, 101, 'Galeria Exemple', 'galeria-exemple', '{HOST}/', true, true),
   (2, 102, 'MACBA', 'macba', '{MACBA_URL}', true, true),
   (3, 103, 'MACBA, Museu', 'macba-museu', '{MACBA_URL}', true, false),
   (4, 104, 'Sense Web', 'sense-web', NULL, false, true),
   (5, 105, 'No Pilot', 'no-pilot', 'https://nopilot.test/', true, false);
-INSERT INTO event_snapshots (id, source_event_id, venue_id, title, source_url, web_url_ca)
+INSERT INTO graf.event_snapshots (id, source_event_id, venue_id, title, source_url, web_url_ca)
 OVERRIDING SYSTEM VALUE VALUES
   (1, 9001, 3, 'Mostra viva', 'https://graf.test/e/1', '{MACBA_URL}/ca/mostra-viva'),
   (2, 9002, 3, 'Mostra acabada', 'https://graf.test/e/2', NULL),
   (3, 9003, 3, 'Vespre únic', 'https://graf.test/e/3', NULL),
   (4, 9004, 5, 'D''un altre lloc', 'https://graf.test/e/4', NULL);
-INSERT INTO event_occurrences (event_id, source_occurrence_id, starts_at, ends_at) VALUES
+INSERT INTO graf.event_occurrences (event_id, source_occurrence_id, starts_at, ends_at) VALUES
   (1, 1, now() - interval '10 days', now() + interval '10 days'),
   (2, 2, now() - interval '30 days', now() - interval '1 day'),
   (3, 3, now() + interval '2 days', NULL),
@@ -476,7 +476,7 @@ INSERT INTO event_occurrences (event_id, source_occurrence_id, starts_at, ends_a
 @pytest.fixture(scope="module")
 def seeds_db(fresh_database) -> Iterator[URL]:
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         yield url
 
 
@@ -484,7 +484,8 @@ def seeds_db(fresh_database) -> Iterator[URL]:
 def db(seeds_db) -> URL:
     run_sql(
         seeds_db,
-        "TRUNCATE venue_seeds, venues, event_snapshots, event_occurrences, llm_calls CASCADE",
+        "TRUNCATE graf.venue_seeds, graf.venues, graf.event_snapshots, graf.event_occurrences, "
+        "llm_calls CASCADE",
         *(s for s in SEED_ROWS.split(";") if s.strip()),
     )
     return seeds_db
@@ -520,7 +521,7 @@ def _result(url: str, page_type: str = "current_listing", confidence: str = "hig
     )
 
 
-SEED_STATE = "SELECT url, id, status, page_type, discovered_at, created_at FROM venue_seeds"
+SEED_STATE = "SELECT url, id, status, page_type, discovered_at, created_at FROM graf.venue_seeds"
 
 
 def _seed_state(url: URL) -> dict[str, tuple]:
@@ -637,7 +638,7 @@ def test_discover_writes_seeds_and_reports_cost(run, db):
     # 9000 in and 50 out on Haiku 4.5 ($1 / $5 per million).
     assert "cost        $0.009250   2 model calls" in result.output
     assert {u: s[1] for u, s in _seed_state(db).items()} == {LISTING_URL: "accepted"}
-    [[(model,)]] = run_sql(db, "SELECT DISTINCT model FROM venue_seeds")
+    [[(model,)]] = run_sql(db, "SELECT DISTINCT model FROM graf.venue_seeds")
     assert model == HAIKU
 
 
@@ -685,7 +686,7 @@ def test_unknown_venue_fails_and_names_the_known_ones(run):
 
 
 def test_no_pilots_fails_before_spending(run, db):
-    run_sql(db, "UPDATE venues SET is_pilot = false")
+    run_sql(db, "UPDATE graf.venues SET is_pilot = false")
 
     result = run()
 

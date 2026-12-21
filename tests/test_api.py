@@ -28,7 +28,6 @@ from typing import Any
 import httpx2
 import pytest
 from alembic import command
-from alembic.script import ScriptDirectory
 from fastapi import FastAPI
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -654,16 +653,17 @@ def test_health_is_503_until_the_database_is_migrated(api, fresh_database, monke
         monkeypatch.setenv("DATABASE_URL", url.render_as_string(hide_password=False))
         _clear_caches()
         empty = raw("GET", "/health", headers=BEARER)
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         migrated = raw("GET", "/health", headers={"Authorization": f"Bearer {OPS_KEY}"})
         settings = get_settings()
 
     assert empty.status_code == 503
     assert migrated.status_code == 200, migrated.text
-    head = ScriptDirectory.from_config(alembic_config(url)).get_current_head()
+
     assert migrated.json() == {
         "status": "ok",
-        "database_revision": head,
+        # Alembic keeps `graf_0001` alone: it depends on `core_0001`, which counts as applied.
+        "database_revision": "graf_0001",
         "chat_model": str(settings.chat_model),  # provider:model_id
         "requests_per_minute": settings.requests_per_minute,
     }
@@ -676,7 +676,7 @@ def test_health_is_503_until_the_database_is_migrated(api, fresh_database, monke
 def conversations_db(fresh_database) -> Iterator[URL]:
     """A migrated database the tests below share, each as its own users."""
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         yield url
 
 

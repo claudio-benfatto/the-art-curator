@@ -84,6 +84,14 @@ class Settings(BaseSettings):
     # Async driver for the app; Alembic uses the same URL. Default is the Compose `db` service.
     database_url: str = "postgresql+asyncpg://art_curator:art_curator@localhost:5432/art_curator"
 
+    # What a batch may carry (`ingest/load.py`). Both move into the tenant config in P5, PR 47.
+    # Whether the tenant's own texts may be stored and shown (ADR 0005): Catalunya's data is GRAF's
+    # and venue sites', which are not ours, so it is false, and the loader refuses any `owner`
+    # description.
+    owner_descriptions: bool = False
+    # What a price without a currency is in (ISO 4217).
+    currency: str = Field(default="EUR", pattern=r"^[A-Z]{3}$")
+
     # Ingestion HTTP. `HTTP_*` rather than `GRAF_*` because the P2 venue crawler shares them.
     # The User-Agent is descriptive on purpose: Cloudflare rejects some default Python agents,
     # and a contactable agent is the minimum courtesy for crawling someone else's site.

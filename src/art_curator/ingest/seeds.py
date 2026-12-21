@@ -38,7 +38,7 @@ from sqlalchemy import exists, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from art_curator.db.models import EventOccurrence, EventSnapshot, Venue, VenueSeed
+from art_curator.db.graf_models import EventOccurrence, EventSnapshot, Venue, VenueSeed
 from art_curator.ingest.discover import (
     Candidate,
     DiscoveryError,

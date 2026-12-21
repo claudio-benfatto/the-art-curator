@@ -40,7 +40,7 @@ A_QUARTER_OF_AN_HOUR_PASSES = (
 @pytest.fixture(scope="module")
 def migrated(fresh_database) -> Iterator[URL]:
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         yield url
 
 

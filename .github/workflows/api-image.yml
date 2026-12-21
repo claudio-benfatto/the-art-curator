@@ -57,7 +57,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
-      - run: uv run alembic upgrade head
+      - run: uv run alembic upgrade heads
 
       - name: Serve /health
         run: |

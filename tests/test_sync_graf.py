@@ -151,13 +151,13 @@ def test_repeated_term_collapses_to_the_last():
 @pytest.fixture(scope="module")
 def sync_db(fresh_database) -> Iterator[URL]:
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         yield url
 
 
 @pytest.fixture
 def db(sync_db) -> URL:
-    run_sql(sync_db, "TRUNCATE venues, event_snapshots, event_occurrences CASCADE")
+    run_sql(sync_db, "TRUNCATE graf.venues, graf.event_snapshots, graf.event_occurrences CASCADE")
     return sync_db
 
 
@@ -187,10 +187,11 @@ def by_key(url: URL, sql: str) -> dict:
     return {r[0]: r[1:] for r in query(url, sql)}
 
 
-VENUE_STATE = "SELECT source_venue_id, id, created_at, updated_at FROM venues"
-EVENT_STATE = "SELECT source_event_id, id, first_seen_at, last_seen_at FROM event_snapshots"
+VENUE_STATE = "SELECT source_venue_id, id, created_at, updated_at FROM graf.venues"
+EVENT_STATE = "SELECT source_event_id, id, first_seen_at, last_seen_at FROM graf.event_snapshots"
 OCCURRENCE_STATE = (
-    "SELECT source_occurrence_id, id, event_id, first_seen_at, last_seen_at FROM event_occurrences"
+    "SELECT source_occurrence_id, id, event_id, first_seen_at, last_seen_at "
+    "FROM graf.event_occurrences"
 )
 
 
@@ -204,12 +205,13 @@ def test_first_sync_writes_the_facts(db):
 
     # Many terms, one profile: what migration 0002 exists to allow.
     assert {
-        r[0] for r in query(db, "SELECT source_venue_id FROM venues WHERE source_profile_id = 24")
+        r[0]
+        for r in query(db, "SELECT source_venue_id FROM graf.venues WHERE source_profile_id = 24")
     } == set(MACBA_TERMS)
-    assert {r[0] for r in query(db, "SELECT source_venue_id FROM venues WHERE geom IS NULL")} == (
-        NULL_ISLAND
-    )
-    assert {r[0] for r in query(db, "SELECT source_venue_id FROM venues WHERE is_pilot")} == {
+    assert {
+        r[0] for r in query(db, "SELECT source_venue_id FROM graf.venues WHERE geom IS NULL")
+    } == (NULL_ISLAND)
+    assert {r[0] for r in query(db, "SELECT source_venue_id FROM graf.venues WHERE is_pilot")} == {
         159,
         CHIQUITA,
     }
@@ -220,13 +222,14 @@ def test_event_at_an_unknown_venue_is_kept_without_one(db):
 
     assert result.unknown_venue_events == (UNKNOWN_TERM_EVENT,)
     assert query(
-        db, f"SELECT venue_id FROM event_snapshots WHERE source_event_id = {UNKNOWN_TERM_EVENT}"
+        db,
+        f"SELECT venue_id FROM graf.event_snapshots WHERE source_event_id = {UNKNOWN_TERM_EVENT}",
     ) == [(None,)]
     # The other three resolve to the surrogate id of the term they name.
     assert by_key(
         db,
-        "SELECT e.source_event_id, v.source_venue_id FROM event_snapshots e "
-        "JOIN venues v ON v.id = e.venue_id",
+        "SELECT e.source_event_id, v.source_venue_id FROM graf.event_snapshots e "
+        "JOIN graf.venues v ON v.id = e.venue_id",
     ) == {60390: (895,), 59179: (CHIQUITA,), 59371: (CHIQUITA,)}
 
 
@@ -261,8 +264,8 @@ def test_one_run_is_one_timestamp(db):
     assert query(
         db,
         "SELECT count(DISTINCT last_seen_at) FROM ("
-        " SELECT last_seen_at FROM event_snapshots UNION ALL"
-        " SELECT last_seen_at FROM event_occurrences) t",
+        " SELECT last_seen_at FROM graf.event_snapshots UNION ALL"
+        " SELECT last_seen_at FROM graf.event_occurrences) t",
     ) == [(1,)]
 
 
@@ -296,11 +299,13 @@ def test_vanished_term_is_unjoined_not_deleted(db):
     assert query(
         db,
         "SELECT id, name, source_profile_id, website_url, crawl_enabled, is_pilot "
-        f"FROM venues WHERE source_venue_id = {CHIQUITA}",
+        f"FROM graf.venues WHERE source_venue_id = {CHIQUITA}",
     ) == [(chiquita_id, "Chiquita Room", None, None, False, False)]
     # Its events still resolve: the venue map is read back from the table, not from this fetch.
     assert query(
-        db, "SELECT DISTINCT venue_id FROM event_snapshots WHERE source_event_id IN (59179, 59371)"
+        db,
+        "SELECT DISTINCT venue_id FROM graf.event_snapshots "
+        "WHERE source_event_id IN (59179, 59371)",
     ) == [(chiquita_id,)]
 
     # A third run without it again finds nothing left to unjoin.
@@ -325,7 +330,7 @@ def test_profile_url_change_reaches_every_space(db):
 
     assert result.venues_updated == 2
     assert {
-        r[0] for r in query(db, "SELECT website_url FROM venues WHERE source_profile_id = 24")
+        r[0] for r in query(db, "SELECT website_url FROM graf.venues WHERE source_profile_id = 24")
     } == {"https://www.macba.cat"}
 
 
@@ -335,9 +340,9 @@ def test_small_move_is_a_change(db):
     result = sync(db, snapshot(venues=edited(895, longtitude="2.171491")))
 
     assert result.venues_updated == 1
-    assert query(db, "SELECT ST_X(geom::geometry) FROM venues WHERE source_venue_id = 895") == [
-        (pytest.approx(2.171491, abs=1e-9),)
-    ]
+    assert query(
+        db, "SELECT ST_X(geom::geometry) FROM graf.venues WHERE source_venue_id = 895"
+    ) == [(pytest.approx(2.171491, abs=1e-9),)]
 
 
 def test_repeated_post_is_one_snapshot_with_two_occurrences(db):
@@ -352,8 +357,9 @@ def test_repeated_post_is_one_snapshot_with_two_occurrences(db):
     assert (result.events, result.occurrences) == (4, 5)
     assert query(
         db,
-        "SELECT o.source_occurrence_id FROM event_occurrences o "
-        "JOIN event_snapshots e ON e.id = o.event_id WHERE e.source_event_id = 59371 ORDER BY 1",
+        "SELECT o.source_occurrence_id FROM graf.event_occurrences o "
+        "JOIN graf.event_snapshots e ON e.id = o.event_id "
+        "WHERE e.source_event_id = 59371 ORDER BY 1",
     ) == [(22821,), (99999,)]
 
 
@@ -363,7 +369,7 @@ def test_distance_filter_skips_null_island(db):
     sync(db)
     near = query(
         db,
-        "SELECT source_venue_id FROM venues "
+        "SELECT source_venue_id FROM graf.venues "
         "WHERE ST_DWithin(geom, ST_GeogFromText('SRID=4326;POINT(2.1669 41.3833)'), 2000)",
     )
     assert {r[0] for r in near} == {159, 487, CHIQUITA, 895}
@@ -376,8 +382,8 @@ def test_rolled_back_run_writes_nothing(db):
     assert (result.venues_inserted, result.events) == (8, 4)
     assert query(
         db,
-        "SELECT (SELECT count(*) FROM venues) + (SELECT count(*) FROM event_snapshots)"
-        " + (SELECT count(*) FROM event_occurrences)",
+        "SELECT (SELECT count(*) FROM graf.venues) + (SELECT count(*) FROM graf.event_snapshots)"
+        " + (SELECT count(*) FROM graf.event_occurrences)",
     ) == [(0,)]
 
 
@@ -386,7 +392,7 @@ def test_zero_venues_is_refused(db):
     sync(db)
     with pytest.raises(ValueError, match="zero venues"):
         sync(db, GrafSnapshot(terms=[], profiles=[], events=[]))
-    assert query(db, "SELECT count(*) FROM venues WHERE website_url IS NOT NULL") == [(3,)]
+    assert query(db, "SELECT count(*) FROM graf.venues WHERE website_url IS NOT NULL") == [(3,)]
 
 
 # --- report: pure --------------------------------------------------------------------------------
@@ -460,7 +466,7 @@ def _clear_caches() -> None:
 
 VENUE_COUNTS = (
     "SELECT count(*), count(*) FILTER (WHERE is_pilot), count(*) FILTER (WHERE crawl_enabled) "
-    "FROM venues"
+    "FROM graf.venues"
 )
 
 
@@ -498,7 +504,8 @@ def test_dry_run_reports_and_writes_nothing(run, db):
     assert result.output.startswith("GRAF sync (dry run, rolled back)\n")
     assert "  written    570 new   0 changed   0 unjoined (no longer served)" in result.output
     assert query(
-        db, "SELECT (SELECT count(*) FROM venues) + (SELECT count(*) FROM event_snapshots)"
+        db,
+        "SELECT (SELECT count(*) FROM graf.venues) + (SELECT count(*) FROM graf.event_snapshots)",
     ) == [(0,)]
 
 
@@ -520,7 +527,7 @@ def test_unmatched_pilot_exits_1_after_committing(run, db):
     assert result.exit_code == 1
     assert "PILOT UNMATCHED: Fundació Joan Miró" in result.output
     assert len([line for line in result.output.splitlines() if "PILOT UNMATCHED" in line]) == 18
-    assert query(db, "SELECT count(*) FROM venues") == [(8,)]  # the facts are kept
+    assert query(db, "SELECT count(*) FROM graf.venues") == [(8,)]  # the facts are kept
 
     allowed = run("--min-venues", "1", "--allow-unmatched-pilots", graf=FakeGraf())
     assert allowed.exit_code == 0, allowed.output

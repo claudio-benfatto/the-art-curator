@@ -55,9 +55,9 @@ def fresh_database(server_url: URL) -> Callable:
 
 @pytest.fixture(scope="session")
 def migrated_db(fresh_database: Callable) -> Iterator[URL]:
-    """A database at `alembic upgrade head`, shared by read-only schema tests."""
+    """A database at `alembic upgrade heads`, shared by read-only schema tests."""
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         yield url
 
 
@@ -65,7 +65,7 @@ def migrated_db(fresh_database: Callable) -> Iterator[URL]:
 def corpus_db(fresh_database: Callable) -> Iterator[URL]:
     """A migrated database holding `tests/corpus.py`, shared by read-only query tests."""
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         run_sql(url, *CORPUS)
         yield url
 
@@ -74,6 +74,6 @@ def corpus_db(fresh_database: Callable) -> Iterator[URL]:
 def writable_corpus_db(fresh_database: Callable) -> Iterator[URL]:
     """`corpus_db`, but the test's own: for a test that writes to it."""
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         run_sql(url, *CORPUS)
         yield url

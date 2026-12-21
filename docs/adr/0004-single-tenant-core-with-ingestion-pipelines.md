@@ -1,5 +1,5 @@
 ---
-status: proposed (2026-12-21); supersedes ADR 0001
+status: accepted (2026-12-21); supersedes ADR 0001; contract, loader and canonical tables built in P5 PR 44
 ---
 
 # A single-tenant core, fed by ingestion pipelines through one load contract

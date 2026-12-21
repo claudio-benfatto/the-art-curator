@@ -38,7 +38,7 @@ from geoalchemy2 import Geography
 from sqlalchemy import Text, bindparam, cast, delete, func, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from art_curator.db.models import PLACE_KINDS, Place
+from art_curator.db.graf_models import PLACE_KINDS, Place
 from art_curator.ingest.http import FetchError, PoliteClient
 
 _BCN = "https://opendata-ajuntament.barcelona.cat/data/dataset/808daafa-d9ce-48c0-925a-fa5afdb1ed41"

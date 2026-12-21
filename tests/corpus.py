@@ -54,7 +54,8 @@ def _vector_literal(*leading: float) -> str:
 
 def _embedded(table: str, row_id: int, model: str, *leading: float) -> str:
     return (
-        f"UPDATE {table} SET embedding = '{_vector_literal(*leading)}', embed_model = '{model}', "
+        f"UPDATE graf.{table} SET embedding = '{_vector_literal(*leading)}', "
+        f"embed_model = '{model}', "
         f"embedded_hash = '{'e' * 64}' WHERE id = {row_id}"
     )
 
@@ -64,7 +65,8 @@ _MARKS = "'ok', '{h}', 3, 'haiku', {items}, '2026-10-30 10:00+00'"
 
 CORPUS = [
     """
-    INSERT INTO venues (id, source_venue_id, source_profile_id, name, slug, address, city, geom,
+    INSERT INTO graf.venues
+        (id, source_venue_id, source_profile_id, name, slug, address, city, geom,
                         website_url, crawl_enabled, is_pilot)
     OVERRIDING SYSTEM VALUE VALUES
       (1, 101, 501, 'Galeria Exemple', 'galeria-exemple', 'Carrer Inventat 1', 'Barcelona',
@@ -76,19 +78,21 @@ CORPUS = [
     """,
     # ~0.2 km from Annex Exemple and ~3.5 km from Galeria Exemple.
     """
-    INSERT INTO places (kind, code, name, aliases, within, geom)
+    INSERT INTO graf.places (kind, code, name, aliases, within, geom)
     VALUES ('barri', '68', 'el Poblenou', '{Poblenou}', 'Sant Martí',
             ST_GeogFromText('POINT(2.2024 41.4000)'))
     """,
     f"""
-    INSERT INTO venue_seeds (venue_id, url, page_type, confidence, dated_items, language, status,
+    INSERT INTO graf.venue_seeds
+        (venue_id, url, page_type, confidence, dated_items, language, status,
                              model)
     VALUES (1, '{LISTING_URL}', 'current_listing', 'high', 4, 'ca', 'accepted', 'haiku')
     """,
     # A listing extracted from its current text; a detail page past the purge; a page whose text
     # changed after it was extracted; a page that was never usable.
     f"""
-    INSERT INTO venue_pages (id, venue_id, url, kind, status, http_status, content_hash, raw_text,
+    INSERT INTO graf.venue_pages
+        (id, venue_id, url, kind, status, http_status, content_hash, raw_text,
                              links, fetched_at, extract_status, extracted_hash, extract_version,
                              extract_model, extracted_items, extracted_at)
     OVERRIDING SYSTEM VALUE VALUES
@@ -104,7 +108,7 @@ CORPUS = [
     # On 2026-10-31: Prova U is on, Arxiu is over, Col·lecció has no end date. The stand is the
     # gallery's at a fair, not at the gallery.
     f"""
-    INSERT INTO exhibitions (id, venue_id, title, title_key, artists, start_date, end_date,
+    INSERT INTO graf.exhibitions (id, venue_id, title, title_key, artists, start_date, end_date,
                              at_venue, detail_url, summary_en, confidence, source_url,
                              content_hash, model, extract_version)
     OVERRIDING SYSTEM VALUE VALUES
@@ -119,7 +123,7 @@ CORPUS = [
        NULL, NULL, 'high', '{CHANGED_URL}', '{"c" * 64}', 'haiku', 3)
     """,
     f"""
-    INSERT INTO art_events (id, venue_id, title, title_key, start_date, start_time, at_venue,
+    INSERT INTO graf.art_events (id, venue_id, title, title_key, start_date, start_time, at_venue,
                             confidence, source_url, content_hash, model, extract_version, kind,
                             exhibition_id)
     OVERRIDING SYSTEM VALUE VALUES
@@ -134,7 +138,7 @@ CORPUS = [
     # last seen by the one before. Category 103 is an exhibition, 189 an opening, NULL other.
     # GRAF titles Prova U as it often does, "Title. Artist".
     """
-    INSERT INTO event_snapshots (id, source_event_id, venue_id, title, title_en,
+    INSERT INTO graf.event_snapshots (id, source_event_id, venue_id, title, title_en,
                                  source_category_id, is_free, price_min, source_url, web_url_ca,
                                  last_seen_at)
     OVERRIDING SYSTEM VALUE VALUES
@@ -154,7 +158,7 @@ CORPUS = [
     """,
     # 23:30 UTC on 31 October is 1 November in Barcelona; 18:00 UTC in November is 19:00 there.
     """
-    INSERT INTO event_occurrences (id, event_id, source_occurrence_id, starts_at, ends_at,
+    INSERT INTO graf.event_occurrences (id, event_id, source_occurrence_id, starts_at, ends_at,
                                    last_seen_at)
     OVERRIDING SYSTEM VALUE VALUES
       (1, 1, 1, '2026-09-12 10:00+00', '2026-10-31 23:30+00', '2026-10-30 03:00+00'),

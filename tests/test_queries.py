@@ -316,25 +316,27 @@ def test_search_shows_only_what_the_latest_sync_saw(corpus_db):
 # the same days as GRAF's g:7, extracted at its venue.
 ANOTHER_SOURCE = [
     """
-    INSERT INTO venues (id, source, source_venue_id, source_profile_id, name, slug, city)
+    INSERT INTO graf.venues (id, source, source_venue_id, source_profile_id, name, slug, city)
     OVERRIDING SYSTEM VALUE VALUES (10, 'altra', 101, 501, 'Espai Altre', 'espai-altre', 'Girona')
     """,
     f"""
-    INSERT INTO exhibitions (id, venue_id, title, title_key, start_date, end_date, at_venue,
+    INSERT INTO graf.exhibitions (id, venue_id, title, title_key, start_date, end_date, at_venue,
                              confidence, source_url, content_hash, model, extract_version)
     OVERRIDING SYSTEM VALUE VALUES
       (10, 10, 'Arxiu', 'arxiu', '2026-11-03', '2026-11-19', true, 'high',
        'https://espai-altre.test/', '{"f" * 64}', 'haiku', 3)
     """,
     """
-    INSERT INTO event_snapshots (id, source, source_event_id, venue_id, title, source_category_id,
+    INSERT INTO graf.event_snapshots
+        (id, source, source_event_id, venue_id, title, source_category_id,
                                  source_url, last_seen_at)
     OVERRIDING SYSTEM VALUE VALUES
       (10, 'altra', 9001, 10, 'Altra Font', 103, 'https://altra.test/e/9001',
        '2026-10-31 03:00+00')
     """,
     """
-    INSERT INTO event_occurrences (id, source, event_id, source_occurrence_id, starts_at, ends_at,
+    INSERT INTO graf.event_occurrences
+        (id, source, event_id, source_occurrence_id, starts_at, ends_at,
                                    last_seen_at)
     OVERRIDING SYSTEM VALUE VALUES
       (10, 'altra', 10, 1, '2026-11-05 10:00+00', '2026-11-08 18:00+00', '2026-10-31 03:00+00')
@@ -651,7 +653,7 @@ def test_a_tool_refuses_a_limit_over_the_cap():
 
 def test_the_server_reads_in_a_read_only_transaction(corpus_db):
     async def write(session: AsyncSession) -> None:
-        await session.execute(text("UPDATE venues SET name = 'x'"))
+        await session.execute(text("UPDATE graf.venues SET name = 'x'"))
 
     async def main() -> None:
         engine = create_async_engine(corpus_db)

@@ -20,7 +20,7 @@ from typer.testing import CliRunner
 
 from art_curator import cli
 from art_curator.config import get_settings
-from art_curator.db import models
+from art_curator.db import graf_models as models
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.ingest import crawl, pages, seeds
 from art_curator.ingest.crawl import Broken, Change, CrawledPage, SiteCrawl, Target
@@ -259,27 +259,29 @@ def test_database_statuses_are_the_page_statuses_that_get_written():
 MACBA_URL = "http://macba.test"
 
 VENUE_ROWS = f"""
-INSERT INTO venues (id, source_venue_id, name, slug, website_url, crawl_enabled, is_pilot)
+INSERT INTO graf.venues (id, source_venue_id, name, slug, website_url, crawl_enabled, is_pilot)
 OVERRIDING SYSTEM VALUE VALUES
   (1, 101, 'Galeria Exemple', 'galeria-exemple', '{HOST}/', true, true),
   (2, 102, 'MACBA', 'macba', '{MACBA_URL}', true, true)
 """
 
 PAGE_STATE = (
-    "SELECT url, id, venue_id, status, http_status, content_hash, raw_text FROM venue_pages"
+    "SELECT url, id, venue_id, status, http_status, content_hash, raw_text FROM graf.venue_pages"
 )
 
 
 @pytest.fixture(scope="module")
 def crawl_db(fresh_database) -> Iterator[URL]:
     with fresh_database() as url:
-        command.upgrade(alembic_config(url), "head")
+        command.upgrade(alembic_config(url), "heads")
         yield url
 
 
 @pytest.fixture
 def db(crawl_db) -> URL:
-    run_sql(crawl_db, "TRUNCATE venue_pages, venue_seeds, venues CASCADE", VENUE_ROWS)
+    run_sql(
+        crawl_db, "TRUNCATE graf.venue_pages, graf.venue_seeds, graf.venues CASCADE", VENUE_ROWS
+    )
     return crawl_db
 
 
@@ -312,7 +314,7 @@ def _page_state(url: URL) -> dict[str, tuple]:
 
 
 def _links(url: URL) -> dict[str, list[dict] | None]:
-    [rows] = run_sql(url, "SELECT url, links FROM venue_pages")
+    [rows] = run_sql(url, "SELECT url, links FROM graf.venue_pages")
     # An untyped query hands JSONB back as text.
     return {u: json.loads(v) if isinstance(v, str) else v for u, v in rows}
 
@@ -321,7 +323,7 @@ def _accept(url: URL, *seed_urls: str, status: str = "accepted", venue_id: int =
     run_sql(
         url,
         *(
-            "INSERT INTO venue_seeds (venue_id, url, page_type, confidence, dated_items, "
+            "INSERT INTO graf.venue_seeds (venue_id, url, page_type, confidence, dated_items, "
             f"language, status, model) VALUES ({venue_id}, '{seed}', 'current_listing', 'high', "
             f"3, 'ca', '{status}', 'm')"
             for seed in seed_urls
@@ -357,7 +359,8 @@ def test_pin_replaces_the_accepted_seeds_and_a_rejected_url_is_dropped(db):
 
 
 SHOWS = f"""
-INSERT INTO exhibitions (venue_id, title, title_key, start_date, end_date, at_venue, detail_url,
+INSERT INTO graf.exhibitions
+    (venue_id, title, title_key, start_date, end_date, at_venue, detail_url,
                          confidence, source_url, content_hash, model, extract_version)
 VALUES
   (1, 'Sense data', 'sense data', NULL, NULL, true, '{HOST}/ca/exposicions/sense-data',
@@ -397,7 +400,7 @@ def test_a_show_page_is_fetched_once_and_stored_as_a_detail(db):
 
     _crawl_and_write(db, fake)
 
-    [rows] = run_sql(db, "SELECT url, kind, links IS NULL FROM venue_pages ORDER BY id")
+    [rows] = run_sql(db, "SELECT url, kind, links IS NULL FROM graf.venue_pages ORDER BY id")
     assert [(url.removeprefix(HOST), kind, no_links) for url, kind, no_links in rows] == [
         ("/ca/exposicions/", "listing", False),
         ("/ca/exposicions/prova-u", "detail", True),
@@ -431,10 +434,10 @@ def test_page_without_links_stores_sql_null(db):
     _accept(db, LISTING_URL)
 
     _crawl_and_write(db, FakeSite({"/ca/exposicions/": html(THIN_PAGE)}))
-    assert run_sql(db, "SELECT count(*) FROM venue_pages WHERE links IS NULL") == [[(1,)]]
+    assert run_sql(db, "SELECT count(*) FROM graf.venue_pages WHERE links IS NULL") == [[(1,)]]
 
     _crawl_and_write(db, FakeSite({"/ca/exposicions/": html("<p>paraula</p>" * 60)}))
-    assert run_sql(db, "SELECT status, links IS NULL FROM venue_pages") == [[("ok", True)]]
+    assert run_sql(db, "SELECT status, links IS NULL FROM graf.venue_pages") == [[("ok", True)]]
 
 
 def test_page_that_stops_working_loses_its_links_too(db):
@@ -449,7 +452,7 @@ def test_page_that_stops_working_loses_its_links_too(db):
 def test_links_cannot_be_stored_without_the_text(db):
     """The schema, not just the purge, keeps link text under the page's TTL (CLAUDE.md § 1)."""
     orphan = (
-        "INSERT INTO venue_pages (venue_id, url, status, links, fetched_at) "
+        "INSERT INTO graf.venue_pages (venue_id, url, status, links, fetched_at) "
         f"VALUES (1, '{HOST}/x', 'ok', '[]', now())"
     )
     with pytest.raises(IntegrityError, match="ck_venue_pages_links_with_text"):
@@ -527,7 +530,7 @@ def test_rolled_back_write_leaves_nothing(db):
 
 OLD_LINKS = '[{"number": 1, "url": "u", "text": "enllaç"}]'
 OLD_AND_NEW_PAGES = f"""
-INSERT INTO venue_pages
+INSERT INTO graf.venue_pages
   (venue_id, url, status, http_status, content_hash, raw_text, links, fetched_at)
 VALUES
   (1, '{HOST}/vella', 'ok', 200, 'h-vella', 'text vell', '{OLD_LINKS}',
@@ -537,13 +540,13 @@ VALUES
   (1, '{HOST}/buida', 'thin', 200, NULL, NULL, NULL, now() - interval '30 days')
 """
 TEXT_PAST_TTL = (
-    "SELECT count(*) FROM venue_pages "
+    "SELECT count(*) FROM graf.venue_pages "
     "WHERE (raw_text IS NOT NULL OR links IS NOT NULL) AND fetched_at < now() - interval '7 days'"
 )
 
 
 def _texts(url: URL) -> dict[str, tuple]:
-    [rows] = run_sql(url, "SELECT url, content_hash, raw_text FROM venue_pages")
+    [rows] = run_sql(url, "SELECT url, content_hash, raw_text FROM graf.venue_pages")
     return {r[0].removeprefix(HOST): r[1:] for r in rows}
 
 
@@ -670,7 +673,7 @@ def test_unknown_venue_fails_and_names_the_known_ones(run):
 
 
 def test_no_pilots_fails(run, db):
-    run_sql(db, "UPDATE venues SET is_pilot = false")
+    run_sql(db, "UPDATE graf.venues SET is_pilot = false")
 
     result = run("crawl", "--pilot")
 
