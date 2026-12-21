@@ -6,8 +6,12 @@ model layer; its agent framework is used nowhere (ADR 0002).
 agent, API, client, MCP or CLI imports, so the dev MCP server and the agent tools share it as is.
 The agent knows no transport (no web framework, API or client imports); the API knows no client;
 and a client reaches the curator only over HTTP, never by importing the backend.
+ADR 0004: a pipeline reaches the core only through the contract, the loader and the model client
+(with the few modules they need, `PIPELINE_MAY_IMPORT`), and nothing outside `pipelines/` imports
+a pipeline. The CLI finds the pipelines without naming one.
 """
 
+import ast
 import re
 from pathlib import Path
 
@@ -66,6 +70,26 @@ CALLER = _imports(
 )
 
 
+# What a pipeline may import from the core (ADR 0004): the contract, the loader and the model
+# client, and what those need to be used: the model spec and tool helpers that go with the client,
+# settings and sessions, the column helpers its own tables are built with (no table among them),
+# the text comparisons the core shares, and the telemetry a command flushes.
+PIPELINE_MAY_IMPORT = (
+    "contract", "ingest.load", "llm.client", "llm.spec", "llm.tools", "config", "db.session",
+    "db.columns", "text", "obs.telemetry",
+)  # fmt: skip
+PIPELINES = PKG / "pipelines"
+# A named pipeline, in either import form; `from art_curator import pipelines`, the container the
+# CLI searches, is not one.
+A_PIPELINE = re.compile(
+    r"^\s*(from|import)\s+art_curator\.pipelines\.\w"
+    r"|^\s*from\s+art_curator\.pipelines\s+import\b"
+)
+# Core modules that still read GRAF's tables, until P5 PR 46 moves the queries and the embedder onto
+# the canonical ones. PR 46 empties this; the test fails as soon as an entry stops importing.
+READS_GRAF_UNTIL_PR_46 = ("queries/events.py", "ingest/embedding.py")
+
+
 def _sources(root: Path) -> list[Path]:
     return sorted(root.rglob("*.py")) if root.exists() else []
 
@@ -118,6 +142,103 @@ def test_queries_know_nothing_of_their_callers():
     files = _sources(PKG / "queries")
     assert files, "queries/ moved: update this test"
     assert not _violations(files, CALLER), "queries/ imports an agent or transport concern"
+
+
+def _core_sources() -> list[Path]:
+    return [p for p in _sources(PKG) if not p.is_relative_to(PIPELINES)]
+
+
+def test_the_core_imports_no_pipeline():
+    files = [p for p in _core_sources() if str(p.relative_to(PKG)) not in READS_GRAF_UNTIL_PR_46]
+    assert not _violations(files, A_PIPELINE), "the core imports a pipeline"
+
+
+@pytest.mark.parametrize("module", READS_GRAF_UNTIL_PR_46)
+def test_the_core_modules_that_still_read_graf_are_named_until_pr_46(module):
+    """Each exception still needs to be one: an entry that no longer imports a pipeline comes off
+    the list, so it cannot hide a new import later."""
+    assert _violations([PKG / module], A_PIPELINE), f"{module} reads no pipeline: drop it"
+
+
+def test_only_the_cli_searches_the_pipelines():
+    container = re.compile(r"^\s*from\s+art_curator\s+import\b.*\bpipelines\b")
+    found = {str(p.relative_to(PKG)) for p in _core_sources() if _violations([p], container)}
+    assert found == {"cli.py"}
+
+
+def _pipeline_imports(path: Path) -> list[str]:
+    """What `path` imports of ours, as dotted names under art_curator: a module, or a name in one
+    (`config.get_settings`). Read from the syntax tree, so an import over several lines counts."""
+    found = []
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Import):
+            found += [
+                a.name.removeprefix("art_curator.")
+                for a in node.names
+                if a.name.startswith("art_curator.")
+            ]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module == "art_curator":
+                found += [a.name for a in node.names]
+            elif node.module.startswith("art_curator."):
+                package = node.module.removeprefix("art_curator.")
+                found += [f"{package}.{a.name}" for a in node.names]
+    return found
+
+
+@pytest.mark.parametrize(
+    "pipeline", sorted(p.name for p in PIPELINES.iterdir() if (p / "__init__.py").exists())
+)
+def test_a_pipeline_reaches_the_core_only_through_the_contract(pipeline):
+    own = f"pipelines.{pipeline}"
+    wrong = [
+        f"{path.relative_to(PKG)}: art_curator.{name}"
+        for path in _sources(PIPELINES / pipeline)
+        for name in _pipeline_imports(path)
+        if name != own
+        and not name.startswith(f"{own}.")
+        and not any(name == m or name.startswith(f"{m}.") for m in PIPELINE_MAY_IMPORT)
+    ]
+    assert not wrong, "a pipeline reaches past the contract"
+
+
+def test_there_is_a_pipeline_to_check():
+    assert (PIPELINES / "graf" / "__init__.py").exists(), "pipelines/ moved: update this test"
+
+
+@pytest.mark.parametrize(
+    ("line", "names"),
+    [
+        ("from art_curator.db.models import Item", ["db.models.Item"]),
+        ("from art_curator import queries", ["queries"]),
+        (
+            "from art_curator.agent import (\n    loop,\n    tools,\n)",
+            ["agent.loop", "agent.tools"],
+        ),
+        ("import art_curator.queries.events as q", ["queries.events"]),
+        ("import json", []),
+    ],
+)
+def test_pipeline_import_reader_sees(line, names, tmp_path):
+    path = tmp_path / "planted.py"
+    path.write_text(line + "\n")
+    assert _pipeline_imports(path) == names
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "from art_curator.pipelines.graf.models import Venue",
+        "from art_curator.pipelines import graf",
+        "import art_curator.pipelines.graf.batch",
+    ],
+)
+def test_a_pipeline_pattern_catches(line):
+    assert A_PIPELINE.search(line)
+
+
+def test_a_pipeline_pattern_lets_the_container_through():
+    assert not A_PIPELINE.search("from art_curator import pipelines")
 
 
 @pytest.mark.parametrize(

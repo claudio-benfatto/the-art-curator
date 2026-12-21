@@ -27,8 +27,11 @@ The HTTP API (`POST /chat` and the rest) is what every client talks to. Compose 
 
    ```bash
    uv run alembic -c migrations/legacy.ini upgrade 0017
-   uv run alembic stamp --purge heads
+   uv run alembic stamp --purge graf_0001
+   uv run alembic upgrade heads
    ```
+
+   The stamp records the two baselines, which 0017 left the schema at; `upgrade heads` then runs every revision after them. A database stamped at P5 PR 44 needs only the last line.
 
 3. **API.** Build and start it, then wait until Compose reports it `healthy`:
 

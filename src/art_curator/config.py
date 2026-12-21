@@ -40,6 +40,10 @@ _USUAL_PROVIDER: dict[str, Provider] = {
     "judge_model": "bedrock-converse",
 }
 
+# The deployment's clock: what "today" is, where a day ends, and the timezone every local date a
+# batch carries is in (`contract.py`). A constant until P5's tenant config takes it (PR 47).
+SITE_TIMEZONE = "Europe/Madrid"
+
 # What a client may be called in API_CLIENT_KEYS, and the hash of its key there.
 CLIENT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 KEY_SHA256 = re.compile(r"[0-9a-f]{64}")

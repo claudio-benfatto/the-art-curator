@@ -23,7 +23,7 @@ permissions:
 
 defaults:
   run:
-    # Explicit bash adds pipefail, so `sync-graf | tee` still fails the step.
+    # Explicit bash adds pipefail, so `pipeline graf sync | tee` still fails the step.
     shell: bash
 
 jobs:
@@ -61,7 +61,7 @@ jobs:
         run: |
           args=()
           if [ "$DEEP_OCCURRENCES" = "true" ]; then args+=(--deep-occurrences); fi
-          uv run python -m art_curator.cli sync-graf "${args[@]}" | tee report.txt
+          uv run python -m art_curator.cli pipeline graf sync "${args[@]}" | tee report.txt
           { echo '### First sync'; echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       # Surrogate ids, the join, venue `updated_at` and `first_seen_at` must survive a second run.
@@ -80,7 +80,7 @@ jobs:
         run: |
           args=()
           if [ "$DEEP_OCCURRENCES" = "true" ]; then args+=(--deep-occurrences); fi
-          uv run python -m art_curator.cli sync-graf "${args[@]}" | tee report.txt
+          uv run python -m art_curator.cli pipeline graf sync "${args[@]}" | tee report.txt
           { echo '### Second sync'; echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Idempotency
@@ -138,3 +138,29 @@ jobs:
             END IF;
           END $$;
           SQL
+
+      # P5 PR 45: the pipeline turns what GRAF served into batches, and the core loads them. A
+      # second load over the same tables changes no canonical row.
+      - name: Pipeline load
+        run: |
+          uv run python -m art_curator.cli pipeline graf load | tee report.txt
+          { echo '### Pipeline load'; echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Second pipeline load changes nothing
+        env:
+          DB_CONTAINER: ${{ job.services.db.id }}
+        run: |
+          canonical() {
+            docker exec -i "$DB_CONTAINER" psql -U art_curator -d art_curator -v ON_ERROR_STOP=1 -At <<'SQL'
+          SELECT id, source, external_id, updated_at FROM venues ORDER BY id;
+          SELECT id, source, external_id, updated_at, withdrawn_at FROM items ORDER BY id;
+          SELECT id, item_id, external_id, starts_on, ends_on FROM occurrences ORDER BY id;
+          SELECT count(*) FROM items WHERE source = 'graf';
+          SQL
+          }
+          canonical > before.txt
+          uv run python -m art_curator.cli pipeline graf load | tee report.txt
+          canonical > after.txt
+          diff before.txt after.txt
+          test "$(tail -n 1 after.txt)" -gt 0  # GRAF's live events reached the canonical tables
+          echo "$(wc -l < after.txt) canonical rows unchanged across two loads"

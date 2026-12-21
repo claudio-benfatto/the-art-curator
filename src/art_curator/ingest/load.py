@@ -38,9 +38,9 @@ from sqlalchemy import bindparam, delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from art_curator.contract import Batch, Item, VenueRef
-from art_curator.db.models import ITEM_KINDS, MEDIA, Occurrence, Place, Venue
+from art_curator.contract import ITEM_KINDS, MEDIA, Batch, Item, VenueRef
 from art_curator.db.models import Item as ItemRow
+from art_curator.db.models import Occurrence, Place, Venue
 
 VENUES = Venue.__table__
 ITEMS = ItemRow.__table__

@@ -1,7 +1,7 @@
 """The Claude Code hooks in .claude/: the guard refuses what CI would fail on, and lets the rest by.
 
-The guard imports its patterns from test_boundaries.py and ingest/graf.py, so these tests are about
-the wiring (which paths, which tools, the deny shape), not the patterns themselves.
+The guard imports its patterns from test_boundaries.py and pipelines/graf/api.py, so these tests
+are about the wiring (which paths, which tools, the deny shape), not the patterns themselves.
 """
 
 import json
@@ -90,7 +90,7 @@ def test_telegram_in_a_client_is_allowed():
 def test_prose_key_in_a_json_fixture_is_refused(key):
     reason = guard(
         {
-            "file_path": path("tests/fixtures/graf/x.json"),
+            "file_path": path("tests/pipelines/graf/fixtures/graf/x.json"),
             "content": json.dumps({"id": 1, "acf": {key: "planted"}}),
         }
     )
@@ -101,7 +101,7 @@ def test_css_content_in_an_html_fixture_is_allowed():
     assert (
         guard(
             {
-                "file_path": path("tests/fixtures/crawl/x.html"),
+                "file_path": path("tests/pipelines/graf/fixtures/crawl/x.html"),
                 "content": "<style>a::after { content: ''; }</style>",
             }
         )

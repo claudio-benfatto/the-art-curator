@@ -12,9 +12,10 @@ One call per scenario, judging every exchange in it, over Converse with one forc
 temperature 0, thinking off (a forced tool rules it out on Claude). The model is `JUDGE_MODEL`,
 which defaults to the chat model.
 
-**A claim is a passage of the reply**, word for word, as in `llm/judge.py`: the report prints it,
-and a person reading it can find it in the transcript. The judge reads no venue page: tool
-results are facts and our own summaries (CLAUDE.md § 1).
+**A claim is a passage of the reply**, word for word, as in the GRAF pipeline's `judge.py`
+(`text.is_passage`): the report prints it, and a person reading it can find it in the
+transcript. The judge reads no venue page: tool results are facts and our own summaries
+(CLAUDE.md § 1).
 
 This module does no I/O of its own and reaches a model only through `LlmClient` (CLAUDE.md § 2).
 Which conversations to judge, and what the report says, is `eval/`.
@@ -39,7 +40,6 @@ from pydantic import (
 from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
 
 from art_curator.llm.client import LlmClient
-from art_curator.llm.judge import is_passage
 from art_curator.llm.spec import ModelSpec
 from art_curator.llm.tools import (
     forced_tool,
@@ -48,6 +48,7 @@ from art_curator.llm.tools import (
     validation_feedback,
     with_failed_result,
 )
+from art_curator.text import is_passage
 
 PURPOSE = "judge"
 TOOL = "record_exchange_verdicts"
@@ -227,7 +228,7 @@ async def judge_conversation(
     context: str,
     exchanges: Sequence[Exchange],
 ) -> list[Verdict]:
-    """A verdict for each of `exchanges`, in their order. One retry, as in `llm/judge.py`.
+    """A verdict for each of `exchanges`, in their order. One retry, as in the GRAF judge.
 
     Raises `CurationJudgeError` when neither of the two answers is usable, or the first is cut
     off."""

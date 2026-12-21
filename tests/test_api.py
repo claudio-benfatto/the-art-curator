@@ -662,8 +662,8 @@ def test_health_is_503_until_the_database_is_migrated(api, fresh_database, monke
 
     assert migrated.json() == {
         "status": "ok",
-        # Alembic keeps `graf_0001` alone: it depends on `core_0001`, which counts as applied.
-        "database_revision": "graf_0001",
+        # Both heads. `graf_0001` depends on `core_0001`, not on the core revisions after it.
+        "database_revision": "core_0002,graf_0001",
         "chat_model": str(settings.chat_model),  # provider:model_id
         "requests_per_minute": settings.requests_per_minute,
     }

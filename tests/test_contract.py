@@ -1,6 +1,7 @@
 """The load contract (`contract.py`, ADR 0004): what a batch may say, checked before anything is
 written. Pure: no database."""
 
+from datetime import date
 from typing import get_args
 
 import pytest
@@ -93,11 +94,29 @@ def test_a_malformed_batch_is_refused(overrides, message):
             },
             "before it starts",
         ),
+        ({"occurrences": [{"external_id": "o"}]}, "a start day, an end day or both"),
     ],
 )
 def test_a_malformed_item_is_refused(fields, message):
     with pytest.raises(ValidationError, match=message):
         Item.model_validate(_item(**fields))
+
+
+def test_a_day_the_source_does_not_know_is_left_out():
+    """A run whose start may have passed, and one that may not have ended: carried as missing,
+    never guessed (P5, PR 45)."""
+    item = Item.model_validate(
+        _item(
+            occurrences=[
+                {"external_id": "until", "ends_on": "2027-02-01"},
+                {"external_id": "from", "starts_on": "2027-01-10"},
+            ]
+        )
+    )
+    assert [(o.starts_on, o.ends_on) for o in item.occurrences] == [
+        (None, date(2027, 2, 1)),
+        (date(2027, 1, 10), None),
+    ]
 
 
 @pytest.mark.parametrize(

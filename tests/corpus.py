@@ -25,7 +25,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from art_curator import mcp_server
-from art_curator.db.models import EMBED_DIMENSIONS
+from art_curator.db.columns import EMBED_DIMENSIONS
 
 HOST = "https://galeria-exemple.test"
 LISTING_URL = f"{HOST}/ca/exposicions/"

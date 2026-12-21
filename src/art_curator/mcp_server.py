@@ -73,7 +73,7 @@ async def venues(
 async def seeds(venue_id: VenueId = None, limit: Limit = 100) -> list[q.SeedRow]:
     """What discovery concluded about each candidate listing page: page type, confidence,
     dated-item count, language and accepted/rejected/ambiguous. Human pins and rejections are
-    in ingest/seeds.yaml, not here."""
+    in pipelines/graf/seeds.yaml, not here."""
     return await _read(q.seeds, venue_id=venue_id, limit=limit)
 
 

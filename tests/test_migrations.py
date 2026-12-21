@@ -8,8 +8,8 @@ from geoalchemy2 import alembic_helpers
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from art_curator.db.graf_models import GrafBase
 from art_curator.db.models import Base
+from art_curator.pipelines.graf.models import GrafBase
 from tests.db import alembic_config, legacy_alembic_config, run_sql
 
 CORE_TABLES = set(Base.metadata.tables)
@@ -87,7 +87,7 @@ def test_a_new_tenant_has_no_graf_table(fresh_database):
 
         assert _names(url, TABLES) == CORE_TABLES
         assert not _names(url, SCHEMAS)
-        assert _names(url, VERSIONS) == {"core_0001"}
+        assert _names(url, VERSIONS) == {"core_0002"}
         assert _diffs(url, Base.metadata) == []
 
 
@@ -123,10 +123,11 @@ def _catalog(url) -> dict[str, set[tuple]]:
 
 def test_the_legacy_chain_ends_on_the_baselines(fresh_database):
     """0017 leaves Catalunya's database exactly as the two baselines make a new one, so stamping
-    it onto them (`migrations/legacy.ini`) is true."""
+    it onto them (`migrations/legacy.ini`) is true, and every revision after them then applies."""
     with fresh_database() as legacy, fresh_database() as baselines:
         command.upgrade(legacy_alembic_config(legacy), "0017")
-        command.upgrade(alembic_config(baselines), "heads")
+        # The baselines alone: `graf_0001` brings `core_0001`, and no later revision.
+        command.upgrade(alembic_config(baselines), "graf_0001")
 
         expected = _catalog(baselines)
         found = _catalog(legacy)
@@ -136,9 +137,10 @@ def test_the_legacy_chain_ends_on_the_baselines(fresh_database):
                 f"only in the baselines {sorted(expected[part] - found[part])}"
             )
 
-        command.stamp(alembic_config(legacy), "heads", purge=True)
+        command.stamp(alembic_config(legacy), "graf_0001", purge=True)
         # `graf_0001` alone: it depends on `core_0001`, so Alembic counts that one as applied.
         assert _names(legacy, VERSIONS) == _names(baselines, VERSIONS) == {"graf_0001"}
+        command.upgrade(alembic_config(legacy), "heads")
         command.check(alembic_config(legacy))
 
 

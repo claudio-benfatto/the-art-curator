@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from art_curator.agent.profile import Fact
-from art_curator.ingest.extraction import SITE_TIMEZONE
+from art_curator.config import SITE_TIMEZONE
 
 CALENDAR_DAYS = 14
 # Spelled out rather than `%A`, which follows the process locale.
