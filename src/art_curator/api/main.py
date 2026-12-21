@@ -5,7 +5,7 @@
 The backend never learns what a client is (CLAUDE.md § 3): a user is `(client, user)`, two opaque
 strings, and the API holds no client types. Every route wants a client's key, and the key decides
 `client`; a request names only the user, by that client's id for them (`api/auth.py`). The API is
-bound to localhost until P7.
+bound to localhost until P8.
 
 A person is admitted before the API does anything for them: `POST /users/{user}/admission` with an
 invite code makes them a user, and every other route that names someone answers 403 `not_admitted`

@@ -1,5 +1,5 @@
 ---
-status: accepted (2026-12-19); stage 1 done (2026-12-20), see Plan; stage 2 in P7 (PLAN.md § 8); stage 3 if a web client comes
+status: accepted (2026-12-19); stage 1 done (2026-12-20), see Plan; stage 2 in P8 (PLAN.md § 8); stage 3 if a web client comes
 ---
 
 # Clients authenticate with their own key; people are admitted by invite
@@ -27,7 +27,7 @@ client, so a second client would need its own. This ADR decides two separate que
    The API learns a generic notion, "a client vouches for one of its external ids, and that id
    redeemed a code", and never what Telegram is (CLAUDE.md § 3).
 
-Neither needs AWS, so both are enough for the PoC now. P7 adds private networking, secrets in
+Neither needs AWS, so both are enough for the PoC now. P8 adds private networking, secrets in
 Secrets Manager and log retention around them, all in Terraform.
 
 ## What Telegram guarantees, and what the bot still decides
@@ -68,7 +68,7 @@ the `external_id`, as P4 decided.
   key: see the web client below.
 - **`/health`** takes any listed key. Compose's healthcheck and `api-image.yml` use the `ops` key.
 - **Rotation and revocation** are an edit to `API_CLIENT_KEYS` and a restart: seconds in Compose,
-  a redeploy in P7. With two or three clients that is rare enough not to need a table.
+  a redeploy in P8. With two or three clients that is rare enough not to need a table.
 
 ### Keeping OAuth2 possible
 
@@ -156,8 +156,8 @@ admission, before the stream starts, so they can still set a status code and no 
 | Keys in a Postgres table (`api_clients`) | Revocation without a restart, at the cost of a migration and admin commands for something that changes a few times a year. Revisit if clients multiply |
 | Signed short-lived tokens (JWT/HMAC per request) | The bot would sign them with a long-lived secret it holds anyway, so the threat is the same; adds clock skew and key handling. Worth it only when tokens carry a user, as in the web case |
 | OAuth2 client credentials (an IdP issues the bot short-lived tokens) | The bot still holds a long-lived client secret, so a leak exposes the same users. Adds expiry, scopes and central revocation, at the cost of an IdP to run and a token fetch to depend on. Revisit if clients multiply, or once stage 3 brings an IdP anyway |
-| mTLS between bot and API | Certificates to issue and rotate for two services. In P7 a private subnet and a security group give the same "only the bot can reach the API" without them |
-| Private networking only | Necessary in P7, not sufficient: it says which host may call, not which client, and nothing locally |
+| mTLS between bot and API | Certificates to issue and rotate for two services. In P8 a private subnet and a security group give the same "only the bot can reach the API" without them |
+| Private networking only | Necessary in P8, not sufficient: it says which host may call, not which client, and nothing locally |
 | End-user tokens from an IdP (OAuth2 authorization code with PKCE, OIDC) | Right for a browser client, which cannot hold a key: `api/` verifies the access token and the principal is `(web, sub)`, or a web backend does the login and uses a key (stage 3). Not needed for the bot, where Telegram has already authenticated the person to a trusted client. Deferred to the web client |
 
 **Admission**
@@ -213,10 +213,10 @@ admission, before the stream starts, so they can still set a status code and no 
 |---|---|---|
 | 0 | P4, now | Shared `API_TOKEN` + `TELEGRAM_ALLOWED_USERS`, as built in PR 40. Acceptable for the sign-off: local, known people |
 | 1 | After P4's sign-off, in the steps under Plan; enough for the PoC | Per-client keys; invites, revocation and admission in Postgres; daily cap and chat budget. No AWS |
-| 2 | P7 | All Terraform (CLAUDE.md § 9): API and bot in private subnets, the API's security group open only to the bot's, no public listener (the bot keeps polling). Secrets Manager secrets for `TELEGRAM_BOT_TOKEN` and the bot's key, each readable only by its task's role; the secret resources in Terraform, their values put once as a numbered step in `infra/README.md`, so no key lands in state or the repo. CloudWatch log groups with a retention period. An AWS Budgets alarm on Bedrock spend as a lagging backstop to the in-app budget |
+| 2 | P8 | All Terraform (CLAUDE.md § 9): API and bot in private subnets, the API's security group open only to the bot's, no public listener (the bot keeps polling). Secrets Manager secrets for `TELEGRAM_BOT_TOKEN` and the bot's key, each readable only by its task's role; the secret resources in Terraform, their values put once as a numbered step in `infra/README.md`, so no key lands in state or the repo. CloudWatch log groups with a retention period. An AWS Budgets alarm on Bedrock spend as a lagging backstop to the in-app budget |
 | 3 | A web client, if it comes | Two shapes. **With a web backend**: it logs the person in over OIDC, checks the ID token and calls the API with its own client key, so `api/` needs no OAuth2. Log In With Telegram fits only here: its ID token's `aud` is the bot, not this API. **Browser straight to the API**: an IdP such as Cognito issues access tokens for this API; `api/` verifies them (JWKS, `iss`, audience, `exp`) as a principal bound to one user, `(web, sub)`. This one also needs CORS and a public listener, which stage 2 does not have. Same admission and caps. Linking accounts across clients is its own ADR |
 
-**Out of scope until P7:** networking, Secrets Manager, log retention, a webhook (it would need
+**Out of scope until P8:** networking, Secrets Manager, log retention, a webhook (it would need
 public HTTPS and the secret-token check), and any quota increase. Out of scope until a launch:
 open signup, the waitlist, account linking and the rest of GDPR.
 
@@ -285,5 +285,5 @@ issuer and at most 255 ASCII characters); RFC 9068 (an API must reject an access
 **Not verified:** that the OIDC `id` claim equals the Bot API's `User.id` (the page does not say,
 and its example shows `sub` and `id` with different values), which matters only for stage 3's
 linking; and a Bot API sentence stating that `from` is authenticated, which this ADR takes from
-the update model instead. AWS services named for P7 (Secrets Manager, Cognito, Budgets) are
-named, not designed: their Terraform is P7's.
+the update model instead. AWS services named for P8 (Secrets Manager, Cognito, Budgets) are
+named, not designed: their Terraform is P8's.
