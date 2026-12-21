@@ -2,8 +2,8 @@
 
 Scope, decisions and build order. Operational rules (the things that are easy to get wrong) live in [AGENTS.md](AGENTS.md). What each phase built and measured lives in [docs/phases/](docs/phases/). Decisions that need more than a table row are ADRs in [docs/adr/](docs/adr/).
 
-**Status:** P0 done, signed off 2026-09-23. P1 built — PRs 11–16 (§ 8); done when the `GRAF` workflow runs green against live GRAF. P2 done: PRs 17–25 merged (24's baseline 2026-11-09; 25's judge not run live yet). P3 done, signed off 2026-12-03: PRs 26–36 (§ 8, Sign-off); 9 of 10 scenarios sensible; chat stays on Opus 4.6 at effort `medium`, the loop stays, semantic ranking stays off. P4 done, signed off 2026-12-14: PRs 37–42 (`docs/phases/p4.md`); the bot streams, ranks from a shared location, rates and forgets, at $0.100 an exchange.
-**Last updated:** 2026-12-12 (rev. 22: ADR 0001)
+**Status:** P0 done, signed off 2026-09-23. P1 built — PRs 11–16 (§ 8); done when the `GRAF` workflow runs green against live GRAF. P2 done: PRs 17–25 merged (24's baseline 2026-11-09; 25's judge not run live yet). P3 done, signed off 2026-12-03: PRs 26–36 (§ 8, Sign-off); 9 of 10 scenarios sensible; chat stays on Opus 4.6 at effort `medium`, the loop stays, semantic ranking stays off. P4 done, signed off 2026-12-14: PRs 37–42 (`docs/phases/p4.md`); the bot streams, ranks from a shared location, rates and forgets, at $0.100 an exchange. P5 planned 2026-12-21: PRs 43–49 (`docs/phases/p5.md`), a single-tenant core fed by ingestion pipelines, GRAF as the first (ADR 0004, ADR 0005, both proposed); `build_itinerary` moves to P6.
+**Last updated:** 2026-12-21 (rev. 23: P5 planned; P5–P7 renumbered P6–P8)
 
 ---
 
@@ -20,8 +20,8 @@ Answer *"I have Saturday afternoon in Barcelona, I like video art and installati
 | Area | Decision | Why | Rejected |
 |---|---|---|---|
 | First client | Telegram bot over a client-agnostic FastAPI `/chat` | Chat is the product's native shape; identity for free | Web-first (3–4× effort before first use) |
-| Data sources | GRAF REST API for facts; LLM extraction from venue sites for prose | GRAF prose is copyrighted, facts aren't | GRAF-only; other aggregators (need entity resolution) — a second source is allowed if venues don't overlap ([ADR 0001](docs/adr/0001-event-sources-do-not-share-venues.md)) |
-| Copyright | Facts from GRAF, prose from nobody — enforced in the schema | See CLAUDE.md § 1 | Display-layer filtering |
+| Data sources | GRAF REST API for facts; LLM extraction from venue sites for prose. From P5 (proposed, [ADR 0004](docs/adr/0004-single-tenant-core-with-ingestion-pipelines.md)): one tenant per instance, fed by ingestion pipelines through one load contract; GRAF and the venue sites are the Catalunya tenant's pipeline | GRAF prose is copyrighted, facts aren't | GRAF-only; other aggregators (need entity resolution) — a second source is allowed if venues don't overlap ([ADR 0001](docs/adr/0001-event-sources-do-not-share-venues.md)) |
+| Copyright | Facts from GRAF, prose from nobody — enforced in the schema. From P5 (proposed, [ADR 0005](docs/adr/0005-content-policy-by-ownership.md)): a tenant's own texts may be stored verbatim; third-party prose still never | See CLAUDE.md § 1 | Display-layer filtering |
 | Crawl scope | ~20 pilot venues | Measure extraction accuracy before scaling | All 158 up front |
 | Retrieval | SQL hard filters (date, PostGIS radius) → compact rows → hydrate shortlist | Exact filtering; shortlisting legible in traces | Stuffing 30–60 full records |
 | Semantic ranking | pgvector over our own summaries, optional `query` on `search_events` — **built in P3, left off**: the A/B showed no gain (§ 8, Sign-off) | Taste and "more like X" queries; one SQL query with PostGIS | Bedrock Knowledge Bases for events (no geo radius; would persist third-party prose) |
@@ -58,7 +58,7 @@ Layering rules: backend never knows about Telegram · `queries/events.py` backs 
 
 ```
 .github/workflows/         CI: lint, tests, invariant checks, terraform plan/apply; manual smoke + live GRAF
-infra/terraform/           all AWS resources (IAM for Bedrock in P0; RDS, S3, schedulers in P7)
+infra/terraform/           all AWS resources (IAM for Bedrock in P0; RDS, S3, schedulers in P8)
 infra/README.md            manual steps Terraform can't express
 src/art_curator/
   config.py                pydantic-settings; model IDs, region, knobs
@@ -70,7 +70,7 @@ src/art_curator/
   queries/events.py        shared query module (incl. search_events, get_events, resolve_place)
   ingest/                  http.py, graf.py, matching.py, sync.py (P1) · crawl.py, discover.py, extraction.py (P2) · places.py, embedding.py (P3)
   agent/                   loop.py, tools.py, prompt.py, profile.py, store.py (conversations), location.py (P4), admission.py (invites), limits.py (daily cap and budget; ADR 0003)
-  routes/itinerary.py      P5
+  routes/itinerary.py      P6
   obs/                     telemetry.py
   eval/                    extraction.py, runner.py (P2) · curation.py, curation_runner.py, retrieval.py, retrieval_runner.py (P3)
   api/main.py              POST /chat (SSE), POST /feedback, /users/{user}/profile (GET, DELETE), /conversation (DELETE), /location (PUT, P4) and /admission (POST, ADR 0003)
@@ -99,7 +99,7 @@ Each table lands in the phase that first writes it — no speculative schema.
 | Reference | `places` (kind barri/district/municipality, source code, name, aliases, `within`, point; Open Data BCN CC BY 4.0 + IDESCAT/ICGC open licence) | P3 |
 | User | `users` (`client`, `external_id`; `revoked_at`, `turns_day`, `turns_today`, `turns_per_day`, ADR 0003) · `conversations` (context block, `ended_at`) · `messages` (API content blocks as sent, `trace_id`, `iteration_count`) · `profile_facts` (append-only, `superseded_by`) · `feedback` | P3 |
 | | `conversations.location` (shared point) + `located_at`; both or neither, dropped when the conversation ends | P4 (PR 38) |
-| | `itineraries` | P5 |
+| | `itineraries` | P6 |
 | Telemetry | `llm_calls` (trace/span, provider, model, purpose `chat/eval_chat/discover/extract/embed/judge/smoke`, tokens incl. cache, cost, latency, stop_reason) | P0 |
 
 `interactions` is dropped: `messages` + `feedback` cover what P3 and P4 read.
@@ -113,7 +113,7 @@ Each table lands in the phase that first writes it — no speculative schema.
 | `search_events(date_from, date_to, near? \| near_me?, radius_km?, kinds?, free_only?, query?, limit)` | Compact rows (~50 tok): prefixed id, kind, title, venue, start/end, `ends_in_days`, `distance_km`, `at_venue`, `is_free`, artists/media/themes; plus `total` matched. plus `near`, the place it resolved to. `query` only with `EMBED_MODEL` (PR 35) |
 | `get_events(ids ≤ 10)` | `summary_en`, all facts, venue name/address/website, source/detail URL, price |
 | `remember(topic, fact, replaces?)` | Profile fact id |
-| `build_itinerary(event_ids, start_time, start_lat, start_lon)` | Order + maps link — P5 |
+| `build_itinerary(event_ids, start_time, start_lat, start_lon)` | Order + maps link — P6 |
 
 The model does no date/distance arithmetic: dates are ISO strings read off a calendar, places are names resolved in SQL. A client's shared location reaches the search as `near_me`: the tool reads the stored point server-side and the model never sees coordinates (P4, PR 38). `get_venue` folded into `get_events` (§ 8, P3). `query` picks which rows survive `limit` (§ 8, P3, Semantic ranking).
 
@@ -163,13 +163,16 @@ All 20 resolve; 18 have a crawlable URL — ProjecteSD (blank profile URL) and #
 | **P2** | `crawl` + `extract` + gold-set eval + dev MCP server | Extraction scored against ~30 hand-checked pages, re-runnable |
 | **P3** | Agent loop, `/chat`, `cli chat`, profile, feedback, curation eval, pgvector ranking (gated) | `eval-curation` baseline (§ 8, P3 breakdown); cache hit >80% on calls past Opus 4.6's 4096-token minimum; cost within 2× estimate; `iteration_count` recorded; semantic ranking A/B'd, or skipped on measured evidence |
 | **P4** | Telegram bot | Streamed replies, location, 👍/👎, `/forget`: a live phone session where drafts stream, a shared location ranks from that point, each press is one `feedback` row, `/forget` leaves no rows, and cost stays within 2× § 6 (`docs/phases/p4.md`) |
-| **P5** | `build_itinerary` | Ordered itinerary + working maps link |
-| **P6** | Nightly scheduler + `venue_pages` purge | Unattended refresh; cache ≤7 days |
-| **P7** | Move to AWS (RDS/Aurora, scheduled jobs) via Terraform, with ADR 0003's stage 2: API and bot in private subnets, the bot's token and key in Secrets Manager, log retention, a Bedrock budget alarm | `terraform apply` from clean builds the environment; app is a connection-string swap; only the bot can reach the API |
+| **P5** | Single-tenant core: canonical model, load contract, tenant config, one bot per tenant; GRAF, crawl and extraction as the first ingestion pipeline (ADR 0004, ADR 0005) | Catalunya after the cutover meets P3's bar on the P3 scenarios; a new tenant from `examples/` migrates with no GRAF table, loads over HTTP and answers only from its own items, over its own bot (`docs/phases/p5.md`) |
+| **P6** | `build_itinerary` | Ordered itinerary + working maps link |
+| **P7** | Nightly scheduler + `venue_pages` purge | Unattended refresh; cache ≤7 days |
+| **P8** | Move to AWS (RDS/Aurora, scheduled jobs) via Terraform, with ADR 0003's stage 2: API and bot in private subnets, the bot's token and key in Secrets Manager, log retention, a Bedrock budget alarm | `terraform apply` from clean builds the environment; app is a connection-string swap; only the bot can reach the API |
 
 **P3 is the real checkpoint.** If the curator isn't good over 20 venues, scaling won't fix it.
 
-**The bot comes before `build_itinerary`** (decided 2026-12-10). It needs nothing from the itinerary: it is a client over `POST /chat`, `/feedback` and the profile `DELETE`, all built in P3. The order also helps P5: the bot's shared location is what gives `build_itinerary` a real `start_lat`/`start_lon` instead of one the model estimated.
+**The bot comes before `build_itinerary`** (decided 2026-12-10). It needs nothing from the itinerary: it is a client over `POST /chat`, `/feedback` and the profile `DELETE`, all built in P3. The order also helps P6: the bot's shared location is what gives `build_itinerary` a real `start_lat`/`start_lon` instead of one the model estimated.
+
+**The single-tenant core comes before `build_itinerary`** (decided 2026-12-21). Demos to art organisations need their own data, region and bot, and the itinerary needs none of that. It works the same over the canonical model, so P6 is not made harder.
 
 ### Phase breakdowns
 
@@ -190,10 +193,11 @@ Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p
 - **Venue text reaches chat through our summaries** — `summary_en` is written by Haiku from venue pages, so a page could plant instructions in it. `remember` is the only tool that writes. The system prompt treats tool results as data, and profile facts are listed in the eval transcript for review.
 - **Anthropic SDK 2.x** — sends an API version Bedrock refuses for Opus 4.6 and Haiku 4.5 (Messages path). Pinned below 2 in PR 28; lifted only with a move to a 4.7+ model.
 - **GRAF's live event window** (56–104 events) — long-running shows depend on crawling.
-- **Event history accrues only where `sync-graf` runs against a kept database** — locally, today; the `GRAF` workflow's DB is thrown away. Events that leave the window between runs are lost until P6 schedules it.
+- **Event history accrues only where `sync-graf` runs against a kept database** — locally, today; the `GRAF` workflow's DB is thrown away. Events that leave the window between runs are lost until P7 schedules it.
 - **GRAF coverage** — 414 of 570 terms join no profile, so have no URL; 23 of 146 URL-bearing profiles join no term (mostly festivals/associations, but also `Galeria N2` ↔ `N2 Galeria`, `Fundació Vila Casas` ↔ `Museu Can Framis`). No pilot affected; an alias table if P2 needs them. Only 1 joined venue is Instagram-only.
 - **The join is partly heuristic and recomputed each run** — 28 containment joins, and a GRAF rename can silently move a URL between venues. The `sync-graf` report lists both for review.
 - **A second user on a 5-a-minute quota** — the bot is the first client that can run two turns at once, and one turn can make 5 calls. P4 paces the API's calls instead of letting the sixth fail, so a busy minute means a slow reply, not an error. More users means an AWS quota case (CLAUDE.md, Current state).
+- **Moving the live Catalunya instance** (P5, PR 48) — its GRAF snapshot history cannot be fetched again. The transition is a migration plus a pipeline run, checked by reconciling counts in SQL and rerunning the P3 scenarios before the old query path goes; back up the database first.
 - **EU database right** — reduced, not zero; blocking for any public launch.
 
 ---

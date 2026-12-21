@@ -146,13 +146,13 @@ docker compose up -d                                # full stack incl. api + bot
 
 ## Current state
 
-- **Phases.** P0 to P4 are done; P3 was signed off 2026-12-03, with 9 of 10 scenarios judged sensible by a person, and P4, the Telegram bot, on 2026-12-14. Next is P5 (`build_itinerary`). P3 was the real checkpoint: if the curator isn't good over 20 venues of data, scaling to 158 won't fix it.
+- **Phases.** P0 to P4 are done; P3 was signed off 2026-12-03, with 9 of 10 scenarios judged sensible by a person, and P4, the Telegram bot, on 2026-12-14. Next is P5, planned 2026-12-21 (`docs/phases/p5.md`): a single-tenant core fed by ingestion pipelines, with GRAF as the first, and owner-supplied texts allowed (ADR 0004, ADR 0005, both proposed: § 1 and § 3 change when they land). `build_itinerary` is P6. P3 was the real checkpoint: if the curator isn't good over 20 venues of data, scaling to 158 won't fix it.
 - **Chat** runs on Opus 4.6 via InvokeModel at effort `medium`, and the loop keeps its cap of 4. Semantic ranking is built but off: `EMBED_MODEL` stays blank, since the A/B showed no gain.
 - **Bedrock access is partly blocked.** Opus 5 and every Mantle call are refused for this account. Nothing we can configure, so don't spend time on it. Switching back is `CHAT_MODEL` plus the Terraform `chat_model_id`.
 - **Opus 4.6 allows 5 requests a minute** on this account, and one turn can make 5 calls. The model-calling commands pace to `REQUESTS_PER_MINUTE`. Raising it is an AWS support case, not Terraform.
 - **`anthropic[bedrock]` is pinned `<2`:** 2.x sends an API version Bedrock refuses for Opus 4.6 and Haiku 4.5.
 - **Database tests** create and drop throwaway databases on the `DATABASE_URL` server and skip if it's unreachable; CI sets `REQUIRE_DB=1` so they fail instead. Several modules' database tests have only run in CI, because the sandbox blocks the local Postgres socket. The API image has been built and the API has run live in Compose, with the bot, since 2026-12-14 (P4 PR 41).
-- **Event history** accrues only where `sync-graf` runs against a database that is kept; the `GRAF` workflow's is thrown away. Until P6 schedules it, run it locally to keep snapshots.
+- **Event history** accrues only where `sync-graf` runs against a database that is kept; the `GRAF` workflow's is thrown away. Until P7 schedules it, run it locally to keep snapshots.
 - **`pricing.yaml`** holds Anthropic list prices, checked against the AWS Price List API but not yet against a bill.
 
 ## Keeping these docs current

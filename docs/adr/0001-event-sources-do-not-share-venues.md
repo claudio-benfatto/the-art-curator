@@ -1,5 +1,5 @@
 ---
-status: accepted (2026-12-12); queries scoped by source 2026-12-15, the overlap check not built
+status: accepted (2026-12-12); queries scoped by source 2026-12-15, the overlap check not built; to be superseded by ADR 0004 (proposed 2026-12-21)
 ---
 
 # Event sources do not share venues
