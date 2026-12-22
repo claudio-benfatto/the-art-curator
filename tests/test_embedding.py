@@ -20,10 +20,10 @@ from tests.test_smoke import _clear_caches
 
 
 def _item(document: str = "A show.", model: str | None = None, hashed: str | None = None):
-    return embedding.Item("x:1", "Galeria Exemple", "Prova U", document, model, hashed)
+    return embedding.Item(1, "Galeria Exemple", "Prova U", document, model, hashed)
 
 
-def test_the_document_is_our_summary_then_its_tags():
+def test_the_document_is_the_description_then_its_tags():
     assert embedding.document(
         " Drawings on paper. ", ["memory", "archive"], ["drawing", "mixed_media"]
     ) == ("Drawings on paper.\nThemes: memory, archive.\nMedia: drawing, mixed media.")
@@ -91,8 +91,8 @@ def test_cli_embed_embeds_a_changed_summary_once(embed_cli, writable_corpus_db):
     assert "0 to embed   1 unchanged" in second.output
     [[(model, hashed, third)]] = run_sql(
         writable_corpus_db,
-        "SELECT embed_model, embedded_hash, (embedding::real[])[3] FROM graf.exhibitions "
-        "WHERE id = 1",
+        "SELECT embed_model, embedded_hash, (embedding::real[])[3] FROM items "
+        "WHERE title = 'Prova U'",
     )
     assert (model, third) == (EMBEDDED_BY, 1.0)
     assert hashed == embedding.text_hash("Drawings on paper, made for this show.")

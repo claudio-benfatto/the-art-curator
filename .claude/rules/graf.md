@@ -42,4 +42,4 @@ Useful ACF fields on events: `event_category`, `_event_free`, `_event_price-min`
 
 ## Matching titles in SQL
 
-GRAF titles have no stored `title_key`, so the GRAF overlap rule normalises **both** titles with one SQL expression (`_match_key`), never one in Python and one in SQL. Since P5 PR 45 the rule runs in the pipeline, before the batch (`pipelines/graf/batch.py`), and the live window is the `graf` batch's `snapshot` mode. `queries/events.py` keeps its own copy of both until PR 46 moves search onto the canonical tables; `resolve_place` uses `_match_key` on both sides too.
+GRAF titles have no stored `title_key`, so the GRAF overlap rule normalises **both** titles with one SQL expression (`_match_key`), never one in Python and one in SQL. Since P5 PR 45 the rule runs in the pipeline, before the batch (`pipelines/graf/batch.py`), and the live window is the `graf` batch's `snapshot` mode. Since PR 46 search reads only the canonical tables, so neither rule is in `queries/` any more; `resolve_place` still uses its own `_match_key` on both sides of a name.

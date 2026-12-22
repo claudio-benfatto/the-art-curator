@@ -20,7 +20,7 @@ from tests.test_smoke import _clear_caches
 
 
 def _item(venue: str, title: str) -> Item:
-    return Item("x:1", venue, title, f"{title}.", None, None)
+    return Item(1, venue, title, f"{title}.", None, None)
 
 
 GALLERY, ANNEX = "Galeria Exemple", "Annex Exemple"

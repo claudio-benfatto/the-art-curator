@@ -40,15 +40,18 @@ told so without the quote, and a second one fails the page with nothing of it in
 Dev MCP half (P2): `mcp_server.py` puts query results into a Claude Code conversation, and a
 transcript is one more place prose can be kept. No tool may return `raw_text` or link text: no
 tool's output schema has a field for it, and a page whose text and links carry planted markers
-is fetched through every tool to check that neither marker comes back.
+is fetched through every tool to check that neither marker comes back. Since P5 PR 46 there are
+two servers, the core's over the canonical tables and the GRAF pipeline's over its working
+tables (`pipelines/graf/mcp_server.py`), and both are checked.
 
 Agent half (P3): the curator's tools put the same query results into a chat, which goes on spans
-(and to Langfuse, when it is on) and, since PR 29, into `messages`. The same page is fetched
-through each of them.
+(and to Langfuse, when it is on) and, since PR 29, into `messages`. The same page's items, loaded
+into the canonical tables by the GRAF pipeline, are fetched through each of them.
 
-Embedding half (P3, PR 35): a vector is a persistent store of the text it was made from, so only
-our own text may go in: the summary, themes and media, never a title, a page or GRAF's prose. The
-retrieval labels, like extraction's, are facts.
+Embedding half (P3, PR 35; P5 PR 46): a vector is a persistent store of the text it was made from,
+so only text we may keep goes in: an item's description (our summary, or the tenant's own text,
+ADR 0005), themes and media, never a title, a page or GRAF's prose. The retrieval labels, like
+extraction's, are facts.
 
 Pipeline half (P5, PR 45): the GRAF pipeline's batches are how its tables reach the canonical
 ones, so a batch is one more place prose could travel. Built from a corpus whose page and link
@@ -69,7 +72,7 @@ from mcp.types import TextContent
 from pydantic_core import to_json
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from art_curator import contract
+from art_curator import contract, mcp_server
 from art_curator.agent.tools import TOOL_DEFINITIONS, CuratorTools, ToolResult
 from art_curator.config import Settings
 from art_curator.db.models import Base
@@ -78,10 +81,12 @@ from art_curator.ingest import embedding
 from art_curator.ingest.load import ContentPolicyError, LoadPolicy, check_policy
 from art_curator.llm.spec import ModelSpec
 from art_curator.pipelines.graf import batch, extract, judge
+from art_curator.pipelines.graf import mcp_server as graf_mcp_server
 from art_curator.pipelines.graf.api import DROP_KEYS, DROP_PREFIXES, banned_keys, scrub
 from art_curator.pipelines.graf.eval_extraction import GoldItem, GoldPage, GoldSet, load_gold
 from art_curator.pipelines.graf.extract import MAX_SHARED_WORDS, longest_shared_run
 from art_curator.pipelines.graf.models import GrafBase
+from art_curator.queries.events import MAX_HYDRATE
 from tests.corpus import LINK_MARKER, LISTING_URL, PAGE_MARKER, call_tools, list_tools
 from tests.db import run_sql
 from tests.llm_stub import StubLlm
@@ -666,21 +671,26 @@ def test_a_page_quoted_twice_fails_with_nothing_of_it_in_the_error():
 
 # --- Dev MCP: page text never reaches a conversation ---------------------------------------------
 
-# Every tool, with arguments that reach the corpus's listing page. A new tool fails
+# Every tool of each server, with arguments that reach the corpus's listing page. A new tool fails
 # `test_every_mcp_tool_is_scanned` until it is added here.
+# Everything the listing wrote, searched and then hydrated.
+YEAR = {"date_from": "2026-01-01", "date_to": "2026-12-31", "limit": 100}
 MCP_CALLS: dict[str, dict] = {
+    "venues": {},
+    "search_events": YEAR,
+    "get_events": {},  # the ids the search lists: known once the corpus is loaded (`_mcp_calls`)
+    "resolve_place": {"name": "Galeria Exemple"},
+    "llm_costs": {},
+}
+GRAF_MCP_CALLS: dict[str, dict] = {
     "venues": {"pilot_only": False},
     "seeds": {},
     "pages": {},
     "exhibitions": {},
     "art_events": {},
     "graf_events": {},
-    # Everything the listing wrote, searched and then hydrated.
-    "search_events": {"date_from": "2026-01-01", "date_to": "2026-12-31", "limit": 100},
-    "get_events": {"ids": ["x:2", "x:3", "a:1", "a:2", "a:3"]},
-    "resolve_place": {"name": "Galeria Exemple"},
-    "llm_costs": {},
 }
+SERVERS = {"core": (mcp_server, MCP_CALLS), "graf": (graf_mcp_server, GRAF_MCP_CALLS)}
 PAGE_TEXT_FIELDS = PROSE_CACHE["graf.venue_pages"] | {"text"}
 # Whole words of a field name, not substrings: `crawl_enabled` is not raw, `text_held` is a flag.
 PAGE_TEXT_WORDS = {"raw", "html", "body", "excerpt"}
@@ -704,11 +714,17 @@ def _page_text_fields(schema: dict | list) -> set[str]:
     return found
 
 
-def test_every_mcp_tool_is_scanned():
-    assert {tool.name for tool in list_tools()} == set(MCP_CALLS)
+@pytest.mark.parametrize("server", SERVERS)
+def test_every_mcp_tool_is_scanned(server):
+    module, calls = SERVERS[server]
+    assert {tool.name for tool in list_tools(module)} == set(calls)
 
 
-@pytest.mark.parametrize("tool", list_tools(), ids=lambda tool: tool.name)
+@pytest.mark.parametrize(
+    "tool",
+    [tool for module, _ in SERVERS.values() for tool in list_tools(module)],
+    ids=lambda tool: tool.name,
+)
 def test_no_mcp_tool_has_a_field_for_page_text(tool):
     assert tool.output_schema, f"{tool.name} has no output schema to check"
     assert not _page_text_fields(tool.output_schema)
@@ -722,8 +738,27 @@ def test_planted_page_text_field_is_caught(name):
     assert _page_text_fields(schema) == {name}
 
 
+def _searched_ids(url) -> list[str]:
+    """Every id the core's search lists over the corpus's year: what get_events is asked for."""
+    [searched] = call_tools(url, [("search_events", YEAR)])
+    ids = [row["id"] for row in searched.structured_content["events"]]
+    assert 0 < len(ids) <= MAX_HYDRATE
+    return ids
+
+
+def _mcp_calls(url) -> dict[str, list[tuple[str, dict]]]:
+    ids = _searched_ids(url)
+    core = [(n, {"ids": ids} if n == "get_events" else a) for n, a in MCP_CALLS.items()]
+    return {"core": core, "graf": list(GRAF_MCP_CALLS.items())}
+
+
 def test_no_mcp_tool_returns_page_text(corpus_db):
-    results = dict(zip(MCP_CALLS, call_tools(corpus_db, list(MCP_CALLS.items())), strict=True))
+    """`corpus_db` holds the GRAF tables and the canonical rows loaded from them: both servers'."""
+    results = {}
+    for server, calls in _mcp_calls(corpus_db).items():
+        module = SERVERS[server][0]
+        for (name, _), result in zip(calls, call_tools(corpus_db, calls, module), strict=True):
+            results[f"{server}.{name}"] = result
 
     for name, result in results.items():
         assert not result.is_error, f"{name}: {result.content}"
@@ -732,11 +767,14 @@ def test_no_mcp_tool_returns_page_text(corpus_db):
         )
         assert PAGE_MARKER not in returned, f"{name} returned a page's text"
         assert LINK_MARKER not in returned, f"{name} returned a page's link text"
-    # Not vacuous: the page holding both markers was returned, by its metadata.
+    # Not vacuous: the page holding both markers was returned, by its metadata, and the items it
+    # wrote were hydrated.
     [listing] = [
-        p for p in results["pages"].structured_content["result"] if p["url"] == LISTING_URL
+        p for p in results["graf.pages"].structured_content["result"] if p["url"] == LISTING_URL
     ]
     assert listing["text_held"] and listing["link_count"] == 1
+    hydrated = results["core.get_events"].structured_content["result"]
+    assert LISTING_URL in {item["source_url"] for item in hydrated}
 
 
 # --- Agent: page text never reaches a chat -------------------------------------------------------
@@ -744,8 +782,8 @@ def test_no_mcp_tool_returns_page_text(corpus_db):
 # Every curator tool that reads, reaching the listing's items as MCP_CALLS does. A new tool fails
 # `test_every_agent_tool_is_scanned` until it is added here or to WRITE_ONLY_TOOLS.
 AGENT_CALLS: dict[str, dict] = {
-    "search_events": MCP_CALLS["search_events"],
-    "get_events": MCP_CALLS["get_events"],
+    "search_events": YEAR,
+    "get_events": {},  # the ids the search lists, as in MCP_CALLS
 }
 # Tools that read nothing: `remember` returns the id it wrote and the id it was given.
 WRITE_ONLY_TOOLS = {"remember"}
@@ -756,11 +794,14 @@ def test_every_agent_tool_is_scanned():
 
 
 def test_no_agent_tool_returns_page_text(corpus_db):
+    ids = _searched_ids(corpus_db)
+    calls = [(n, {"ids": ids} if n == "get_events" else a) for n, a in AGENT_CALLS.items()]
+
     async def main() -> list[ToolResult]:
         engine = create_async_engine(corpus_db)
         tools = CuratorTools(async_sessionmaker(engine, expire_on_commit=False), user_id=0)
         try:
-            return [await tools(name, args) for name, args in AGENT_CALLS.items()]
+            return [await tools(name, args) for name, args in calls]
         finally:
             await engine.dispose()
 
@@ -775,11 +816,12 @@ def test_no_agent_tool_returns_page_text(corpus_db):
 # --- Embeddings: only our own text becomes a vector ----------------------------------------------
 
 
-def test_an_embedding_is_made_from_our_summary_themes_and_media_alone():
+def test_an_embedding_is_made_from_the_description_themes_and_media_alone():
     """Adding a parameter here is a copyright decision (CLAUDE.md § 1): whatever it carries is
-    kept, as a vector, for as long as the item is."""
+    kept, as a vector, for as long as the item is. The description is the one prose column the
+    canonical tables hold, our summary or the tenant's own text (ADR 0005)."""
     assert list(inspect.signature(embedding.document).parameters) == [
-        "summary_en",
+        "description",
         "themes",
         "media",
     ]
@@ -794,7 +836,7 @@ def test_only_our_own_text_is_embedded(corpus_db):
         finally:
             await engine.dispose()
 
-    [item] = asyncio.run(main())  # the one item in the corpus with a summary
+    [item] = asyncio.run(main())  # the one item in the corpus with a description, our summary
     assert item.document == "Drawings on paper, made for this show."
     assert PAGE_MARKER not in item.document and LINK_MARKER not in item.document
     assert item.title not in item.document

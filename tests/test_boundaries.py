@@ -8,7 +8,7 @@ The agent knows no transport (no web framework, API or client imports); the API 
 and a client reaches the curator only over HTTP, never by importing the backend.
 ADR 0004: a pipeline reaches the core only through the contract, the loader and the model client
 (with the few modules they need, `PIPELINE_MAY_IMPORT`), and nothing outside `pipelines/` imports
-a pipeline. The CLI finds the pipelines without naming one.
+a pipeline. The CLI finds the pipelines without naming one, and `queries/` names no source.
 """
 
 import ast
@@ -85,9 +85,9 @@ A_PIPELINE = re.compile(
     r"^\s*(from|import)\s+art_curator\.pipelines\.\w"
     r"|^\s*from\s+art_curator\.pipelines\s+import\b"
 )
-# Core modules that still read GRAF's tables, until P5 PR 46 moves the queries and the embedder onto
-# the canonical ones. PR 46 empties this; the test fails as soon as an entry stops importing.
-READS_GRAF_UNTIL_PR_46 = ("queries/events.py", "ingest/embedding.py")
+# The sources Catalunya's pipeline loads (`pipelines/graf/batch.py`), as a word in any case: the
+# query layer treats every source alike, so it names none (ADR 0004).
+SOURCE_NAME = re.compile(r"graf|venue.sites|open.data", re.IGNORECASE)
 
 
 def _sources(root: Path) -> list[Path]:
@@ -149,15 +149,20 @@ def _core_sources() -> list[Path]:
 
 
 def test_the_core_imports_no_pipeline():
-    files = [p for p in _core_sources() if str(p.relative_to(PKG)) not in READS_GRAF_UNTIL_PR_46]
-    assert not _violations(files, A_PIPELINE), "the core imports a pipeline"
+    assert not _violations(_core_sources(), A_PIPELINE), "the core imports a pipeline"
 
 
-@pytest.mark.parametrize("module", READS_GRAF_UNTIL_PR_46)
-def test_the_core_modules_that_still_read_graf_are_named_until_pr_46(module):
-    """Each exception still needs to be one: an entry that no longer imports a pipeline comes off
-    the list, so it cannot hide a new import later."""
-    assert _violations([PKG / module], A_PIPELINE), f"{module} reads no pipeline: drop it"
+def test_the_queries_name_no_source():
+    files = _sources(PKG / "queries")
+    assert files, "queries/ moved: update this test"
+    assert not _violations(files, SOURCE_NAME), "queries/ names a source"
+
+
+@pytest.mark.parametrize(
+    "line", ["from x import GRAF_SOURCE", "WHERE source = 'venue-sites'", "# open_data places"]
+)
+def test_source_name_pattern_catches(line):
+    assert SOURCE_NAME.search(line)
 
 
 def test_only_the_cli_searches_the_pipelines():

@@ -28,7 +28,14 @@ from pydantic import ValidationError
 
 from art_curator.config import get_settings
 from art_curator.db.session import get_engine, get_sessionmaker
-from art_curator.ingest.load import ContentPolicyError, LoadPolicy, LoadReport, report_lines
+from art_curator.ingest.load import (
+    ContentPolicyError,
+    EmbedOutcome,
+    LoadPolicy,
+    LoadReport,
+    embed_after_load,
+    report_lines,
+)
 from art_curator.ingest.load import load as load_batch
 from art_curator.llm.client import get_llm_client, trace_spend
 from art_curator.llm.spec import ModelSpec
@@ -62,16 +69,18 @@ def load(
 ) -> None:
     """Build the batches from the pipeline's tables and load them into the canonical tables:
     places (`open-data`), GRAF's venues and live events (`graf`, a snapshot) and what extraction
-    found (`venue-sites`, a snapshot). No model is called.
+    found (`venue-sites`, a snapshot). No model is called, unless EMBED_MODEL is set: then the
+    items whose summary changed are embedded after the load commits.
 
     All three load in one transaction, so a refused batch writes nothing. An item whose venue or
-    parent is not loaded is left out and named; the rest is committed, and the exit code is 1.
-    A second run over unchanged tables changes nothing.
+    parent is not loaded is left out and named; the rest is committed, and the exit code is 1,
+    as it is for a refused embedding call. A second run over unchanged tables changes nothing and
+    calls no model.
     """
     settings = get_settings()
     policy = LoadPolicy(owner_descriptions=settings.owner_descriptions, currency=settings.currency)
     try:
-        built, reports = asyncio.run(_load(policy, dry_run=dry_run))
+        built, reports, embedded = asyncio.run(_load(policy, dry_run=dry_run))
     except ContentPolicyError as exc:
         typer.echo(f"FAIL: {exc}\nNothing written.")
         raise typer.Exit(1) from exc
@@ -84,18 +93,31 @@ def load(
     for result in reports:
         for line in report_lines(result):
             typer.echo(f"  {line}")
-    if any(result.errors for result in reports):
+    for line in embedded.report() if embedded else []:
+        typer.echo(f"  {line}")
+    if any(result.errors for result in reports) or (embedded and embedded.run.stopped):
         raise typer.Exit(1)
 
 
-async def _load(policy: LoadPolicy, *, dry_run: bool) -> tuple[batches.Batches, list[LoadReport]]:
+async def _load(
+    policy: LoadPolicy, *, dry_run: bool
+) -> tuple[batches.Batches, list[LoadReport], EmbedOutcome | None]:
+    """The batches, their reports, and what was embedded after the commit (None for a dry run,
+    or with no EMBED_MODEL)."""
+    settings = get_settings()
     try:
         async with get_sessionmaker()() as session:
             built = await batches.build(session)
             reports = [await load_batch(session, b, policy) for b in built.in_load_order()]
             await (session.rollback() if dry_run else session.commit())
-            return built, reports
+        if dry_run or not reports or settings.embed_model is None:
+            return built, reports, None
+        embedded = await embed_after_load(
+            get_sessionmaker(), settings.embed_model, settings.requests_per_minute
+        )
+        return built, reports, embedded
     finally:
+        telemetry.setup_telemetry().force_flush()
         await get_engine().dispose()
 
 

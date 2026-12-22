@@ -74,7 +74,7 @@ from art_curator.db.models import PROFILE_TOPICS
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.llm.spec import ModelSpec
 from art_curator.queries import events as q
-from tests.corpus import EMBEDDED_BY, vector
+from tests.corpus import EMBEDDED_BY, event_id, vector
 from tests.db import alembic_config, run_sql
 from tests.langfuse_stub import LangfuseStub, exporting_to
 from tests.llm_stub import ChatStub, StubLlm
@@ -214,7 +214,7 @@ def test_a_reply_without_tools_is_one_call_and_no_rounds():
 def test_parallel_calls_are_one_round_answered_in_one_message():
     stub = ChatStub()
     stub.reply(
-        content=[tool_use("a"), tool_use("b", "get_events", ids=["x:1"])], stop_reason="tool_use"
+        content=[tool_use("a"), tool_use("b", "get_events", ids=["e:1"])], stop_reason="tool_use"
     )
     stub.reply(content=[text("Two picks.")])
 
@@ -432,7 +432,7 @@ def test_a_failed_call_leaves_the_conversation_as_it_was():
 def test_a_turn_is_one_trace_with_its_iteration_count():
     stub = ChatStub()
     stub.reply(content=[tool_use("a")], stop_reason="tool_use")
-    stub.reply(content=[tool_use("b", "get_events", ids=["x:1"])], stop_reason="tool_use")
+    stub.reply(content=[tool_use("b", "get_events", ids=["e:1"])], stop_reason="tool_use")
     stub.reply(content=[text("Done.")])
 
     _, [turn] = turns(stub, FakeTools(), "Saturday?")
@@ -574,7 +574,7 @@ def test_tools_answer_with_compact_json_from_the_queries(corpus_db):
         [
             ("search_events", {**weekend, "limit": 1}),
             ("search_events", {**weekend, "near": "poblenou", "radius_km": 5}),
-            ("get_events", {"ids": ["x:1", "x:999"]}),
+            ("get_events", {"ids": [event_id(corpus_db, "Prova U"), "e:999999"]}),
         ],
     )
 
@@ -586,7 +586,8 @@ def test_tools_answer_with_compact_json_from_the_queries(corpus_db):
     # Galeria Exemple is ~3.5 km away, so its shows are in and each carries its distance.
     assert near_rows["events"] and all(row["distance_km"] <= 5 for row in near_rows["events"])
     details = json.loads(hydrated.content)
-    assert [d["id"] for d in details["events"]] == ["x:1"] and details["not_found"] == ["x:999"]
+    assert [d["title"] for d in details["events"]] == ["Prova U"]
+    assert details["not_found"] == ["e:999999"]
     assert ", " not in cut.content  # compact separators
 
 
@@ -700,7 +701,8 @@ def test_a_search_with_a_query_keeps_what_is_closest_to_it(corpus_db):
 
     assert not result.is_error, result.content
     rows = json.loads(result.content)
-    assert [row["id"] for row in rows["events"]] == ["a:2", "x:3"] and rows["truncated"]
+    assert [row["title"] for row in rows["events"]] == ["Visita", "Col·lecció"]
+    assert rows["truncated"]
     assert stub.embed_requests == [
         {
             "texts": ["a collection"],

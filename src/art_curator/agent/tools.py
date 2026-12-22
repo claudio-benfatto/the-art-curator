@@ -97,7 +97,7 @@ class GetEventsInput(BaseModel):
     ids: list[EventId] = Field(
         min_length=1,
         max_length=q.MAX_HYDRATE,
-        description=f"Up to {q.MAX_HYDRATE} ids from search_events: x:12, a:7, g:301.",
+        description=f"Up to {q.MAX_HYDRATE} ids from search_events, such as e:12.",
     )
 
 
@@ -177,7 +177,7 @@ async def _get_events(
 ) -> dict[str, Any]:
     found = await q.get_events(session, args.ids)
     returned = {detail.id for detail in found}
-    asked = [f"{prefix}:{number}" for prefix, number in map(q.parse_event_id, args.ids)]
+    asked = [q.event_id(q.parse_event_id(i)) for i in args.ids]  # e:012 is e:12
     return {
         "events": [asdict(detail) for detail in found],
         "not_found": [i for i in dict.fromkeys(asked) if i not in returned],
@@ -210,8 +210,8 @@ class Tool:
 
 
 SEARCH_DESCRIPTION = (
-    "Exhibitions, art events and GRAF listings on at some point between two dates, as one "
-    "list. Each row: id (x: exhibition, a: art event, g: GRAF), kind, GRAF's own category, "
+    "Exhibitions and events on at some point between two dates, as one list: an event on "
+    "several dates is a row for each. Each row: id (e:12), kind, the source's own category, "
     "title, venue, start and end (no end: an exhibition that may still be on), ends_in_days "
     "(from date_from), distance_km (with `near` or near_me; null for items shown elsewhere "
     "or online), at_venue, is_free (null: unknown, not free), artists, media, themes. No "
@@ -226,10 +226,11 @@ TOOLS = (
     SEARCH,
     Tool(
         "get_events",
-        "Everything held on up to 10 ids from search_events: our English summary (exhibitions "
-        "and art events read off venue sites; GRAF listings have none), dates, start time, "
-        "price (GRAF only), the item's own page, and the venue's name, address and website. "
-        "Ids that name nothing are listed in `not_found`.",
+        "Everything held on up to 10 ids from search_events: its description, if it has one "
+        "(description_origin `generated`: our English summary of the venue's page; `owner`: "
+        "the venue's own words), dates, start time, price, the item's own page, the exhibition "
+        "an event is part_of, and the venue's name, address and website. Ids that name nothing "
+        "are listed in `not_found`.",
         GetEventsInput,
         _get_events,
     ),

@@ -1,31 +1,43 @@
-"""A small invented corpus with one of everything `queries/events.py` reads, for
-`tests/test_queries.py` and the MCP half of `tests/test_no_verbatim.py`.
+"""A small invented corpus: the GRAF pipeline's working tables with one of everything its views
+and its batches read, and the canonical rows the pipeline loads from them, which is what
+`queries/events.py` searches. Catalunya's instance is fed this way, so the core's tests search
+what it serves.
+
+`CORPUS` fills the `graf` schema, for the pipeline's own tests (`graf_corpus_db`). `fill` adds the
+pipeline's load and the vectors below, for the core's (`corpus_db`).
 
 One place, a barri near the second space, is there for `search_events(near=...)`.
 
-Four items carry a vector, for `search_events(query=...)`: Col·lecció along the first axis, Visita
-between the first two, Prova U along the second, all by `EMBEDDED_BY`. The fair stand's vector is
-the first axis too, but `OTHER_EMBEDDER`'s, so a query by `EMBEDDED_BY` never ranks it.
+Four canonical items carry a vector, for `search_events(query=...)`: Col·lecció along the first
+axis, Visita between the first two, Prova U along the second, all by `EMBEDDED_BY`. The fair
+stand's vector is the first axis too, but `OTHER_EMBEDDER`'s, so a query by `EMBEDDED_BY` never
+ranks it.
 
-The GRAF events cover each rule `search_events` applies to them: a twin of an extracted show at
-the same venue, one at another space of the same organisation under its English title, a
+The GRAF events cover each rule the pipeline's batch applies to them: a twin of an extracted show
+at the same venue, one at another space of the same organisation under its English title, a
 namesake whose dates do not overlap, a superseded occurrence and an event that left the window.
 
-The listing's text and its link text carry markers that stand for third-party prose. No query may
-return either (CLAUDE.md § 1).
+The listing's text and its link text carry markers that stand for third-party prose. No query, and
+no batch, may carry either (CLAUDE.md § 1).
 """
 
 import asyncio
+from types import ModuleType
 from typing import Any
 from unittest.mock import patch
 
 from mcp import Client
 from mcp.types import CallToolResult, Tool
+from sqlalchemy import func, select
 from sqlalchemy.engine import URL
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from art_curator import mcp_server
 from art_curator.db.columns import EMBED_DIMENSIONS
+from art_curator.db.models import Item, Occurrence
+from art_curator.ingest.load import LoadPolicy, load
+from art_curator.pipelines.graf import batch
+from tests.db import run_sql
 
 HOST = "https://galeria-exemple.test"
 LISTING_URL = f"{HOST}/ca/exposicions/"
@@ -52,11 +64,12 @@ def _vector_literal(*leading: float) -> str:
     return "[" + ",".join(map(str, vector(*leading))) + "]"
 
 
-def _embedded(table: str, row_id: int, model: str, *leading: float) -> str:
+def _embedded(external_id: str, model: str, *leading: float) -> str:
+    """A vector on the canonical item extraction's row became (`batch.py` names it)."""
     return (
-        f"UPDATE graf.{table} SET embedding = '{_vector_literal(*leading)}', "
-        f"embed_model = '{model}', "
-        f"embedded_hash = '{'e' * 64}' WHERE id = {row_id}"
+        f"UPDATE items SET embedding = '{_vector_literal(*leading)}', embed_model = '{model}', "
+        f"embedded_hash = '{'e' * 64}' "
+        f"WHERE source = 'venue-sites' AND external_id = '{external_id}'"
     )
 
 
@@ -169,10 +182,6 @@ CORPUS = [
       (6, 5, 6, '2026-11-01 10:00+00', '2026-11-30 18:00+00', '2026-10-20 03:00+00'),
       (7, 6, 7, '2026-11-03 10:00+00', '2026-11-20 18:00+00', '2026-10-30 03:00+00')
     """,
-    _embedded("exhibitions", 3, EMBEDDED_BY, 1.0),
-    _embedded("art_events", 2, EMBEDDED_BY, 0.6, 0.8),
-    _embedded("exhibitions", 1, EMBEDDED_BY, 0.0, 1.0),
-    _embedded("exhibitions", 4, OTHER_EMBEDDER, 1.0),
     """
     INSERT INTO llm_calls (created_at, provider, model, purpose, input_tokens, output_tokens,
                            cost_usd, latency_ms, error_type)
@@ -185,15 +194,77 @@ CORPUS = [
 ]
 
 
-def call_tools(url: URL, calls: list[tuple[str, dict[str, Any]]]) -> list[CallToolResult]:
-    """Call MCP tools over the in-memory transport, against the database at `url`."""
+# The vectors, set once the pipeline has loaded the canonical items.
+EMBEDDINGS = [
+    _embedded("exhibition-3", EMBEDDED_BY, 1.0),  # Col·lecció
+    _embedded("event-2", EMBEDDED_BY, 0.6, 0.8),  # Visita
+    _embedded("exhibition-1", EMBEDDED_BY, 0.0, 1.0),  # Prova U
+    _embedded("exhibition-4", OTHER_EMBEDDER, 1.0),  # Stand a la fira
+]
+
+# What Catalunya loads under: no owner text, prices in euros.
+POLICY = LoadPolicy(owner_descriptions=False, currency="EUR")
+
+
+def load_canonical(url: URL) -> None:
+    """Run the GRAF pipeline's load over the corpus, as `pipeline graf load` does."""
+
+    async def main() -> None:
+        engine = create_async_engine(url)
+        try:
+            async with AsyncSession(engine) as session:
+                for built in (await batch.build(session)).in_load_order():
+                    report = await load(session, built, POLICY)
+                    assert not report.errors, report.errors
+                await session.commit()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(main())
+
+
+def fill(url: URL) -> None:
+    """The whole corpus in a migrated database: the GRAF tables, the canonical rows the pipeline
+    loads from them, and the vectors."""
+    run_sql(url, *CORPUS)
+    load_canonical(url)
+    run_sql(url, *EMBEDDINGS)
+
+
+def event_id(url: URL, title: str, source: str | None = None) -> str:
+    """The e: id search lists the one occurrence of the item called `title` under, from `source`
+    when two sources have an item of that title."""
+    query = (
+        select(func.concat("e:", Occurrence.id))
+        .join(Item, Item.id == Occurrence.item_id)
+        .where(Item.title == title)
+    )
+    if source is not None:
+        query = query.where(Item.source == source)
+
+    async def main() -> str:
+        engine = create_async_engine(url)
+        try:
+            async with AsyncSession(engine) as session:
+                return (await session.execute(query)).scalar_one()
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(main())
+
+
+def call_tools(
+    url: URL, calls: list[tuple[str, dict[str, Any]]], server: ModuleType = mcp_server
+) -> list[CallToolResult]:
+    """Call MCP tools of `server` (the core's, unless a pipeline's is named) over the in-memory
+    transport, against the database at `url`."""
 
     async def main() -> list[CallToolResult]:
         engine = create_async_engine(url)
         sessions = async_sessionmaker(engine, expire_on_commit=False)
         try:
-            with patch.object(mcp_server, "get_sessionmaker", lambda: sessions):
-                async with Client(mcp_server.mcp) as client:
+            with patch.object(server, "get_sessionmaker", lambda: sessions):
+                async with Client(server.mcp) as client:
                     return [await client.call_tool(name, args) for name, args in calls]
         finally:
             await engine.dispose()
@@ -201,11 +272,11 @@ def call_tools(url: URL, calls: list[tuple[str, dict[str, Any]]]) -> list[CallTo
     return asyncio.run(main())
 
 
-def list_tools() -> list[Tool]:
-    """The server's tools as a client sees them. Needs no database."""
+def list_tools(server: ModuleType = mcp_server) -> list[Tool]:
+    """A server's tools as a client sees them. Needs no database."""
 
     async def main() -> list[Tool]:
-        async with Client(mcp_server.mcp) as client:
+        async with Client(server.mcp) as client:
             return (await client.list_tools()).tools
 
     return asyncio.run(main())

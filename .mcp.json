@@ -3,7 +3,24 @@
     "art-curator": {
       "type": "stdio",
       "command": "uv",
-      "args": ["run", "--quiet", "python", "-m", "art_curator.mcp_server"]
+      "args": [
+        "run",
+        "--quiet",
+        "python",
+        "-m",
+        "art_curator.mcp_server"
+      ]
+    },
+    "art-curator-graf": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--quiet",
+        "python",
+        "-m",
+        "art_curator.pipelines.graf.mcp_server"
+      ]
     }
   }
 }

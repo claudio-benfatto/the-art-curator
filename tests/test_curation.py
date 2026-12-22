@@ -51,7 +51,7 @@ from art_curator.llm import curation_judge
 from art_curator.llm.client import db_recorder
 from art_curator.llm.curation_judge import ToolUse, Verdict
 from art_curator.llm.spec import ModelSpec
-from tests.corpus import CORPUS
+from tests.corpus import event_id, fill
 from tests.db import alembic_config, run_sql
 from tests.llm_stub import StubLlm
 
@@ -638,7 +638,7 @@ def eval_db(fresh_database) -> Iterator[URL]:
     """The test corpus in a database of its own: the runs below add users and `llm_calls`."""
     with fresh_database() as url:
         command.upgrade(alembic_config(url), "heads")
-        run_sql(url, *CORPUS)
+        fill(url)
         yield url
 
 
@@ -654,11 +654,15 @@ def _in_db(url: URL, work: Callable[[async_sessionmaker], Any]) -> Any:
 
 
 def test_named_items_are_checked_against_each_constraint_in_sql(eval_db):
+    def e(title: str, source: str | None = None) -> str:
+        return event_id(eval_db, title, source)
+
     named = [
-        Named("Nit Oberta", ("g:4",), 0.2),  # an opening at the annex, free, on the Saturday
-        Named("Prova U", ("x:1",), 3.5),  # on, price unknown, 3.5 km away
-        Named("Arxiu", ("x:2", "g:7"), 3.4),  # the venue's record is over; GRAF's is on
-        Named("Fira", ("g:2",), None),  # one day in October, paid, nowhere
+        Named("Nit Oberta", (e("Nit Oberta"),), 0.2),  # an opening at the annex, free, Saturday
+        Named("Prova U", (e("Prova U"),), 3.5),  # on, price unknown, 3.5 km away
+        # The venue's record is over; GRAF's is on.
+        Named("Arxiu", (e("Arxiu", "venue-sites"), e("Arxiu", "graf")), 3.4),
+        Named("Fira", (e("Fira"),), None),  # one day in October, paid, nowhere
     ]
     saturday = date(2026, 11, 7)
     constraints = Constraints(
@@ -684,9 +688,10 @@ def test_named_items_are_checked_against_each_constraint_in_sql(eval_db):
 
 def test_ends_keeps_only_what_ends_on_the_days_asked(eval_db):
     named = [
-        Named("Stand a la fira", ("x:4",), None),  # 6 to 8 November: ends on the Sunday
-        Named("Prova U", ("x:1",), 3.5),  # on until 30 November
-        Named("Col·lecció", ("x:3",), 3.5),  # no end date
+        # 6 to 8 November: ends on the Sunday.
+        Named("Stand a la fira", (event_id(eval_db, "Stand a la fira"),), None),
+        Named("Prova U", (event_id(eval_db, "Prova U"),), 3.5),  # on until 30 November
+        Named("Col·lecció", (event_id(eval_db, "Col·lecció"),), 3.5),  # no end date
     ]
     weekend = (date(2026, 11, 7), date(2026, 11, 8))
     constraints = Constraints(ends_from=weekend[0], ends_to=weekend[1])

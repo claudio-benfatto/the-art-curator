@@ -8,7 +8,6 @@ import tempfile
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
@@ -45,7 +44,13 @@ from art_curator.db.models import LlmCall
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.eval import curation, curation_runner, retrieval, retrieval_runner
 from art_curator.ingest import embedding
-from art_curator.ingest.load import ContentPolicyError, LoadPolicy, LoadReport, report_lines
+from art_curator.ingest.load import (
+    ContentPolicyError,
+    LoadPolicy,
+    LoadReport,
+    embed_after_load,
+    report_lines,
+)
 from art_curator.ingest.load import load as load_batch
 from art_curator.llm.client import EMBED_DIMENSIONS, RequestPacer, db_history, get_llm_client
 from art_curator.llm.pricing import UnknownModelError, Usage, cost_usd, price_for
@@ -263,12 +268,14 @@ def load(
         bool, typer.Option(help="Run every write, print the report, then roll back.")
     ] = False,
 ) -> None:
-    """Load one batch into the canonical tables (ADR 0004). No model is called.
+    """Load one batch into the canonical tables (ADR 0004). No model is called, unless
+    EMBED_MODEL is set: then the items the load changed are embedded after it commits, paced to
+    REQUESTS_PER_MINUTE.
 
     A batch that does not parse, or that carries text the deployment takes none of
     (OWNER_DESCRIPTIONS), fails without writing anything. An item whose venue or parent is not
     loaded is left out and named: the rest is committed, and the exit code is 1, so a scheduled
-    run cannot swallow it.
+    run cannot swallow it. So is a refused embedding call, after what was embedded before it.
     """
     try:
         batch = Batch.model_validate_json(file.read_bytes())
@@ -278,25 +285,34 @@ def load(
     settings = get_settings()
     policy = LoadPolicy(owner_descriptions=settings.owner_descriptions, currency=settings.currency)
     try:
-        result = asyncio.run(_load(batch, policy, dry_run=dry_run))
+        result, embedded = asyncio.run(_load(batch, policy, dry_run=dry_run))
     except ContentPolicyError as exc:
         typer.echo(f"FAIL: {exc}")
         raise typer.Exit(1) from exc
 
     typer.echo(f"Load {file.name} (dry run, rolled back)" if dry_run else f"Load {file.name}")
-    for line in report_lines(result):
+    for line in report_lines(result) + (embedded.report() if embedded else []):
         typer.echo(f"  {line}")
-    if result.errors:
+    if result.errors or (embedded and embedded.run.stopped):
         raise typer.Exit(1)
 
 
-async def _load(batch: Batch, policy: LoadPolicy, *, dry_run: bool) -> LoadReport:
+async def _load(
+    batch: Batch, policy: LoadPolicy, *, dry_run: bool
+) -> tuple[LoadReport, embedding.EmbedOutcome | None]:
+    settings = get_settings()
     try:
         async with get_sessionmaker()() as session:
             result = await load_batch(session, batch, policy)
             await (session.rollback() if dry_run else session.commit())
-            return result
+        if dry_run or settings.embed_model is None:
+            return result, None
+        embedded = await embed_after_load(
+            get_sessionmaker(), settings.embed_model, settings.requests_per_minute
+        )
+        return result, embedded
     finally:
+        telemetry.setup_telemetry().force_flush()
         await get_engine().dispose()
 
 
@@ -328,11 +344,13 @@ def _pacer(per_minute: int | None) -> RequestPacer | None:
 
 @app.command()
 def embed(per_minute: PerMinute = None) -> None:
-    """Embed the summaries extraction wrote, for semantic ranking (`search_events`'s `query`), with
+    """Embed the items' descriptions, for semantic ranking (`search_events`'s `query`), with
     EMBED_MODEL. Calls the embedding model: one call an item, a fraction of a cent for the pilots.
     Paced to REQUESTS_PER_MINUTE (`--per-minute`): at 5, the pilots' ~66 items take ~13 minutes.
+    A load does the same for the items it changed; this catches up the rest, after EMBED_MODEL
+    is first set or changed.
 
-    Only an item whose summary, themes or media changed since it was embedded, or that was
+    Only an item whose description, themes or media changed since it was embedded, or that was
     embedded by another model, is sent. A call the endpoint refuses exits 1 *after* committing
     what was embedded before it.
     """
@@ -346,38 +364,19 @@ def embed(per_minute: PerMinute = None) -> None:
     except UnknownModelError as exc:
         typer.echo(f"FAIL: {model} has no price in pricing.yaml, so its cost is unknown.")
         raise typer.Exit(1) from exc
-    planned, run, calls, cost = asyncio.run(_embed(spec, _pacer(per_minute)))
+    outcome = asyncio.run(_embed(spec, _pacer(per_minute)))
     typer.echo("Embed")
-    for line in embedding.report(model, planned, run):
+    for line in outcome.report():
         typer.echo(f"  {line}")
-    typer.echo(f"  {'cost':<11} ${cost}   {calls} model calls")
-    if run.stopped:
+    if outcome.run.stopped:
         raise typer.Exit(1)
 
 
-async def _embed(
-    spec: ModelSpec, pacer: RequestPacer | None
-) -> tuple[embedding.Plan, embedding.EmbedRun, int, Decimal]:
-    model = spec.model_id  # what the stored vectors are marked with
+async def _embed(spec: ModelSpec, pacer: RequestPacer | None) -> embedding.EmbedOutcome:
     llm = get_llm_client()
     llm.pacer = pacer
     try:
-        async with get_sessionmaker()() as session:
-            planned = embedding.plan(await embedding.load_items(session), model)
-        with llm.tracer.start_as_current_span("embed") as span:
-            trace_id, _ = telemetry.span_ids(span)
-            run = await embedding.embed_items(llm, spec, planned.to_embed)
-        async with get_sessionmaker()() as session:
-            await embedding.write_embeddings(session, model, run.embedded)
-            await session.commit()
-            calls, cost = (
-                await session.execute(
-                    select(func.count(), func.coalesce(func.sum(LlmCall.cost_usd), 0)).where(
-                        LlmCall.trace_id == trace_id
-                    )
-                )
-            ).one()
-        return planned, run, calls, cost
+        return await embedding.embed_changed(get_sessionmaker(), llm, spec)
     finally:
         telemetry.setup_telemetry().force_flush()
         await get_engine().dispose()

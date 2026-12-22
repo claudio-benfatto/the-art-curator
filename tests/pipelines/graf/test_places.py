@@ -1,5 +1,6 @@
 """Loading `places` (`pipelines/graf/places.py`, `cli load-places`) and resolving a name to a point
-(`queries/events.resolve_place`).
+(`queries/events.resolve_place`), once the pipeline's load has put the places and venues in the
+canonical tables.
 
 The downloads are small CSVs built here in the shape the sources serve, with real names and
 invented polygons (squares around a plausible centroid). Names and points are facts, so nothing
@@ -29,6 +30,7 @@ from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.pipelines.graf import cli, places
 from art_curator.pipelines.graf.http import FetchError, open_client
 from art_curator.queries import events as q
+from tests.corpus import load_canonical
 from tests.db import alembic_config, run_sql
 from tests.pipelines.graf.graf_stub import POLICY, no_sleep
 
@@ -269,6 +271,20 @@ INSERT INTO graf.venues (source_venue_id, name, slug, city, geom) VALUES
   (301, 'Sala Sense Lloc', 'sala-sense-lloc', NULL, NULL)
 """
 
+# GRAF's venues reach the canonical tables in the `graf` batch, which is built only when GRAF
+# serves an event: one, at no venue.
+AN_EVENT = [
+    """
+    INSERT INTO graf.event_snapshots (id, source_event_id, title, source_url, last_seen_at)
+    OVERRIDING SYSTEM VALUE VALUES
+      (1, 9001, 'Fira', 'https://graf.test/e/9001', '2026-10-30 03:00+00')
+    """,
+    """
+    INSERT INTO graf.event_occurrences (event_id, source_occurrence_id, starts_at, last_seen_at)
+    VALUES (1, 1, '2026-10-01 10:00+00', '2026-10-30 03:00+00')
+    """,
+]
+
 
 def write(url: URL, rows: list[places.PlaceRecord]) -> int:
     async def main() -> int:
@@ -300,8 +316,9 @@ def resolve(url: URL, name: str) -> q.PlaceMatch:
 def places_db(fresh_database) -> Iterator[URL]:
     with fresh_database() as url:
         command.upgrade(alembic_config(url), "heads")
-        run_sql(url, VENUES)
+        run_sql(url, VENUES, *AN_EVENT)
         write(url, records())
+        load_canonical(url)
         yield url
 
 

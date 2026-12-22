@@ -1,10 +1,10 @@
 """`pipelines/graf/batch.py` and `pipeline graf load`: the canonical rows the GRAF pipeline builds
 from its tables, and their load.
 
-The corpus is `tests/corpus.py`, the one `test_queries.py` searches. The GRAF batch is checked
-against what `search_events` lists from those tables today, so the live window and the twin rule,
-moved out of `queries/`, keep meaning what they meant. That no batch carries page text is
-`test_no_verbatim.py`'s.
+The corpus is `tests/corpus.py`'s GRAF tables, from which the canonical rows `test_queries.py`
+searches are loaded. The live window and the twin rule, moved out of `queries/` in PR 45, leave
+out what they left out of search before, and search lists exactly what the batch carried. That no
+batch carries page text is `test_no_verbatim.py`'s.
 """
 
 import asyncio
@@ -20,12 +20,17 @@ from typer.testing import CliRunner
 
 from art_curator import cli
 from art_curator.config import get_settings
-from art_curator.contract import Item, VenueRef
+from art_curator.contract import ITEM_KINDS, Item, VenueRef
 from art_curator.db.session import get_engine, get_sessionmaker
+from art_curator.ingest import load as loader
+from art_curator.llm.client import db_recorder
 from art_curator.pipelines.graf import batch
 from art_curator.pipelines.graf import cli as pipeline_cli
+from art_curator.pipelines.graf.api import CATEGORIES
 from art_curator.queries import events as q
+from tests.corpus import EMBEDDED_BY, vector
 from tests.db import run_sql
+from tests.llm_stub import StubLlm
 
 
 def _build(url: URL) -> batch.Batches:
@@ -53,8 +58,8 @@ def _search(url: URL, **kwargs: Any) -> q.SearchResult:
 
 
 @pytest.fixture(scope="module")
-def built(corpus_db) -> batch.Batches:
-    return _build(corpus_db)
+def built(graf_corpus_db) -> batch.Batches:
+    return _build(graf_corpus_db)
 
 
 def _items(b) -> dict[str, Item]:
@@ -64,20 +69,20 @@ def _items(b) -> dict[str, Item]:
 # --- GRAF: the live window and the twin rule -----------------------------------------------------
 
 
-def test_the_graf_batch_carries_what_search_lists_today(corpus_db, built):
-    """Every GRAF occurrence `search_events` lists over any dates, and no other."""
+def test_search_lists_exactly_the_graf_occurrences_the_batch_carries(corpus_db, built):
+    """Over any dates, once loaded: the core applies no rule of GRAF's of its own."""
     listed = _search(
         corpus_db, date_from=date(2020, 1, 1), date_to=date(2030, 12, 31), limit=100
     ).events
-    searched_ids = [int(row.id.removeprefix("g:")) for row in listed if row.id.startswith("g:")]
+    searched = ", ".join(str(q.parse_event_id(row.id)) for row in listed)
     [rows] = run_sql(
         corpus_db,
-        "SELECT source_occurrence_id FROM graf.event_occurrences "
-        f"WHERE id IN ({', '.join(map(str, searched_ids))})",
+        "SELECT o.external_id FROM occurrences o JOIN items i ON i.id = o.item_id "
+        f"WHERE i.source = 'graf' AND o.id IN ({searched})",
     )
     carried = {o.external_id for item in built.graf.items for o in item.occurrences}
 
-    assert carried == {str(occurrence_id) for (occurrence_id,) in rows}
+    assert {external_id for (external_id,) in rows} == carried == {"2", "4", "7"}
 
 
 def test_the_window_and_the_twins_leave_out_what_they_left_out_before(built):
@@ -111,6 +116,13 @@ def test_a_graf_event_maps_onto_the_contract(built):
         time(19, 0),
     )
     assert (nit.at_venue, nit.is_online, nit.description) == (True, False, None)
+
+
+def test_every_graf_category_maps_to_a_known_kind_under_its_own_label():
+    assert {category.kind for category in CATEGORIES.values()} <= set(ITEM_KINDS)
+    # The labels stay one per id even where kinds merge: that is what `category` is for.
+    slugs = [category.slug for category in CATEGORIES.values()]
+    assert len(set(slugs)) == len(slugs)
 
 
 @pytest.mark.parametrize(
@@ -196,11 +208,15 @@ def test_the_batches_load_in_an_order_every_reference_resolves_in(built):
 
 
 @pytest.fixture
-def run(writable_corpus_db, monkeypatch) -> Iterator[Callable[..., Any]]:
-    """`run(*args)` invokes `pipeline graf load` through the core CLI, against the corpus. The
-    model client is refused: a load calls no model."""
-    monkeypatch.setenv("DATABASE_URL", writable_corpus_db.render_as_string(hide_password=False))
+def run(writable_graf_corpus_db, monkeypatch) -> Iterator[Callable[..., Any]]:
+    """`run(*args)` invokes `pipeline graf load` through the core CLI, against the corpus's GRAF
+    tables. With no EMBED_MODEL, the model client is refused: a load calls no model."""
+    monkeypatch.setenv(
+        "DATABASE_URL", writable_graf_corpus_db.render_as_string(hide_password=False)
+    )
+    monkeypatch.setenv("EMBED_MODEL", "")
     monkeypatch.setattr(pipeline_cli, "get_llm_client", _no_model)
+    monkeypatch.setattr(loader, "get_llm_client", _no_model)
     _clear_caches()
 
     def _run(*args: str):
@@ -227,13 +243,15 @@ CANONICAL = (
 )
 
 
-def test_load_fills_the_canonical_tables_and_a_second_run_changes_nothing(run, writable_corpus_db):
+def test_load_fills_the_canonical_tables_and_a_second_run_changes_nothing(
+    run, writable_graf_corpus_db
+):
     first = run()
     assert first.exit_code == 0, first.output
     assert "twins       2 GRAF occurrences left out" in first.output
     assert "items: 3 new, 0 changed, 0 restored, 0 withdrawn, 0 unchanged" in first.output
     assert "items: 7 new, 0 changed, 0 restored, 0 withdrawn, 0 unchanged" in first.output
-    [[after_first]] = run_sql(writable_corpus_db, CANONICAL)
+    [[after_first]] = run_sql(writable_graf_corpus_db, CANONICAL)
     # 3 venues; 3 GRAF items and 7 extracted; 3 + 6 occurrences (Taller has none); one place.
     assert after_first[:5] == (3, 10, 0, 9, 1)
 
@@ -243,15 +261,15 @@ def test_load_fills_the_canonical_tables_and_a_second_run_changes_nothing(run, w
     assert second.output.count("0 new, 0 changed") == 9
     assert second.output.count("0 restored, 0 withdrawn") == 3
     assert second.output.count("occurrences: 0 written, 0 deleted") == 3
-    [[after_second]] = run_sql(writable_corpus_db, CANONICAL)
+    [[after_second]] = run_sql(writable_graf_corpus_db, CANONICAL)
     assert after_second == after_first  # no row, no timestamp, no model call
 
 
-def test_an_event_that_leaves_the_window_is_withdrawn(run, writable_corpus_db):
+def test_an_event_that_leaves_the_window_is_withdrawn(run, writable_graf_corpus_db):
     run()
     # A later sync that no longer saw Nit Oberta.
     run_sql(
-        writable_corpus_db,
+        writable_graf_corpus_db,
         "UPDATE graf.event_snapshots SET last_seen_at = '2026-10-31 03:00+00' WHERE id <> 4",
         "UPDATE graf.event_occurrences SET last_seen_at = '2026-10-31 03:00+00' "
         "WHERE event_id <> 4 AND last_seen_at = '2026-10-30 03:00+00'",
@@ -262,24 +280,24 @@ def test_an_event_that_leaves_the_window_is_withdrawn(run, writable_corpus_db):
     assert result.exit_code == 0, result.output
     assert "items: 0 new, 0 changed, 0 restored, 1 withdrawn, 2 unchanged" in result.output
     [[withdrawn]] = run_sql(
-        writable_corpus_db,
+        writable_graf_corpus_db,
         "SELECT external_id FROM items WHERE withdrawn_at IS NOT NULL",
     )
     assert withdrawn == ("9004",)
 
 
-def test_a_dry_run_writes_nothing(run, writable_corpus_db):
+def test_a_dry_run_writes_nothing(run, writable_graf_corpus_db):
     result = run("--dry-run")
 
     assert result.exit_code == 0, result.output
     assert "(dry run, rolled back)" in result.output
-    [[counts]] = run_sql(writable_corpus_db, CANONICAL)
+    [[counts]] = run_sql(writable_graf_corpus_db, CANONICAL)
     assert counts[:5] == (0, 0, 0, 0, 0)
 
 
-def test_an_empty_pipeline_has_nothing_to_load(run, writable_corpus_db):
+def test_an_empty_pipeline_has_nothing_to_load(run, writable_graf_corpus_db):
     run_sql(
-        writable_corpus_db,
+        writable_graf_corpus_db,
         "TRUNCATE graf.places, graf.exhibitions, graf.art_events, graf.event_occurrences, "
         "graf.event_snapshots CASCADE",
     )
@@ -288,3 +306,37 @@ def test_an_empty_pipeline_has_nothing_to_load(run, writable_corpus_db):
 
     assert result.exit_code == 1
     assert "hold nothing to load" in result.output
+
+
+def test_with_an_embed_model_a_load_embeds_what_it_changed(
+    run, writable_graf_corpus_db, monkeypatch
+):
+    """Prova U is the one item with a description: the first load embeds it after committing,
+    and a second load, which changes nothing, calls no model."""
+    monkeypatch.setenv("EMBED_MODEL", f"bedrock-embed:{EMBEDDED_BY}")
+    _clear_caches()
+    stub = StubLlm(record=db_recorder(get_sessionmaker()))
+    stub.embed_reply({"embeddings": [vector(1.0)]}, input_tokens=9)
+    monkeypatch.setattr(loader, "get_llm_client", lambda: stub.client)
+
+    first, second = run(), run()
+
+    assert first.exit_code == 0, first.output
+    assert "1 to embed" in first.output and "1 model calls" in first.output
+    assert second.exit_code == 0, second.output
+    assert "0 to embed   1 unchanged" in second.output and "0 model calls" in second.output
+    [[(title, model)]] = run_sql(
+        writable_graf_corpus_db,
+        "SELECT title, embed_model FROM items WHERE embedding IS NOT NULL",
+    )
+    assert (title, model) == ("Prova U", EMBEDDED_BY)
+
+
+def test_a_dry_run_embeds_nothing(run, monkeypatch):
+    monkeypatch.setenv("EMBED_MODEL", f"bedrock-embed:{EMBEDDED_BY}")
+    _clear_caches()
+
+    result = run("--dry-run")
+
+    assert result.exit_code == 0, result.output
+    assert "to embed" not in result.output
