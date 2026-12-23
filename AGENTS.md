@@ -129,6 +129,7 @@ uv run python -m art_curator.cli pipeline graf crawl --pilot # fetch pinned/acce
 uv run python -m art_curator.cli pipeline graf purge-pages   # NULL raw_text + links older than 7 days (crawl also does this)
 uv run python -m art_curator.cli pipeline graf extract       # crawled pages -> exhibitions + art_events (model calls); purges first; --venue, --limit, --dry-run
 uv run python -m art_curator.cli pipeline graf load          # graf.* -> batches (open-data, graf, venue-sites) -> canonical tables, then embeds as load does; --dry-run
+docker compose exec -T db psql -U art_curator -d art_curator < src/art_curator/pipelines/graf/reconcile.sql  # after a load: canonical rows against graf.*, read-only; every ok is t
 uv run python -m art_curator.cli embed              # summaries -> pgvector with EMBED_MODEL, skips unchanged (model calls)
 uv run python -m art_curator.cli eval-retrieval     # score the embedding candidates on eval/gold/retrieval.yaml (model calls); --model, --draft FILE
 uv run python -m art_curator.cli pipeline graf eval-extraction  # score extraction + discovery against the gold set (model calls); --venue

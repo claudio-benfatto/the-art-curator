@@ -33,7 +33,14 @@ The HTTP API (`POST /chat` and the rest) is what every client talks to. Compose 
    uv run alembic upgrade heads
    ```
 
-   The stamp records the two baselines, which 0017 left the schema at; `upgrade heads` then runs every revision after them. A database stamped at P5 PR 44 needs only the last line.
+   The stamp records the two baselines, which 0017 left the schema at; `upgrade heads` then runs every revision after them. A database stamped at P5 PR 44 needs only the last line. Stop the API and the bot first (`docker compose stop api bot`): `core_0003` ends every open conversation, since those from before P5 hold ids the curator no longer takes.
+
+   Catalunya's canonical tables are then filled by its pipeline, and checked against the pipeline's own tables. Every `ok` must be `t`:
+
+   ```bash
+   uv run python -m art_curator.cli pipeline graf load
+   docker compose exec -T db psql -U art_curator -d art_curator < src/art_curator/pipelines/graf/reconcile.sql
+   ```
 
 3. **API.** Build and start it, then wait until Compose reports it `healthy`:
 

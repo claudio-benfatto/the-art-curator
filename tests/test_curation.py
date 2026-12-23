@@ -959,6 +959,8 @@ def eval_curation(eval_db, monkeypatch, tmp_path) -> Iterator[Callable[..., Any]
     """`eval_curation(*args)` runs the command on the corpus database with SCENARIO as the
     scenarios and the model stubbed, recording to that database; `.stub` holds what was sent."""
     monkeypatch.setenv("DATABASE_URL", eval_db.render_as_string(hide_password=False))
+    # More than the run sends: at the default of 5, the judge's last call waits out a real minute.
+    monkeypatch.setenv("REQUESTS_PER_MINUTE", "100")
     parsed = scenarios(SCENARIO)  # before the loader is replaced
     monkeypatch.setattr(curation, "load_scenarios", lambda text=None: parsed)
     _clear_caches()

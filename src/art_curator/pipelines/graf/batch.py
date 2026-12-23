@@ -268,14 +268,15 @@ def _graf_live() -> list[ColumnElement[bool]]:
 
 
 def _extracted_runs() -> Select:
-    """Every extracted show as a run of days, the way the venue-sites batch carries it. An event
-    with no date cannot overlap anything, so it is no twin."""
+    """Every extracted show as a run of days, the way the venue-sites batch carries it. A show with
+    no date at all gets no occurrence there (`_dates`), so it is no twin: leaving out GRAF's dated
+    listing for it would leave the show out of search altogether."""
     exhibitions = select(
         EXHIBITIONS.c.venue_id,
         EXHIBITIONS.c.title,
         EXHIBITIONS.c.start_date.label("first_day"),
         EXHIBITIONS.c.end_date.label("last_day"),
-    )
+    ).where(or_(EXHIBITIONS.c.start_date.is_not(None), EXHIBITIONS.c.end_date.is_not(None)))
     events = select(
         EVENTS.c.venue_id,
         EVENTS.c.title,
