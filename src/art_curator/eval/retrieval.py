@@ -13,8 +13,10 @@ similarity to each query. The scores, over the confirmed queries:
 - **recall@5 and recall@10**: the share of a query's labelled items ranked in its top 5 or 10.
 - **MRR**: the mean of 1 / the rank of a query's best-ranked labelled item.
 
-The pool is every item with a summary, not only the current ones: items are never deleted, so a
-label never goes stale while its item is still stored. An item added after a query was labelled
+The pool is every item with a summary and a venue, not only the current ones: items are never
+deleted, so a label never goes stale while its item is still stored. A label names an item by venue
+and title, so an item with no venue (a batch may carry one) could never be labelled: `pool_of`
+leaves it out before anything is embedded. An item added after a query was labelled
 may answer it without being labelled, which costs that query recall it deserved: re-draft and
 re-label when the pool has grown. A label whose item is not in the pool is reported stale and not
 scored.
@@ -98,6 +100,11 @@ Key = tuple[str, str]  # (venue, title), each normalised: what a label and an it
 
 def key(venue: str, title: str) -> Key:
     return normalize_name(venue) or venue.casefold(), title_key(title)
+
+
+def pool_of(items: Sequence[Item]) -> list[Item]:
+    """The items the eval ranks: those with a venue, the only ones a label can name."""
+    return [item for item in items if item.venue is not None]
 
 
 def cosine(a: Sequence[float], b: Sequence[float]) -> float:

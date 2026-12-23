@@ -121,14 +121,14 @@ docker compose up -d db langfuse
 uv run alembic upgrade heads                        # core + graf branches; a new tenant: core@head (no GRAF table)
 
 uv run python -m art_curator.cli smoke              # traced test call, verifies cost recording; --model PROVIDER:ID, --via request|stream|embed
-uv run python -m art_curator.cli load FILE          # one batch (contract.py) -> canonical tables; --dry-run rolls back
+uv run python -m art_curator.cli load FILE          # one batch (contract.py) -> canonical tables, then embeds what changed if EMBED_MODEL is set (model calls); --dry-run
 uv run python -m art_curator.cli pipeline graf sync          # pull GRAF facts, snapshot events; --dry-run rolls back
 uv run python -m art_curator.cli pipeline graf load-places   # barris, districts, municipalities from open data -> graf.places; --dry-run
 uv run python -m art_curator.cli pipeline graf discover      # find each pilot site's listing page (model calls); --venue, --dry-run
 uv run python -m art_curator.cli pipeline graf crawl --pilot # fetch pinned/accepted listing pages; purges first; --venue, --dry-run
 uv run python -m art_curator.cli pipeline graf purge-pages   # NULL raw_text + links older than 7 days (crawl also does this)
 uv run python -m art_curator.cli pipeline graf extract       # crawled pages -> exhibitions + art_events (model calls); purges first; --venue, --limit, --dry-run
-uv run python -m art_curator.cli pipeline graf load          # graf.* -> batches (open-data, graf, venue-sites) -> canonical tables; no model; --dry-run
+uv run python -m art_curator.cli pipeline graf load          # graf.* -> batches (open-data, graf, venue-sites) -> canonical tables, then embeds as load does; --dry-run
 uv run python -m art_curator.cli embed              # summaries -> pgvector with EMBED_MODEL, skips unchanged (model calls)
 uv run python -m art_curator.cli eval-retrieval     # score the embedding candidates on eval/gold/retrieval.yaml (model calls); --model, --draft FILE
 uv run python -m art_curator.cli pipeline graf eval-extraction  # score extraction + discovery against the gold set (model calls); --venue

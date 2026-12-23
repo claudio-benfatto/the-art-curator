@@ -15,6 +15,7 @@ from art_curator.eval.retrieval import Label, ModelRun, Query, RetrievalGold, ke
 from art_curator.ingest.embedding import Item
 from art_curator.llm.client import db_recorder
 from tests.corpus import EMBEDDED_BY, vector
+from tests.db import run_sql
 from tests.llm_stub import StubLlm
 from tests.test_smoke import _clear_caches
 
@@ -25,6 +26,13 @@ def _item(venue: str, title: str) -> Item:
 
 GALLERY, ANNEX = "Galeria Exemple", "Annex Exemple"
 POOL = [_item(GALLERY, "Prova U"), _item(GALLERY, "Col·lecció"), _item(ANNEX, "Assaig U")]
+
+
+def test_an_item_with_no_venue_is_not_in_the_pool():
+    """A label names an item by venue and title: an item with no venue could never be named."""
+    venueless = Item(2, None, "Xerrada", "Xerrada.", None, None)
+
+    assert retrieval.pool_of([*POOL, venueless]) == POOL
 
 
 def test_items_are_ranked_by_cosine_and_a_repeated_title_counts_once():
@@ -154,8 +162,9 @@ def test_the_committed_gold_set_loads():
 def test_cli_eval_retrieval_embeds_in_memory_and_drafts(
     retrieval_cli, writable_corpus_db, tmp_path, monkeypatch
 ):
-    """The corpus's one summarised item, then both queries, by one model: the confirmed one is
-    scored, and the draft offers that item for the unconfirmed one."""
+    """The corpus's one summarised item with a venue, then both queries, by one model: the
+    confirmed one is scored, and the draft offers that item for the unconfirmed one. An item with
+    no venue is neither embedded nor reported."""
     # Paced by default; a quota this high never waits on the stubbed calls.
     monkeypatch.setenv("REQUESTS_PER_MINUTE", "100")
     get_settings.cache_clear()  # the fixture's sessionmaker read them already
@@ -164,6 +173,12 @@ def test_cli_eval_retrieval_embeds_in_memory_and_drafts(
     for _ in range(1 + len(gold.queries)):
         retrieval_cli.embed_reply({"embeddings": [vector(1.0)]}, input_tokens=5)
     draft = tmp_path / "draft.yaml"
+    run_sql(
+        writable_corpus_db,
+        "INSERT INTO items (source, external_id, kind, title, description, description_origin, "
+        "content_hash) VALUES ('museu', 'talk-1', 'talk', 'Xerrada', 'A talk on drawing.', "
+        "'generated', 'x')",
+    )
 
     result = CliRunner().invoke(
         cli.app,

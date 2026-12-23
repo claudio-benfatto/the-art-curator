@@ -451,7 +451,7 @@ async def _eval_retrieval(
     sessions = get_sessionmaker()
     try:
         async with sessions() as session:
-            pool = await embedding.load_items(session)
+            pool = retrieval.pool_of(await embedding.load_items(session))
         if not pool:
             return [], []
         runs = [await retrieval_runner.run_model(llm, sessions, spec, gold, pool) for spec in specs]
