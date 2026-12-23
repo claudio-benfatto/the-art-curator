@@ -4,7 +4,8 @@
 `TextChunk` and a last `ReplyDone`; an `error` event raises `ChatFailed`. The rest are one request
 each. The API answers only for people it has admitted: for anyone else every call but `forget`
 raises `NotAdmitted`, until `redeem_invite` admits them. `chat` also raises `DailyLimitReached` or
-`BudgetExhausted`, until the next midnight at the venues.
+`BudgetExhausted`, until the next midnight at the venues. `about` is whose deployment it is, and
+the branding a client shows.
 
 Nothing here imports the backend: this is what any client over HTTP sees.
 """
@@ -82,6 +83,26 @@ class ProfileFact:
     fact: str
 
 
+@dataclass(frozen=True)
+class Branding:
+    """What a client shows of the deployment's tenant, in the tenant's words."""
+
+    short_description: str  # a line
+    description: str  # a paragraph
+    welcome: str  # to someone just admitted, before `help`
+    help: str  # what to ask, and the commands
+    commands: dict[str, str]  # command name ("new", "profile", "forget") -> what it does
+
+
+@dataclass(frozen=True)
+class About:
+    name: str
+    region: str
+    languages: list[str]
+    timezone: str
+    branding: Branding
+
+
 class CuratorApi:
     """`async with CuratorApi(url, key) as api:` and then one call per action. The key is the
     client's own, and decides whose users `user` names."""
@@ -113,6 +134,26 @@ class CuratorApi:
 
     async def aclose(self) -> None:
         await self._http.aclose()
+
+    async def about(self) -> About:
+        """Whose deployment this is, and what a client shows of it."""
+        response = await self._http.get("/about")
+        _raise_for_status(response)
+        body = response.json()
+        branding = body["branding"]
+        return About(
+            name=body["name"],
+            region=body["region"],
+            languages=body["languages"],
+            timezone=body["timezone"],
+            branding=Branding(
+                short_description=branding["short_description"],
+                description=branding["description"],
+                welcome=branding["welcome"],
+                help=branding["help"],
+                commands=branding["commands"],
+            ),
+        )
 
     async def redeem_invite(self, user: str, code: str) -> None:
         """Admit `user` with an invite code, or raise `NotAdmitted`. Someone admitted already stays

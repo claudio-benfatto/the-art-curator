@@ -54,6 +54,7 @@ from art_curator.llm.spec import ModelSpec
 from tests.corpus import event_id, fill
 from tests.db import alembic_config, run_sql
 from tests.llm_stub import StubLlm
+from tests.tenants import CATALUNYA
 
 CHAT = "global.anthropic.claude-opus-4-6-v1"
 CHAT_SPEC = ModelSpec("bedrock-invoke", CHAT)
@@ -542,7 +543,7 @@ def test_percentile_is_nearest_rank():
     assert curation.percentile([7.0], 0.5) == 7.0
 
 
-INFO = RunInfo(date(2026, 11, 4), CHAT, "medium", "baseline", CHAT)
+INFO = RunInfo(date(2026, 11, 4), CHAT, "medium", "baseline", CHAT, region=CATALUNYA.region)
 
 
 def test_the_report_gives_the_totals_and_what_each_exchange_got_wrong():
@@ -810,6 +811,7 @@ def run_corpus(
             stub.client,
             sessions,
             scenario,
+            tenant=CATALUNYA,
             today=WEDNESDAY,
             model=CHAT_SPEC,
             effort="medium",
@@ -958,7 +960,7 @@ def eval_curation(eval_db, monkeypatch, tmp_path) -> Iterator[Callable[..., Any]
     scenarios and the model stubbed, recording to that database; `.stub` holds what was sent."""
     monkeypatch.setenv("DATABASE_URL", eval_db.render_as_string(hide_password=False))
     parsed = scenarios(SCENARIO)  # before the loader is replaced
-    monkeypatch.setattr(curation, "load_scenarios", lambda: parsed)
+    monkeypatch.setattr(curation, "load_scenarios", lambda text=None: parsed)
     _clear_caches()
     stub = StubLlm(record=db_recorder(get_sessionmaker()))
     monkeypatch.setattr(cli, "get_llm_client", lambda: stub.client)
@@ -990,9 +992,33 @@ def test_cli_eval_curation_reports_and_writes_the_transcript(eval_curation):
     assert "**Sensible?**" in eval_curation.transcript.read_text(encoding="utf-8")
 
 
+def test_cli_eval_curation_reads_the_tenants_own_scenarios(monkeypatch, tmp_path):
+    """`--gold` replaces Catalunya's file: what is refused is what that file holds."""
+    stub = StubLlm()
+    monkeypatch.setattr(cli, "get_llm_client", lambda: stub.client)
+    gold = tmp_path / "curation.yaml"
+    gold.write_text(SCENARIO, encoding="utf-8")
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("scenarios: [{id: x}]", encoding="utf-8")
+
+    def run(*args: str) -> Any:
+        return CliRunner().invoke(cli.app, ["eval-curation", *args])
+
+    theirs = run("--gold", str(gold), "--scenario", "nope")
+    missing = run("--gold", str(tmp_path / "missing.yaml"))
+    invalid = run("--gold", str(broken))
+
+    [scenario] = scenarios(SCENARIO).scenarios
+    assert theirs.exit_code == 1 and "no scenario called ['nope']" in theirs.output
+    assert scenario.id in theirs.output  # the ids it offers are the file's
+    assert missing.exit_code == 1 and "missing.yaml" in missing.output
+    assert invalid.exit_code == 1 and f"FAIL: {broken} is invalid." in invalid.output
+    assert stub.sent == []
+
+
 def test_cli_eval_curation_refuses_what_it_cannot_run_before_calling_a_model(monkeypatch):
     parsed = scenarios(SCENARIO)  # before the loader is replaced
-    monkeypatch.setattr(curation, "load_scenarios", lambda: parsed)
+    monkeypatch.setattr(curation, "load_scenarios", lambda text=None: parsed)
     stub = StubLlm()
     monkeypatch.setattr(cli, "get_llm_client", lambda: stub.client)
 

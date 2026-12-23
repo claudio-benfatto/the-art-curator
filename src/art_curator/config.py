@@ -3,6 +3,7 @@
 import re
 from decimal import Decimal
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -39,10 +40,6 @@ _USUAL_PROVIDER: dict[str, Provider] = {
     "embed_model": "bedrock-embed",
     "judge_model": "bedrock-converse",
 }
-
-# The deployment's clock: what "today" is, where a day ends, and the timezone every local date a
-# batch carries is in (`contract.py`). A constant until P5's tenant config takes it (PR 47).
-SITE_TIMEZONE = "Europe/Madrid"
 
 # What a client may be called in API_CLIENT_KEYS, and the hash of its key there.
 CLIENT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -88,13 +85,10 @@ class Settings(BaseSettings):
     # Async driver for the app; Alembic uses the same URL. Default is the Compose `db` service.
     database_url: str = "postgresql+asyncpg://art_curator:art_curator@localhost:5432/art_curator"
 
-    # What a batch may carry (`ingest/load.py`). Both move into the tenant config in P5, PR 47.
-    # Whether the tenant's own texts may be stored and shown (ADR 0005): Catalunya's data is GRAF's
-    # and venue sites', which are not ours, so it is false, and the loader refuses any `owner`
-    # description.
-    owner_descriptions: bool = False
-    # What a price without a currency is in (ISO 4217).
-    currency: str = Field(default="EUR", pattern=r"^[A-Z]{3}$")
+    # The deployment's tenant file (`tenant.py`): its name, timezone, prompt text, branding and
+    # what a batch may carry. Unset, chat, the API and loading refuse to run: there is no default
+    # tenant. A relative path is from the working directory.
+    tenant_config: Path | None = None
 
     # Ingestion HTTP. `HTTP_*` rather than `GRAF_*` because the P2 venue crawler shares them.
     # The User-Agent is descriptive on purpose: Cloudflare rejects some default Python agents,
@@ -131,7 +125,7 @@ class Settings(BaseSettings):
     # `name:hash,name:hash`. The name is what `users.client` says, so renaming a client loses its
     # users. Empty, the API refuses to start: there is no unauthenticated mode, even on localhost.
     api_client_keys: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
-    # What the API's `/chat` allows a day, at the venues' midnight (`agent/limits.py`, ADR 0003).
+    # What the API's `/chat` allows a day, at the tenant's midnight (`agent/limits.py`, ADR 0003).
     # Turns one person may begin: 20 is ~$1.60 at PLAN.md § 6's rate.
     user_turns_per_day: int = Field(default=20, ge=0)
     # What everyone's chat together may cost, in-process `cli chat` included: $3 is ~40 exchanges.
@@ -161,7 +155,7 @@ class Settings(BaseSettings):
             keys[name] = sha256
         return keys
 
-    @field_validator("cli_api_key", mode="before")
+    @field_validator("cli_api_key", "tenant_config", mode="before")
     @classmethod
     def _blank_is_unset(cls, v: str | None) -> str | None:
         return v or None

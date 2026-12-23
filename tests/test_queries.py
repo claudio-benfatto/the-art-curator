@@ -29,6 +29,7 @@ from art_curator.ingest.load import LoadPolicy, load
 from art_curator.queries import events as q
 from tests.corpus import DETAIL_URL, EMBEDDED_BY, call_tools, event_id, list_tools, vector
 from tests.db import run_sql
+from tests.tenants import TIMEZONE
 
 # Thursday 5 to Sunday 8 November 2026, and the point of Galeria Exemple.
 WEEKEND = {"date_from": date(2026, 11, 5), "date_to": date(2026, 11, 8)}
@@ -519,7 +520,7 @@ def test_the_server_reads_in_a_read_only_transaction(corpus_db):
 
 
 def test_costs_are_added_up_by_purpose_and_model(corpus_db):
-    extract, discover = _query(corpus_db, q.llm_costs)
+    extract, discover = _query(corpus_db, q.llm_costs, timezone=TIMEZONE)
 
     assert (extract.purpose, extract.calls, extract.errors) == ("extract", 2, 1)
     assert (extract.input_tokens, extract.output_tokens) == (9100, 3000)
@@ -532,9 +533,14 @@ def test_costs_are_added_up_by_purpose_and_model(corpus_db):
 
 
 def test_costs_since_a_day_and_for_a_purpose(corpus_db):
-    assert [row.purpose for row in _query(corpus_db, q.llm_costs, since=date(2026, 10, 8))] == [
-        "extract"
-    ]
-    assert [row.purpose for row in _query(corpus_db, q.llm_costs, purpose="discover")] == [
-        "discover"
+    def purposes(**kwargs: Any) -> list[str]:
+        return [row.purpose for row in _query(corpus_db, q.llm_costs, **kwargs)]
+
+    assert purposes(timezone=TIMEZONE, since=date(2026, 10, 8)) == ["extract"]
+    assert purposes(timezone=TIMEZONE, purpose="discover") == ["discover"]
+    # The day is the tenant's: discovery ran at 10:00 UTC on 7 October, which is already the 8th
+    # in Kiritimati (UTC+14).
+    assert purposes(timezone="Pacific/Kiritimati", since=date(2026, 10, 8)) == [
+        "extract",
+        "discover",
     ]

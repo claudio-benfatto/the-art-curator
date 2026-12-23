@@ -1,0 +1,27 @@
+# A tenant made up for the tests (tests/tenants.py): one museum's own records, in another timezone,
+# with its own texts and a paragraph of its own in the prompt. Nothing here is a real organisation.
+name: The Harbour Guide
+region: Portwick
+timezone: America/Halifax
+languages: [en, fr]
+guide: >-
+  a guide to the Portwick Maritime Museum: its galleries, talks and family days
+prompt_paragraph: >-
+  The museum's own descriptions are its curators' words: quote them when they help.
+coverage:
+  scope: The records hold every exhibition and event the museum runs, with its own descriptions.
+  gaps: The records hold no opening hours and no ticket prices.
+places:
+  kinds: a gallery, a floor or a part of town
+  area_example: the Old Quay
+  venue_example: the Boat Hall
+branding:
+  short_description: The Portwick Maritime Museum's exhibitions and events, picked for you.
+  description: >-
+    The Harbour Guide tells you what is on at the Portwick Maritime Museum and what suits you.
+  welcome: Welcome aboard! I'm The Harbour Guide.
+  help: Ask me what is on this week, or what suits a family.
+  commands:
+    new: Begin again
+owner_descriptions: true
+currency: CAD

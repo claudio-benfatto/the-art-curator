@@ -37,9 +37,9 @@ from pydantic_ai.exceptions import ModelAPIError
 from sqlalchemy import Date, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from art_curator.config import SITE_TIMEZONE
 from art_curator.llm.client import LlmClient
 from art_curator.llm.spec import ModelSpec
+from art_curator.pipelines.graf import TIMEZONE
 from art_curator.pipelines.graf.crawl import text_hash
 from art_curator.pipelines.graf.discover import collect_links, url_key
 from art_curator.pipelines.graf.eval_extraction import (
@@ -93,7 +93,7 @@ class StoredPage:
 
 async def today(session: AsyncSession) -> date:
     """Today as the venues name it. Worked out in Postgres, like `fetched_on` (CLAUDE.md § 8)."""
-    return await session.scalar(select(cast(func.timezone(SITE_TIMEZONE, func.now()), Date)))
+    return await session.scalar(select(cast(func.timezone(TIMEZONE, func.now()), Date)))
 
 
 async def load_stored(session: AsyncSession) -> dict[str, StoredPage]:
@@ -107,7 +107,7 @@ async def load_stored(session: AsyncSession) -> dict[str, StoredPage]:
             PAGES.c.content_hash,
             PAGES.c.raw_text,
             PAGES.c.links,
-            cast(func.timezone(SITE_TIMEZONE, PAGES.c.fetched_at), Date).label("fetched_on"),
+            cast(func.timezone(TIMEZONE, PAGES.c.fetched_at), Date).label("fetched_on"),
         )
         .join(VENUES, VENUES.c.id == PAGES.c.venue_id)
         .where(PAGES.c.status == "ok", PAGES.c.content_hash.is_not(None))

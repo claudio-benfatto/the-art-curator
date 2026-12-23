@@ -42,6 +42,7 @@ from art_curator.llm.client import LlmClient
 from art_curator.llm.spec import ModelSpec
 from art_curator.obs import telemetry
 from art_curator.queries import events as q
+from art_curator.tenant import Tenant
 
 EVAL_CLIENT = "eval"  # what `users.client` says for the eval's throwaway users
 
@@ -62,27 +63,30 @@ async def run_scenario(
     sessions: async_sessionmaker[AsyncSession],
     scenario: curation.Scenario,
     *,
+    tenant: Tenant,
     today: date,
     model: ModelSpec,
     effort: str,
     embed_model: ModelSpec | None,
     judge_model: ModelSpec | None,
 ) -> ScenarioRun:
-    """Run `scenario` as a new user whose calendar starts on `today`, check every exchange, and
-    judge the conversation if `judge_model` is given. With `embed_model`, the curator's searches
-    may rank by a `query` (semantic ranking); without, it has the filters alone."""
+    """Run `scenario` with `tenant`'s curator as a new user whose calendar starts on `today`,
+    check every exchange, and judge the conversation if `judge_model` is given. With
+    `embed_model`, the curator's searches may rank by a `query` (semantic ranking); without, it
+    has the filters alone."""
     external_id = f"{scenario.id}-{uuid.uuid4().hex[:8]}"
-    user_id = await ConversationStore(sessions).user(EVAL_CLIENT, external_id)
+    store = ConversationStore(sessions, timezone=tenant.timezone)
+    user_id = await store.user(EVAL_CLIENT, external_id)
     waited_before = _quota_waits(llm)
     # The turns and the judge in one Langfuse session, named for the run of this scenario.
     session = telemetry.trace_attributes(session_id=f"eval-curation-{external_id}")
     try:
         with session:
             run = await _converse(
-                llm, sessions, scenario, user_id, today, model, effort, embed_model
+                llm, sessions, store, tenant, scenario, user_id, today, model, effort, embed_model
             )
             if judge_model is not None and not run.stopped and run.exchanges:
-                run = await _judge(llm, sessions, judge_model, run)
+                run = await _judge(llm, sessions, judge_model, tenant, run)
         return replace(run, waited_seconds=_quota_waits(llm) - waited_before)
     finally:
         async with sessions() as session, session.begin():
@@ -92,6 +96,8 @@ async def run_scenario(
 async def _converse(
     llm: LlmClient,
     sessions: async_sessionmaker[AsyncSession],
+    store: ConversationStore,
+    tenant: Tenant,
     scenario: curation.Scenario,
     user_id: int,
     today: date,
@@ -102,7 +108,6 @@ async def _converse(
     async with sessions() as session, session.begin():
         for fact in scenario.profile:
             await profile.remember(session, user_id, fact.topic, fact.fact)
-    store = ConversationStore(sessions)
     location = scenario.location
     if location is not None:
         await store.share_location(user_id, today, Point(location.lat, location.lon))
@@ -113,6 +118,7 @@ async def _converse(
         llm,
         sessions,
         user_id,
+        tenant=tenant,
         model=model,
         effort=effort,
         embed_model=embed_model,
@@ -174,7 +180,11 @@ def _quota_waits(llm: LlmClient) -> float:
 
 
 async def _judge(
-    llm: LlmClient, sessions: async_sessionmaker[AsyncSession], model: ModelSpec, run: ScenarioRun
+    llm: LlmClient,
+    sessions: async_sessionmaker[AsyncSession],
+    model: ModelSpec,
+    tenant: Tenant,
+    run: ScenarioRun,
 ) -> ScenarioRun:
     with llm.tracer.start_as_current_span("eval-curation.judge") as span:
         trace_id, _ = telemetry.span_ids(span)
@@ -182,6 +192,7 @@ async def _judge(
             verdicts = await curation_judge.judge_conversation(
                 llm,
                 model,
+                tenant=tenant,
                 persona=run.scenario.persona,
                 context=run.context,
                 exchanges=[curation_judge.Exchange(e.user, e.uses, e.reply) for e in run.exchanges],

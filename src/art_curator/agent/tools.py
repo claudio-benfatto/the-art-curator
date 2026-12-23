@@ -20,6 +20,9 @@ fixed for the whole conversation and the cache holds (CLAUDE.md § 6).
 `query` on `search_events` is semantic ranking (PLAN.md § 8, P3), offered only when the tools are
 given a `QueryEmbedder`: the deployment set `EMBED_MODEL`, or an eval arm asked for it. Without one
 the model is sent the same tools as before, byte for byte.
+
+What the model is sent is rendered from the tenant (`tool_definitions`): `near` is described with
+the kinds of place its people name. Everything else is the same for every tenant.
 """
 
 import json
@@ -27,6 +30,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import date, time
 from decimal import Decimal
+from functools import lru_cache
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -42,6 +46,7 @@ from art_curator.llm.client import LlmClient
 from art_curator.llm.spec import ModelSpec
 from art_curator.llm.tools import flat_schema, validation_feedback
 from art_curator.queries import events as q
+from art_curator.tenant import Tenant
 
 EventId = Annotated[str, Field(pattern=q.EVENT_ID_PATTERN)]
 
@@ -54,9 +59,8 @@ class SearchEventsInput(BaseModel):
     near: str | None = Field(
         default=None,
         min_length=1,
-        description="Where the user will be, as they named it: a barri, district, town or venue. "
-        "Distances are measured from it and the nearest come first. 'name, within' picks one of "
-        "two places of a name ('Canyelles, Garraf').",
+        # What the model is sent is `near_description(tenant)`, in place of this.
+        description="Where the user will be, as they named it.",
     )
     near_me: bool = Field(
         default=False,
@@ -199,14 +203,29 @@ class Tool:
     run: Callable[[AsyncSession, ToolContext, Any], Awaitable[dict[str, Any]]]
     writes: bool = False
 
-    def definition(self) -> ToolDefinition:
-        """The tool as the model is sent it. `strict` is left unset, so it is not sent: Bedrock's
-        Messages endpoint has none (CLAUDE.md § 5), and the input is validated here instead."""
+    def definition(self, tenant: Tenant) -> ToolDefinition:
+        """The tool as `tenant`'s curator is sent it. `strict` is left unset, so it is not sent:
+        Bedrock's Messages endpoint has none (CLAUDE.md § 5), and the input is validated here
+        instead."""
+        schema = flat_schema(self.input)
+        near = schema["properties"].get("near")
+        if near is not None:
+            near["description"] = near_description(tenant)  # in place: the key keeps its order
         return ToolDefinition(
-            name=self.name,
-            description=self.description,
-            parameters_json_schema=flat_schema(self.input),
+            name=self.name, description=self.description, parameters_json_schema=schema
         )
+
+
+def near_description(tenant: Tenant) -> str:
+    """How `search_events`' `near` is described to the model: in the words the tenant's people
+    use for a place."""
+    within = tenant.places.within_example
+    example = f" ('{within}')" if within is not None else ""
+    return (
+        f"Where the user will be, as they named it: {tenant.places.kinds}. Distances are measured "
+        "from it and the nearest come first. 'name, within' picks one of two places of a "
+        f"name{example}."
+    )
 
 
 SEARCH_DESCRIPTION = (
@@ -246,9 +265,13 @@ TOOLS = (
 )
 # With semantic ranking: the same tools, `search_events` taking a `query`.
 RANKED_TOOLS = (RANKED_SEARCH, *TOOLS[1:])
-# What the model is sent, in a fixed order: tools render first, so they head the cached prefix.
-TOOL_DEFINITIONS = [tool.definition() for tool in TOOLS]
-RANKED_TOOL_DEFINITIONS = [tool.definition() for tool in RANKED_TOOLS]
+
+
+@lru_cache
+def tool_definitions(tenant: Tenant, *, ranked: bool = False) -> tuple[ToolDefinition, ...]:
+    """What `tenant`'s curator is sent, in a fixed order: tools render first, so they head the
+    cached prefix. `ranked`: `search_events` takes a `query`."""
+    return tuple(tool.definition(tenant) for tool in (RANKED_TOOLS if ranked else TOOLS))
 
 
 @dataclass(frozen=True)
@@ -286,19 +309,20 @@ def _json_default(value: Any) -> Any:
 class CuratorTools:
     """Runs one tool call for one user, each in its own transaction: read-only, except for a tool
     that writes, and that one only ever about this user. With an `embedder`, `search_events`
-    takes a `query`; `definitions` is what the model must be sent to match."""
+    takes a `query`; `definitions` is what `tenant`'s model must be sent to match."""
 
     def __init__(
         self,
         sessionmaker: async_sessionmaker[AsyncSession],
         user_id: int,
+        tenant: Tenant,
         embedder: QueryEmbedder | None = None,
     ) -> None:
         self._sessionmaker = sessionmaker
         self._context = ToolContext(user_id, embedder)
         tools = TOOLS if embedder is None else RANKED_TOOLS
         self._tools = {tool.name: tool for tool in tools}
-        self.definitions = TOOL_DEFINITIONS if embedder is None else RANKED_TOOL_DEFINITIONS
+        self.definitions = tool_definitions(tenant, ranked=embedder is not None)
 
     async def __call__(self, name: str, tool_input: dict[str, Any]) -> ToolResult:
         tool = self._tools.get(name)

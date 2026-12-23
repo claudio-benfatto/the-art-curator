@@ -54,8 +54,8 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
-from art_curator.config import SITE_TIMEZONE
 from art_curator.contract import CONTRACT_VERSION, Batch, Item, Occurrence, Place, Venue, VenueRef
+from art_curator.pipelines.graf import TIMEZONE
 from art_curator.pipelines.graf.api import CATEGORIES
 from art_curator.pipelines.graf.api import SOURCE as GRAF_SOURCE
 from art_curator.pipelines.graf.models import (
@@ -122,11 +122,11 @@ def _batch(source: str, mode: str, **rows: list[Any]) -> Batch:
 
 
 def _local_day(column: Any) -> ColumnElement[date]:
-    return cast(func.timezone(SITE_TIMEZONE, column), Date)
+    return cast(func.timezone(TIMEZONE, column), Date)
 
 
 def _local_time(column: Any) -> ColumnElement[time]:
-    return cast(func.timezone(SITE_TIMEZONE, column), Time)
+    return cast(func.timezone(TIMEZONE, column), Time)
 
 
 def _latitude(geom: Any) -> ColumnElement[float]:

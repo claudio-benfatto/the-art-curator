@@ -14,7 +14,7 @@ Rules the code encodes:
   selected, and `tests/test_no_verbatim.py` plants a sentence in both and checks that no MCP tool
   returns it. `summary_en` is ours, so it is returned.
 - **Dates are decided in Postgres** (CLAUDE.md § 8), on the day as the venue would name it
-  (`SITE_TIMEZONE`). "Not over" means what `crawl` means by it: an exhibition with no end date
+  (`TIMEZONE`). "Not over" means what `crawl` means by it: an exhibition with no end date
   may still be on. An event with no end date is over after its start date.
 - **Rows are capped by the caller's `limit`.** These rows land in a conversation, so a query
   that could return hundreds takes one.
@@ -31,7 +31,7 @@ from sqlalchemy import Date, Select, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
-from art_curator.config import SITE_TIMEZONE
+from art_curator.pipelines.graf import TIMEZONE
 from art_curator.pipelines.graf.api import SOURCE as GRAF_SOURCE
 from art_curator.pipelines.graf.models import (
     ArtEvent,
@@ -61,7 +61,7 @@ LocalTime = Annotated[
 
 def _local_day(column: Any) -> ColumnElement[date]:
     """The day a timestamp falls on at the venues."""
-    return cast(func.timezone(SITE_TIMEZONE, column), Date)
+    return cast(func.timezone(TIMEZONE, column), Date)
 
 
 async def _rows[T](session: AsyncSession, row_type: type[T], query: Select) -> list[T]:

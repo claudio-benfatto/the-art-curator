@@ -1,0 +1,250 @@
+[
+  {
+    "name": "search_events",
+    "parameters_json_schema": {
+      "additionalProperties": false,
+      "description": "`search_events` with semantic ranking: what the curator is sent when there is an embedder.",
+      "properties": {
+        "date_from": {
+          "description": "First day of the visit, YYYY-MM-DD, from the calendar.",
+          "format": "date",
+          "title": "Date From",
+          "type": "string"
+        },
+        "date_to": {
+          "description": "Last day, YYYY-MM-DD; date_from again for a single day.",
+          "format": "date",
+          "title": "Date To",
+          "type": "string"
+        },
+        "near": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where the user will be, as they named it: a barri, district, town or venue. Distances are measured from it and the nearest come first. 'name, within' picks one of two places of a name ('Canyelles, Garraf').",
+          "title": "Near"
+        },
+        "near_me": {
+          "default": false,
+          "description": "Measure from where the person is, the location they shared in this conversation, instead of from a named place: the nearest come first. Not with `near`.",
+          "title": "Near Me",
+          "type": "boolean"
+        },
+        "radius_km": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 200,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only items within this distance of `near`, or of the shared location.",
+          "title": "Radius Km"
+        },
+        "kinds": {
+          "anyOf": [
+            {
+              "items": {
+                "enum": [
+                  "exhibition",
+                  "opening",
+                  "talk",
+                  "workshop",
+                  "performance",
+                  "screening",
+                  "guided_tour",
+                  "concert",
+                  "fair",
+                  "other"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only these kinds. Leave out for everything.",
+          "title": "Kinds"
+        },
+        "free_only": {
+          "default": false,
+          "description": "Drop what is known to cost money; unknown prices stay.",
+          "title": "Free Only",
+          "type": "boolean"
+        },
+        "limit": {
+          "default": 40,
+          "description": "Most rows to return.",
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "query": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What this person is after, in a few English words ('video art about migration', 'abstract painting'). When more items match than `limit`, the ones closest to it in meaning are kept rather than the soonest to end; rows still come nearest first.",
+          "title": "Query"
+        }
+      },
+      "required": [
+        "date_from",
+        "date_to"
+      ],
+      "title": "RankedSearchEventsInput",
+      "type": "object"
+    },
+    "description": "Exhibitions and events on at some point between two dates, as one list: an event on several dates is a row for each. Each row: id (e:12), kind, the source's own category, title, venue, start and end (no end: an exhibition that may still be on), ends_in_days (from date_from), distance_km (with `near` or near_me; null for items shown elsewhere or online), at_venue, is_free (null: unknown, not free), artists, media, themes. No descriptions: get_events has those. `total` is how many matched; `truncated` means the list was cut. `near` in the result is the place the name was taken to mean. A name that matches nothing, or several places far apart, is an error listing the candidates.",
+    "outer_typed_dict_key": null,
+    "strict": null,
+    "sequential": false,
+    "kind": "function",
+    "metadata": null,
+    "annotations": null,
+    "timeout": null,
+    "durable": null,
+    "ui_visibility": null,
+    "defer_loading": false,
+    "unless_native": null,
+    "with_native": null,
+    "tool_kind": null,
+    "unless_tool_kind": null,
+    "return_schema": null,
+    "include_return_schema": null,
+    "toolset_id": null,
+    "capability_id": null
+  },
+  {
+    "name": "get_events",
+    "parameters_json_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "ids": {
+          "description": "Up to 10 ids from search_events, such as e:12.",
+          "items": {
+            "pattern": "^e:([0-9]+)$",
+            "type": "string"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "title": "Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "title": "GetEventsInput",
+      "type": "object"
+    },
+    "description": "Everything held on up to 10 ids from search_events: its description, if it has one (description_origin `generated`: our English summary of the venue's page; `owner`: the venue's own words), dates, start time, price, the item's own page, the exhibition an event is part_of, and the venue's name, address and website. Ids that name nothing are listed in `not_found`.",
+    "outer_typed_dict_key": null,
+    "strict": null,
+    "sequential": false,
+    "kind": "function",
+    "metadata": null,
+    "annotations": null,
+    "timeout": null,
+    "durable": null,
+    "ui_visibility": null,
+    "defer_loading": false,
+    "unless_native": null,
+    "with_native": null,
+    "tool_kind": null,
+    "unless_tool_kind": null,
+    "return_schema": null,
+    "include_return_schema": null,
+    "toolset_id": null,
+    "capability_id": null
+  },
+  {
+    "name": "remember",
+    "parameters_json_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "topic": {
+          "description": "What the fact is about.",
+          "enum": [
+            "media",
+            "themes",
+            "area",
+            "budget",
+            "language",
+            "access",
+            "other"
+          ],
+          "title": "Topic",
+          "type": "string"
+        },
+        "fact": {
+          "description": "One short sentence in English: 'Likes video art; finds painting dull.'",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Fact",
+          "type": "string"
+        },
+        "replaces": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The id of a remembered fact this one corrects or updates; it is dropped.",
+          "title": "Replaces"
+        }
+      },
+      "required": [
+        "topic",
+        "fact"
+      ],
+      "title": "RememberInput",
+      "type": "object"
+    },
+    "description": "Keep one fact about this person for future conversations, under a topic. Returns its id. With `replaces`, the fact of that id (from the context block or an earlier remember) is dropped from the profile in favour of this one.",
+    "outer_typed_dict_key": null,
+    "strict": null,
+    "sequential": false,
+    "kind": "function",
+    "metadata": null,
+    "annotations": null,
+    "timeout": null,
+    "durable": null,
+    "ui_visibility": null,
+    "defer_loading": false,
+    "unless_native": null,
+    "with_native": null,
+    "tool_kind": null,
+    "unless_tool_kind": null,
+    "return_schema": null,
+    "include_return_schema": null,
+    "toolset_id": null,
+    "capability_id": null
+  }
+]

@@ -54,16 +54,9 @@ from art_curator.agent.loop import (
     curator_for,
 )
 from art_curator.agent.profile import Fact
-from art_curator.agent.prompt import (
-    CALENDAR_DAYS,
-    LOCATION_SHARED,
-    SYSTEM_PROMPT,
-    conversation_context,
-)
+from art_curator.agent.prompt import CALENDAR_DAYS, LOCATION_SHARED, conversation_context
 from art_curator.agent.store import IDLE, ConversationStore
 from art_curator.agent.tools import (
-    RANKED_TOOL_DEFINITIONS,
-    TOOL_DEFINITIONS,
     CuratorTools,
     QueryEmbedder,
     RankingUnavailable,
@@ -78,6 +71,14 @@ from tests.corpus import EMBEDDED_BY, event_id, vector
 from tests.db import alembic_config, run_sql
 from tests.langfuse_stub import LangfuseStub, exporting_to
 from tests.llm_stub import ChatStub, StubLlm
+from tests.tenants import (
+    CATALUNYA,
+    CATALUNYA_CURATOR,
+    RANKED_TOOL_DEFINITIONS,
+    SYSTEM_PROMPT,
+    TIMEZONE,
+    TOOL_DEFINITIONS,
+)
 
 CHAT = "global.anthropic.claude-opus-4-6-v1"
 CHAT_SPEC = ModelSpec("bedrock-invoke", CHAT)
@@ -123,8 +124,8 @@ class NoDatabase:
 
 def turns(stub: StubLlm, tools: Any, *texts: str) -> tuple[Conversation, list[Turn]]:
     """Run `texts` as consecutive user turns of one conversation, in one event loop."""
-    curator = Curator(stub.client, tools, model=CHAT_SPEC, effort="medium")
-    conversation = Conversation(conversation_context(TODAY))
+    curator = Curator(stub.client, tools, model=CHAT_SPEC, effort="medium", **CATALUNYA_CURATOR)
+    conversation = Conversation(conversation_context(TODAY, TIMEZONE))
 
     async def main() -> list[Turn]:
         return [await curator.turn(conversation, t) for t in texts]
@@ -293,7 +294,7 @@ def test_bad_input_goes_back_to_the_model_as_an_error():
     )
     stub.reply(content=[text("Which Saturday?")])
 
-    _, [turn] = turns(stub, CuratorTools(NoDatabase(), NOBODY), "Saturday?")
+    _, [turn] = turns(stub, CuratorTools(NoDatabase(), NOBODY, CATALUNYA), "Saturday?")
 
     [result] = stub.requests[1]["messages"][2]["content"]
     assert result["is_error"] is True and result["tool_use_id"] == "a"
@@ -322,7 +323,7 @@ def test_bad_input_goes_back_to_the_model_as_an_error():
     ],
 )
 def test_invalid_calls_never_reach_the_database(name, tool_input, expected):
-    result = asyncio.run(CuratorTools(NoDatabase(), NOBODY)(name, tool_input))
+    result = asyncio.run(CuratorTools(NoDatabase(), NOBODY, CATALUNYA)(name, tool_input))
 
     assert result.is_error
     assert expected in result.content
@@ -406,7 +407,7 @@ def test_the_conversation_opens_with_its_context_then_the_user_text():
     turns(stub, FakeTools(), "Hola")
 
     [first] = stub.requests[0]["messages"]
-    assert [b["text"] for b in first["content"]] == [conversation_context(TODAY), "Hola"]
+    assert [b["text"] for b in first["content"]] == [conversation_context(TODAY, TIMEZONE), "Hola"]
 
 
 def test_a_failed_call_leaves_the_conversation_as_it_was():
@@ -414,8 +415,10 @@ def test_a_failed_call_leaves_the_conversation_as_it_was():
     stub.reply(content=[text("Hello.")])
     stub.fail(500)
     stub.reply(content=[text("Back.")])
-    curator = Curator(stub.client, FakeTools(), model=CHAT_SPEC, effort="medium")
-    conversation = Conversation(conversation_context(TODAY))
+    curator = Curator(
+        stub.client, FakeTools(), model=CHAT_SPEC, effort="medium", **CATALUNYA_CURATOR
+    )
+    conversation = Conversation(conversation_context(TODAY, TIMEZONE))
 
     async def main() -> Turn:
         await curator.turn(conversation, "Hola")
@@ -455,8 +458,10 @@ ANSWER = "Two shows near Poblenou on Saturday."
 
 def streamed_turn(stub: StubLlm, *texts: str) -> tuple[Conversation, list[list[TurnEvent]]]:
     """`turns`, streamed: each turn's events, as `/chat` reads them."""
-    curator = Curator(stub.client, FakeTools(), model=CHAT_SPEC, effort="medium")
-    conversation = Conversation(conversation_context(TODAY))
+    curator = Curator(
+        stub.client, FakeTools(), model=CHAT_SPEC, effort="medium", **CATALUNYA_CURATOR
+    )
+    conversation = Conversation(conversation_context(TODAY, TIMEZONE))
 
     async def main() -> list[list[TurnEvent]]:
         return [[e async for e in curator.events(conversation, t)] for t in texts]
@@ -496,8 +501,10 @@ def test_a_streamed_turn_the_reader_abandons_keeps_nothing_and_records_its_calls
     stub = ChatStub()
     stub.stream_reply(content=LOOKING, stop_reason="tool_use", model=CHAT, input_tokens=50)
     stub.stream_reply(ANSWER, model=CHAT, input_tokens=70)
-    curator = Curator(stub.client, FakeTools(), model=CHAT_SPEC, effort="medium")
-    conversation = Conversation(conversation_context(TODAY))
+    curator = Curator(
+        stub.client, FakeTools(), model=CHAT_SPEC, effort="medium", **CATALUNYA_CURATOR
+    )
+    conversation = Conversation(conversation_context(TODAY, TIMEZONE))
 
     async def main() -> None:
         events = curator.events(conversation, "Saturday near Poblenou?")
@@ -529,7 +536,7 @@ def test_a_stream_that_breaks_fails_the_turn_and_keeps_nothing():
 
 
 def test_the_calendar_names_each_day_from_today():
-    context = conversation_context(TODAY)
+    context = conversation_context(TODAY, TIMEZONE)
 
     assert "Today is Wednesday 2026-11-11" in context
     assert "Wednesday 2026-11-11 (today)" in context
@@ -558,7 +565,7 @@ def test_tool_definitions_are_self_contained_and_match_the_queries():
 def _run_tools(url: URL, calls: list[tuple[str, dict[str, Any]]]) -> list[ToolResult]:
     async def main() -> list[ToolResult]:
         engine = create_async_engine(url)
-        tools = CuratorTools(async_sessionmaker(engine, expire_on_commit=False), NOBODY)
+        tools = CuratorTools(async_sessionmaker(engine, expire_on_commit=False), NOBODY, CATALUNYA)
         try:
             return [await tools(name, tool_input) for name, tool_input in calls]
         finally:
@@ -626,7 +633,7 @@ def test_with_an_embedder_search_takes_a_query_and_nothing_else_changes():
 
 def test_without_an_embedder_a_query_is_invalid_input():
     result = asyncio.run(
-        CuratorTools(NoDatabase(), NOBODY)("search_events", {**SEARCH, "query": "x"})
+        CuratorTools(NoDatabase(), NOBODY, CATALUNYA)("search_events", {**SEARCH, "query": "x"})
     )
 
     assert result.is_error and "query: Extra inputs are not permitted" in result.content
@@ -644,13 +651,14 @@ def test_the_curator_is_sent_the_tools_it_runs(embed_model, sent):
         stub.client,
         NoDatabase(),
         NOBODY,
+        tenant=CATALUNYA,
         model=CHAT_SPEC,
         effort="medium",
         embed_model=embed_model,
         record_trace=None,
     )
 
-    asyncio.run(curator.turn(Conversation(conversation_context(TODAY)), "Hi"))
+    asyncio.run(curator.turn(Conversation(conversation_context(TODAY, TIMEZONE)), "Hi"))
 
     # In the same order, with no `strict` (CLAUDE.md § 5). Pydantic AI's Anthropic profile drops
     # pydantic's `title`s from the schemas, and changes nothing else.
@@ -682,6 +690,7 @@ def test_a_search_with_a_query_keeps_what_is_closest_to_it(corpus_db):
         tools = CuratorTools(
             async_sessionmaker(engine, expire_on_commit=False),
             NOBODY,
+            CATALUNYA,
             QueryEmbedder(stub.client, EMBED_SPEC),
         )
         try:
@@ -731,8 +740,10 @@ def kept(url: URL, stub: StubLlm, tools: Any, user: str, *steps: str | Point) ->
 
     async def main() -> list[Turn]:
         engine = create_async_engine(url)
-        store = ConversationStore(async_sessionmaker(engine, expire_on_commit=False))
-        curator = Curator(stub.client, tools, model=CHAT_SPEC, effort="medium")
+        store = ConversationStore(
+            async_sessionmaker(engine, expire_on_commit=False), timezone=TIMEZONE
+        )
+        curator = Curator(stub.client, tools, model=CHAT_SPEC, effort="medium", **CATALUNYA_CURATOR)
         try:
             user_id = await store.user("test", user)
             done = []
@@ -829,7 +840,9 @@ def test_a_cut_off_turn_is_completed_by_the_next_text(conversations_db):
 def test_a_conversation_ends_after_idle_hours_or_when_its_day_is_over(conversations_db):
     async def main() -> list[int]:
         engine = create_async_engine(conversations_db)
-        store = ConversationStore(async_sessionmaker(engine, expire_on_commit=False))
+        store = ConversationStore(
+            async_sessionmaker(engine, expire_on_commit=False), timezone=TIMEZONE
+        )
         try:
             user_id = await store.user("test", "expiry")
             same = [(await store.current(user_id, TODAY)).id for _ in range(2)]
@@ -843,7 +856,9 @@ def test_a_conversation_ends_after_idle_hours_or_when_its_day_is_over(conversati
                 )
             idle = (await store.current(user_id, TODAY)).id
             tomorrow = await store.current(user_id, TODAY + timedelta(days=1))
-            assert tomorrow.conversation.context == conversation_context(TODAY + timedelta(days=1))
+            assert tomorrow.conversation.context == conversation_context(
+                TODAY + timedelta(days=1), TIMEZONE
+            )
             return [*same, idle, tomorrow.id]
         finally:
             await engine.dispose()
@@ -865,7 +880,9 @@ def test_a_conversation_in_the_old_format_is_never_replayed(conversations_db):
 
     async def main() -> None:
         engine = create_async_engine(conversations_db)
-        store = ConversationStore(async_sessionmaker(engine, expire_on_commit=False))
+        store = ConversationStore(
+            async_sessionmaker(engine, expire_on_commit=False), timezone=TIMEZONE
+        )
         try:
             user_id = await store.user("test", "old-format")
             opened = await store.current(user_id, TODAY)
@@ -974,8 +991,8 @@ def test_cli_chat_rates_the_last_reply_once(chat):
 def test_the_context_lists_the_profile_with_the_ids_remember_corrects_by():
     facts = [Fact(3, "media", "Likes video art."), Fact(7, "area", "Starts from Poblenou.")]
 
-    assert "Remembered about this person: nothing yet." in conversation_context(TODAY)
-    context = conversation_context(TODAY, facts)
+    assert "Remembered about this person: nothing yet." in conversation_context(TODAY, TIMEZONE)
+    context = conversation_context(TODAY, TIMEZONE, facts)
     assert "[3] media: Likes video art.\n[7] area: Starts from Poblenou.\n</context>" in context
 
 
@@ -986,11 +1003,13 @@ def remembering(url: URL, stub: StubLlm, user: str, text: str) -> tuple[Turn, st
     async def main() -> tuple[Turn, str]:
         engine = create_async_engine(url)
         sessions = async_sessionmaker(engine, expire_on_commit=False)
-        store = ConversationStore(sessions)
+        store = ConversationStore(sessions, timezone=TIMEZONE)
         try:
             user_id = await store.user("test", user)
-            tools = CuratorTools(sessions, user_id)
-            curator = Curator(stub.client, tools, model=CHAT_SPEC, effort="medium")
+            tools = CuratorTools(sessions, user_id, CATALUNYA)
+            curator = Curator(
+                stub.client, tools, model=CHAT_SPEC, effort="medium", **CATALUNYA_CURATOR
+            )
             await store.close(user_id)
             stored = await store.current(user_id, TODAY)
             turn = await curator.turn(stored.conversation, text)
@@ -1067,10 +1086,10 @@ def test_a_correction_of_no_live_fact_is_an_error_and_writes_nothing(conversatio
     async def main() -> list[ToolResult]:
         engine = create_async_engine(conversations_db)
         sessions = async_sessionmaker(engine, expire_on_commit=False)
-        store = ConversationStore(sessions)
+        store = ConversationStore(sessions, timezone=TIMEZONE)
         try:
-            mine = CuratorTools(sessions, await store.user("test", "corrects"))
-            theirs = CuratorTools(sessions, await store.user("test", "someone else"))
+            mine = CuratorTools(sessions, await store.user("test", "corrects"), CATALUNYA)
+            theirs = CuratorTools(sessions, await store.user("test", "someone else"), CATALUNYA)
             other = json.loads((await theirs("remember", {**fact, "fact": "Theirs."})).content)
             first = json.loads((await mine("remember", fact)).content)["id"]
             await mine("remember", {**fact, "replaces": first})
@@ -1127,7 +1146,9 @@ def test_forget_leaves_no_rows_of_the_user(conversations_db):
 
     async def main() -> tuple[int, int]:
         engine = create_async_engine(conversations_db)
-        store = ConversationStore(async_sessionmaker(engine, expire_on_commit=False))
+        store = ConversationStore(
+            async_sessionmaker(engine, expire_on_commit=False), timezone=TIMEZONE
+        )
         try:
             forgotten, kept = [await store.user("test", u) for u in ("forgotten", "kept")]
             for user_id in (forgotten, kept):
@@ -1250,7 +1271,7 @@ def test_a_shared_location_opens_the_next_turn_once_and_never_reaches_the_model(
     kept(conversations_db, stub, FakeTools(), "located", "Hola", HERE, "Near me?", "And then?")
 
     first, shared, after = stub.requests
-    assert user_texts(first) == [conversation_context(TODAY), "Hola"]
+    assert user_texts(first) == [conversation_context(TODAY, TIMEZONE), "Hola"]
     assert user_texts(shared) == [LOCATION_SHARED, "Near me?"]
     assert user_texts(after) == ["And then?"]  # announced once
     for before, later in pairwise(stub.requests):
@@ -1265,7 +1286,11 @@ def test_a_location_shared_before_the_first_turn_opens_it(conversations_db):
     kept(conversations_db, stub, FakeTools(), "early", HERE, "Near me?")
 
     [request] = stub.requests
-    assert user_texts(request) == [conversation_context(TODAY), LOCATION_SHARED, "Near me?"]
+    assert user_texts(request) == [
+        conversation_context(TODAY, TIMEZONE),
+        LOCATION_SHARED,
+        "Near me?",
+    ]
     assert coordinates_in(request) == []
 
 
@@ -1275,8 +1300,12 @@ def test_a_location_shared_while_a_turn_runs_is_announced_on_the_next(conversati
 
     async def main() -> tuple[tuple[str, ...], tuple[str, ...]]:
         engine = create_async_engine(conversations_db)
-        store = ConversationStore(async_sessionmaker(engine, expire_on_commit=False))
-        curator = Curator(stub.client, FakeTools(), model=CHAT_SPEC, effort="medium")
+        store = ConversationStore(
+            async_sessionmaker(engine, expire_on_commit=False), timezone=TIMEZONE
+        )
+        curator = Curator(
+            stub.client, FakeTools(), model=CHAT_SPEC, effort="medium", **CATALUNYA_CURATOR
+        )
         try:
             user_id = await store.user("test", "midturn")
             stored = await store.current(user_id, TODAY)
@@ -1304,7 +1333,9 @@ def test_a_point_lasts_as_long_as_its_conversation(conversations_db):
 
     async def main() -> list[list[tuple[Any, ...]]]:
         engine = create_async_engine(conversations_db)
-        store = ConversationStore(async_sessionmaker(engine, expire_on_commit=False))
+        store = ConversationStore(
+            async_sessionmaker(engine, expire_on_commit=False), timezone=TIMEZONE
+        )
         try:
             user_id = await store.user("test", "lasting")
             points = []
@@ -1361,10 +1392,10 @@ def test_near_me_measures_from_the_shared_point_exactly(writable_corpus_db, monk
         engine = create_async_engine(writable_corpus_db)
         sessions = async_sessionmaker(engine, expire_on_commit=False)
         try:
-            store = ConversationStore(sessions)
+            store = ConversationStore(sessions, timezone=TIMEZONE)
             user_id = await store.user("test", "near-me")
             await store.share_location(user_id, TODAY, HERE)
-            tools = CuratorTools(sessions, user_id)
+            tools = CuratorTools(sessions, user_id, CATALUNYA)
             return [
                 await tools("search_events", {**WEEKEND, "near_me": True, **extra})
                 for extra in ({}, {"radius_km": 1}, {"near": "Poblenou"})

@@ -11,9 +11,10 @@ A person is admitted before the API does anything for them: `POST /users/{user}/
 invite code makes them a user, and every other route that names someone answers 403 `not_admitted`
 until it has, or once they are revoked (`agent/admission.py`). Only forgetting wants no admission.
 
-Two limits hold until the next midnight at the venues (`agent/limits.py`). `POST /chat` answers 429
-`daily_limit` to someone who has had `USER_TURNS_PER_DAY` turns, and 503 `budget_exhausted` to
-everyone once the day's chat has cost `CHAT_BUDGET_USD_PER_DAY`, each with a `Retry-After`.
+Two limits hold until the next midnight in the tenant's timezone (`agent/limits.py`). `POST /chat`
+answers 429 `daily_limit` to someone who has had `USER_TURNS_PER_DAY` turns, and 503
+`budget_exhausted` to everyone once the day's chat has cost `CHAT_BUDGET_USD_PER_DAY`, each with a
+`Retry-After`.
 
 `POST /chat` answers one message as Server-Sent Events, each a JSON object:
 
@@ -34,6 +35,10 @@ turn that would be one call too many in a minute takes longer instead of failing
 `PUT /users/{user}/location` keeps where the person is on their open conversation, with
 no model call. The next turn is told a location was shared, and `search_events(near_me=true)`
 measures from it; the coordinates never reach the model (`agent/location.py`).
+
+`GET /about` says whose deployment this is: the tenant's name, region and languages, and the
+branding a client shows (`tenant.py`). A chat client sets its own profile and greetings from it,
+so it names no tenant itself.
 
 `DELETE /users/{user}/profile` forgets the person: the database at once, then their
 Langfuse traces, after the response. What Langfuse does not take then is sent again by a task that
@@ -69,6 +74,7 @@ from art_curator.obs.turn_traces import (
     erase_forgotten_periodically,
     trace_recorder,
 )
+from art_curator.tenant import Branding, Tenant, get_tenant
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +87,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             "API_CLIENT_KEYS is not set: the API has no unauthenticated mode. "
             "`art_curator.cli api-key NAME` makes a client's key and its entry"
         )
+    get_tenant()  # refuses to start without TENANT_CONFIG, or with a file that is not one
     erasing = asyncio.create_task(erase_forgotten_periodically(get_sessionmaker(), settings))
     try:
         yield
@@ -110,10 +117,11 @@ app = FastAPI(
 )
 
 Sessions = Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)]
+TenantDep = Annotated[Tenant, Depends(get_tenant)]
 
 
-def get_store(sessions: Sessions) -> ConversationStore:
-    return ConversationStore(sessions)
+def get_store(sessions: Sessions, tenant: TenantDep) -> ConversationStore:
+    return ConversationStore(sessions, timezone=tenant.timezone)
 
 
 Store = Annotated[ConversationStore, Depends(get_store)]
@@ -185,6 +193,14 @@ class ProfileFact(BaseModel):
     fact: str
 
 
+class About(BaseModel):
+    name: str
+    region: str
+    languages: list[str]  # most used first
+    timezone: str  # where the day a limit resets on begins and ends
+    branding: Branding
+
+
 class Health(BaseModel):
     status: Literal["ok"]
     # The migrations the database is at, one a branch (`core`, and `graf` where the GRAF pipeline
@@ -219,6 +235,18 @@ async def health(
         database_revision=revision,
         chat_model=str(settings.chat_model),
         requests_per_minute=settings.requests_per_minute,
+    )
+
+
+@app.get("/about")
+async def about(tenant: TenantDep) -> About:
+    """Whose deployment this is, and what a client shows of it. Guarded like every route."""
+    return About(
+        name=tenant.name,
+        region=tenant.region,
+        languages=list(tenant.languages),
+        timezone=tenant.timezone,
+        branding=tenant.branding,
     )
 
 
@@ -300,14 +328,16 @@ async def chat(
     sessions: Sessions,
     llm: Annotated[LlmClient, Depends(get_paced_llm)],
     settings: Annotated[Settings, Depends(get_settings)],
+    tenant: TenantDep,
 ) -> AsyncIterable[ServerSentEvent]:
     """Answer `text` in the user's open conversation (a new one if it expired), as events."""
     try:
-        stored = await store.current(user_id, request.today or local_today())
+        stored = await store.current(user_id, request.today or local_today(tenant.timezone))
         curator = curator_for(
             llm,
             sessions,
             user_id,
+            tenant=tenant,
             model=settings.chat_model,
             effort=settings.chat_effort,
             embed_model=settings.embed_model,
@@ -349,12 +379,12 @@ async def feedback(
 
 @app.put("/users/{user}/location", status_code=status.HTTP_204_NO_CONTENT)
 async def share_location(
-    user_id: AdmittedPathUser, request: LocationRequest, store: Store
+    user_id: AdmittedPathUser, request: LocationRequest, store: Store, tenant: TenantDep
 ) -> Response:
     """Keep where the user is on their open conversation (a new one if it expired), replacing
     any location shared before; it goes when the conversation ends. No model call."""
     point = Point(lat=request.lat, lon=request.lon)
-    await store.share_location(user_id, request.today or local_today(), point)
+    await store.share_location(user_id, request.today or local_today(tenant.timezone), point)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

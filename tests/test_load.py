@@ -28,6 +28,7 @@ from art_curator.ingest.load import (
     report_lines,
 )
 from tests.db import alembic_config, run_sql
+from tests.tenants import HARBOUR_FILE
 
 POLICY = LoadPolicy(owner_descriptions=False, currency="EUR")
 OWNER_POLICY = LoadPolicy(owner_descriptions=True, currency="EUR")
@@ -409,10 +410,27 @@ def test_cli_load_refuses_a_batch_that_does_not_parse(run, db, content):
     assert "Nothing written." in result.output
 
 
-def test_cli_load_refuses_owner_text_under_the_default_settings(run, db, monkeypatch):
-    monkeypatch.setenv("OWNER_DESCRIPTIONS", "false")
-    _clear_caches()
+def test_cli_load_refuses_owner_text_under_the_catalunya_tenant(run, db):
+    """conftest's TENANT_CONFIG is Catalunya's, which takes no owner text."""
     result = run(_batch([_item("i1", description="Ours.", description_origin="owner")]))
     assert result.exit_code == 1
     assert "Nothing was loaded." in result.output
+    assert _rows(db, "SELECT count(*) FROM venues") == [(0,)]
+
+
+def test_cli_load_takes_owner_text_under_a_tenant_that_owns_its_texts(run, db, monkeypatch):
+    monkeypatch.setenv("TENANT_CONFIG", str(HARBOUR_FILE))
+    _clear_caches()
+    result = run(_batch([_item("i1", description="Ours.", description_origin="owner")]))
+    assert result.exit_code == 0, result.output
+    assert _rows(db, "SELECT description, description_origin FROM items") == [("Ours.", "owner")]
+
+
+def test_cli_load_refuses_to_guess_the_tenant(run, db, monkeypatch):
+    monkeypatch.setenv("TENANT_CONFIG", "")
+    _clear_caches()
+    result = run(_batch())
+    assert result.exit_code == 1
+    assert result.output.startswith("FAIL: TENANT_CONFIG is not set")
+    assert "Nothing written." in result.output
     assert _rows(db, "SELECT count(*) FROM venues") == [(0,)]

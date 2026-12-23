@@ -73,8 +73,7 @@ from pydantic_core import to_json
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from art_curator import contract, mcp_server
-from art_curator.agent.tools import TOOL_DEFINITIONS, CuratorTools, ToolResult
-from art_curator.config import Settings
+from art_curator.agent.tools import CuratorTools, ToolResult
 from art_curator.db.models import Base
 from art_curator.eval import retrieval
 from art_curator.ingest import embedding
@@ -87,9 +86,11 @@ from art_curator.pipelines.graf.eval_extraction import GoldItem, GoldPage, GoldS
 from art_curator.pipelines.graf.extract import MAX_SHARED_WORDS, longest_shared_run
 from art_curator.pipelines.graf.models import GrafBase
 from art_curator.queries.events import MAX_HYDRATE
+from art_curator.tenant import Tenant
 from tests.corpus import LINK_MARKER, LISTING_URL, PAGE_MARKER, call_tools, list_tools
 from tests.db import run_sql
 from tests.llm_stub import StubLlm
+from tests.tenants import CATALUNYA, TOOL_DEFINITIONS
 
 TESTS = Path(__file__).parent
 # Every `fixtures/` folder under tests/: the GRAF pipeline's today, a later pipeline's too.
@@ -275,8 +276,10 @@ def test_the_loader_refuses_owner_text_where_the_deployment_takes_none():
 
 
 def test_a_deployment_takes_no_owner_text_unless_it_says_so():
-    """Catalunya's data is GRAF's and venue sites': the default must be the safe one."""
-    assert Settings.model_fields["owner_descriptions"].default is False
+    """A tenant file that does not say so takes none (the safe default), and Catalunya's says
+    false: its data is GRAF's and venue sites', not ours."""
+    assert Tenant.model_fields["owner_descriptions"].default is False
+    assert CATALUNYA.owner_descriptions is False
 
 
 def test_models_carry_no_third_party_prose():
@@ -799,7 +802,7 @@ def test_no_agent_tool_returns_page_text(corpus_db):
 
     async def main() -> list[ToolResult]:
         engine = create_async_engine(corpus_db)
-        tools = CuratorTools(async_sessionmaker(engine, expire_on_commit=False), user_id=0)
+        tools = CuratorTools(async_sessionmaker(engine, expire_on_commit=False), 0, CATALUNYA)
         try:
             return [await tools(name, args) for name, args in calls]
         finally:

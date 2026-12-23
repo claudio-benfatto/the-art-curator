@@ -1,0 +1,48 @@
+# The Catalunya deployment (ADR 0004): TENANT_CONFIG=tenants/catalunya.yaml.
+# Its data is GRAF's listings and twenty venues' own sites, through the GRAF pipeline
+# (`pipelines/graf/`). The system prompt and tool descriptions rendered from this file are the
+# P3/P4 curator's, byte for byte: tests/test_tenant.py compares them with tests/snapshots/catalunya/.
+# A change here changes what the model is sent, so it is a prompt change: rerun eval-curation.
+
+name: The Art Curator
+region: Catalunya
+timezone: Europe/Madrid
+languages: [ca, es, en]
+
+# "You are The Art Curator, <guide>. You help one person decide what to go and see."
+guide: >-
+  a guide to contemporary art in Catalunya: exhibitions, openings, talks and other art events,
+  mostly in Barcelona
+
+coverage:
+  scope: >-
+    The records follow about twenty venues closely, with summaries of their shows, and the rest of
+    Catalunya through GRAF's listings, which carry facts but no description.
+  gaps: >-
+    The records hold no opening hours and nothing about access, and prices only for GRAF listings.
+
+places:
+  kinds: a barri, district, town or venue
+  within_example: Canyelles, Garraf
+  area_example: Poblenou
+  venue_example: the MACBA
+
+branding:
+  short_description: >-
+    Exhibitions and art events in Catalunya, chosen for your taste. Invite only.
+  description: >-
+    The Art Curator suggests exhibitions, openings, talks and other art events in Catalunya, chosen
+    for your taste and nearest first from where you'll be. It is a private bot: you need an invite
+    link to talk to it.
+  welcome: Hello! I'm The Art Curator, for exhibitions and art events in Catalunya.
+  help: |-
+    Ask me what to see: today, this weekend, near a place, in a medium you like. Share your location (📎 → Location) and I can look near you. I remember what you tell me about your taste; 👍/👎 under a reply tells me how it did.
+
+    /new starts a new conversation
+    /profile shows what I remember about you
+    /forget deletes that and every conversation
+
+# GRAF's and the venue sites' texts are not ours (ADR 0005): the loader refuses any `owner`
+# description.
+owner_descriptions: false
+currency: EUR

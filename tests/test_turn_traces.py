@@ -28,6 +28,7 @@ from art_curator.obs.turn_traces import (
 from tests.db import alembic_config, run_sql
 from tests.langfuse_stub import LangfuseStub, exporting_to
 from tests.llm_stub import ChatStub
+from tests.tenants import CATALUNYA_CURATOR, TIMEZONE
 from tests.test_agent import CHAT_SPEC, TODAY, FakeTools
 
 SETTINGS = exporting_to(Settings(_env_file=None))
@@ -87,9 +88,14 @@ def test_a_trace_is_recorded_before_the_model_is_called():
         requests_sent.append((trace_id, len(stub.requests)))
 
     curator = Curator(
-        stub.client, FakeTools(), model=CHAT_SPEC, effort="medium", record_trace=record
+        stub.client,
+        FakeTools(),
+        model=CHAT_SPEC,
+        effort="medium",
+        record_trace=record,
+        **CATALUNYA_CURATOR,
     )
-    turn = asyncio.run(curator.turn(Conversation(conversation_context(TODAY)), "Hola"))
+    turn = asyncio.run(curator.turn(Conversation(conversation_context(TODAY, TIMEZONE)), "Hola"))
 
     assert requests_sent == [(turn.trace_id, 0)]
 
@@ -101,9 +107,14 @@ def test_a_trace_that_cannot_be_recorded_never_reaches_the_model(db):
     async def main(sessions: async_sessionmaker[AsyncSession]) -> None:
         record = trace_recorder(sessions, 10**9, SETTINGS)
         curator = Curator(
-            stub.client, FakeTools(), model=CHAT_SPEC, effort="medium", record_trace=record
+            stub.client,
+            FakeTools(),
+            model=CHAT_SPEC,
+            effort="medium",
+            record_trace=record,
+            **CATALUNYA_CURATOR,
         )
-        await curator.turn(Conversation(conversation_context(TODAY)), "Hola")
+        await curator.turn(Conversation(conversation_context(TODAY, TIMEZONE)), "Hola")
 
     with pytest.raises(IntegrityError):
         with_sessions(db, main)

@@ -46,6 +46,8 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgresql+asyncpg://art_curator:art_curator@localhost:5432/art_curator
+      # `pipeline graf load` loads under the tenant's policy (owner_descriptions, currency).
+      TENANT_CONFIG: tenants/catalunya.yaml
       # Inputs go through env, never interpolated into a script. Empty on pull_request.
       DEEP_OCCURRENCES: ${{ inputs.deep_occurrences }}
     steps:

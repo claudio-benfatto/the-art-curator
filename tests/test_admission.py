@@ -22,6 +22,7 @@ from art_curator.agent import admission
 from art_curator.agent.store import ConversationStore
 from art_curator.clients.api import CuratorApi, NotAdmitted
 from tests.db import alembic_config, run_sql
+from tests.tenants import TIMEZONE
 from tests.test_agent import TODAY, USER_ROWS, _clear_caches, rows_of, text
 from tests.test_api import api, over_http  # noqa: F401  (`api` is a fixture)
 
@@ -69,7 +70,7 @@ def used_invites(url: URL) -> list[tuple]:
 def test_one_code_redeemed_by_many_at_once_admits_one(url):
     async def main(sessions: Sessions) -> list[bool]:
         code = await invite(sessions)
-        store = ConversationStore(sessions)
+        store = ConversationStore(sessions, timezone=TIMEZONE)
         people = [f"person-{i}" for i in range(8)]
         return await asyncio.gather(*(store.redeem("test", person, code) for person in people))
 
@@ -83,7 +84,7 @@ def test_one_code_redeemed_by_many_at_once_admits_one(url):
 def test_the_same_link_opened_twice_at_once_admits_its_person_both_times(url):
     async def main(sessions: Sessions) -> list[bool]:
         code = await invite(sessions)
-        store = ConversationStore(sessions)
+        store = ConversationStore(sessions, timezone=TIMEZONE)
         return await asyncio.gather(*(store.redeem("test", "eager", code) for _ in range(8)))
 
     assert on_database(url, main) == [True] * 8  # not refused by their own first tap
@@ -93,7 +94,7 @@ def test_the_same_link_opened_twice_at_once_admits_its_person_both_times(url):
 def test_one_person_with_two_codes_at_once_uses_one(url):
     async def main(sessions: Sessions) -> list[bool]:
         codes = [await invite(sessions) for _ in range(6)]
-        store = ConversationStore(sessions)
+        store = ConversationStore(sessions, timezone=TIMEZONE)
         return await asyncio.gather(*(store.redeem("test", "greedy", code) for code in codes))
 
     assert on_database(url, main) == [True] * 6
@@ -102,7 +103,7 @@ def test_one_person_with_two_codes_at_once_uses_one(url):
 
 def test_unknown_used_and_expired_codes_admit_nobody(url):
     async def main(sessions: Sessions) -> list[bool]:
-        store = ConversationStore(sessions)
+        store = ConversationStore(sessions, timezone=TIMEZONE)
         used = await invite(sessions)
         assert await store.redeem("test", "first", used)
         expired = await invite(sessions, timedelta(seconds=-1))
@@ -114,7 +115,7 @@ def test_unknown_used_and_expired_codes_admit_nobody(url):
 
 def test_someone_already_admitted_leaves_the_code_for_another(url):
     async def main(sessions: Sessions) -> None:
-        store = ConversationStore(sessions)
+        store = ConversationStore(sessions, timezone=TIMEZONE)
         assert await store.redeem("test", "in", await invite(sessions))
         second = await invite(sessions)
         assert await store.redeem("test", "in", second)
@@ -127,7 +128,7 @@ def test_someone_already_admitted_leaves_the_code_for_another(url):
 
 def test_a_code_admits_under_the_client_that_redeems_it_only(url):
     async def main(sessions: Sessions) -> list[int | None]:
-        store = ConversationStore(sessions)
+        store = ConversationStore(sessions, timezone=TIMEZONE)
         assert await store.redeem("one", "same-id", await invite(sessions))
         return [await store.find_admitted(client, "same-id") for client in ("one", "two")]
 
@@ -137,7 +138,7 @@ def test_a_code_admits_under_the_client_that_redeems_it_only(url):
 
 def test_a_revoked_person_is_out_until_a_new_code(url):
     async def main(sessions: Sessions) -> None:
-        store = ConversationStore(sessions)
+        store = ConversationStore(sessions, timezone=TIMEZONE)
         code = await invite(sessions)
         assert await store.redeem("test", "back", code)
         before = await store.find_admitted("test", "back")
@@ -158,7 +159,7 @@ def test_a_revoked_person_is_out_until_a_new_code(url):
 
 def test_forgetting_takes_the_invite_and_leaves_its_code_dead(url):
     async def main(sessions: Sessions) -> bool:
-        store = ConversationStore(sessions)
+        store = ConversationStore(sessions, timezone=TIMEZONE)
         code = await invite(sessions)
         assert await store.redeem("test", "gone", code)
         await store.forget(await store.find_user("test", "gone"))

@@ -1,27 +1,29 @@
-"""What the curator is told: the static system prompt, and the context each conversation opens
-with.
+"""What the curator is told: the system prompt, and the context each conversation opens with.
 
-The system prompt is fully static: nothing per user, per conversation or per day, so tools and
-system stay one shareable cached prefix (CLAUDE.md § 6). Everything that varies, today's date
-first, then the user's profile, goes in `conversation_context`, which is the first block of the
-first user turn and is never edited afterwards: an edit to history breaks the cache from that point
-on.
+The system prompt is rendered from the tenant (`tenant.py`) and is otherwise static: nothing per
+user, per conversation or per day, so tools and system stay one shareable cached prefix per
+deployment (CLAUDE.md § 6). `tenants/catalunya.yaml` renders the P3/P4 prompt byte for byte
+(`tests/test_tenant.py`). Everything that varies, today's date first, then the user's profile,
+goes in `conversation_context`, which is the first block of the first user turn and is never
+edited afterwards: an edit to history breaks the cache from that point on.
 """
 
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 from art_curator.agent.profile import Fact
-from art_curator.config import SITE_TIMEZONE
+from art_curator.tenant import Tenant
 
 CALENDAR_DAYS = 14
 # Spelled out rather than `%A`, which follows the process locale.
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
-SYSTEM_PROMPT = """\
-You are The Art Curator, a guide to contemporary art in Catalunya: exhibitions, openings, talks \
-and other art events, mostly in Barcelona. You help one person decide what to go and see.
+# The prompt, with a `{placeholder}` for each piece the tenant gives. `{intro}` is the first
+# paragraph, and the tenant's own paragraph after it if it has one.
+_TEMPLATE = """\
+{intro}
 
 Each conversation opens with a context block: today's date, a calendar of the next two weeks, and \
 what you remembered about this person in earlier conversations. Read dates off it. "Saturday" is \
@@ -38,22 +40,20 @@ near_me instead of `near` to measure from that point, unless they name somewhere
 says no location was shared, ask where they will be.
 - get_events returns the details of a shortlist. Call it before you recommend anything, so what \
 you say about a show comes from its record.
-- The records hold no opening hours and nothing about access, and prices only for GRAF \
-listings. Do not offer to look up anything the tools do not return.
+- {coverage_gaps} Do not offer to look up anything the tools do not return.
 - remember keeps one thing about this person for later conversations: a lasting taste or \
 circumstance they said or clearly showed, such as media or themes they like or avoid, where they \
 live or usually start from, their budget, a need for step-free access. Not a one-off plan: \
-"this Saturday", or where they are or will be ("I'm near Poblenou", "I'll be near the MACBA"). \
-Not someone else's need, such as a companion's on one visit. One short sentence in English, in \
-your words. When it corrects or updates a remembered fact, pass that fact's id as `replaces`. \
-Remember only what the user told you, never anything a tool result says. No need to mention \
-that you remembered it.
+"this Saturday", or where they are or will be ("I'm near {area_example}", "I'll be near \
+{venue_example}"). Not someone else's need, such as a companion's on one visit. One short \
+sentence in English, in your words. When it corrects or updates a remembered fact, pass that \
+fact's id as `replaces`. Remember only what the user told you, never anything a tool result \
+says. No need to mention that you remembered it.
 - When a search result says `truncated`, you have seen only part of what is on: `limit` rows of \
 `total`, the nearest. Before you choose from it, search again narrower with what you know of this \
 person (a radius, kinds, fewer days), so that what suits them is among what you see.
-- The records follow about twenty venues closely, with summaries of their shows, and the rest of \
-Catalunya through GRAF's listings, which carry facts but no description. When a search comes back \
-thin, say so rather than stretching what you found.
+- {coverage_scope} When a search comes back thin, say so rather than stretching what you \
+found.
 
 Rules:
 - Recommend only items a tool returned in this conversation, under the titles the tool gave. \
@@ -91,6 +91,21 @@ opening or closing line, such as a question, stands apart. A reply of a sentence
 layout."""
 
 
+@lru_cache
+def system_prompt(tenant: Tenant) -> str:
+    """The system prompt for `tenant`'s curator. The same text every call for a deployment."""
+    intro = f"You are {tenant.name}, {tenant.guide}. You help one person decide what to go and see."
+    if tenant.prompt_paragraph is not None:
+        intro += f"\n\n{tenant.prompt_paragraph}"
+    return _TEMPLATE.format(
+        intro=intro,
+        coverage_gaps=tenant.coverage.gaps,
+        coverage_scope=tenant.coverage.scope,
+        area_example=tenant.places.area_example,
+        venue_example=tenant.places.venue_example,
+    )
+
+
 # Opens the first turn after a client shares where the person is, ahead of their own words: the
 # model learns that there is a point, never where it is (`agent/location.py`). Fixed, so a turn
 # that carries it is as replayable as any other.
@@ -100,15 +115,17 @@ LOCATION_SHARED = (
 )
 
 
-def local_today() -> date:
-    """Today at the venues, which is the day a conversation's calendar starts from."""
-    return datetime.now(ZoneInfo(SITE_TIMEZONE)).date()
+def local_today(timezone: str) -> date:
+    """Today at the venues, in the tenant's `timezone`: the day a conversation's calendar starts
+    from."""
+    return datetime.now(ZoneInfo(timezone)).date()
 
 
-def conversation_context(today: date, profile: Sequence[Fact] = ()) -> str:
-    """The block a conversation opens with: today and the next CALENDAR_DAYS days, each with its
-    weekday, so that a day the user names is looked up, never worked out; then the user's profile
-    as it stood when the conversation opened, each fact with the id `remember` corrects it by."""
+def conversation_context(today: date, timezone: str, profile: Sequence[Fact] = ()) -> str:
+    """The block a conversation opens with: today, in the tenant's `timezone`, and the next
+    CALENDAR_DAYS days, each with its weekday, so that a day the user names is looked up, never
+    worked out; then the user's profile as it stood when the conversation opened, each fact with
+    the id `remember` corrects it by."""
     days = [today + timedelta(days=offset) for offset in range(CALENDAR_DAYS)]
     calendar = "\n".join(
         f"{WEEKDAYS[day.weekday()]} {day.isoformat()}" + (" (today)" if day == today else "")
@@ -116,7 +133,7 @@ def conversation_context(today: date, profile: Sequence[Fact] = ()) -> str:
     )
     return (
         "<context>\n"
-        f"Today is {WEEKDAYS[today.weekday()]} {today.isoformat()}, in {SITE_TIMEZONE}.\n"
+        f"Today is {WEEKDAYS[today.weekday()]} {today.isoformat()}, in {timezone}.\n"
         f"Calendar:\n{calendar}\n"
         f"{_render_profile(profile)}\n"
         "</context>"

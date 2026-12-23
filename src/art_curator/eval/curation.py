@@ -1,11 +1,12 @@
 """Score the curator over scripted conversations (PLAN.md § 8, P3).
 
-The scenarios, `eval/gold/curation.yaml`, are conversations a person wrote: who is asking
-(`persona`), what the curator remembers of them before it starts (`profile`), and what they say,
-turn by turn. With each turn go its **hard constraints**: the dates, area, price and kinds of
-thing the user asked for. Dates are relative ("saturday", "today+13") and resolved against the
-day the eval runs. A scenario never names a show: expected answers rot as shows close, and
-constraints do not.
+The scenarios are conversations a person wrote, one file per tenant: Catalunya's are
+`eval/gold/curation.yaml`, the default, and another tenant's are named with `--gold`. Each gives
+who is asking (`persona`), what the curator remembers of them before it starts (`profile`), and
+what they say, turn by turn. With each turn go its **hard constraints**: the dates, area, price
+and kinds of thing the user asked for. Dates are relative ("saturday", "today+13") and resolved
+against the day the eval runs. A scenario never names a show: expected answers rot as shows
+close, and constraints do not.
 
 This module is pure: the scenarios, what a turn's messages say the tools returned, which of those
 items the reply names, and the report. Running the conversations, checking the constraints in SQL
@@ -51,7 +52,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from importlib.resources import files
@@ -368,7 +369,7 @@ def scenario_places(scenarios: Sequence[Scenario]) -> list[str]:
 
 
 def load_scenarios(text: str | None = None) -> Scenarios:
-    """Parse the scenarios (the committed file unless `text` is given)."""
+    """Parse the scenarios (Catalunya's committed file unless `text` is given)."""
     if text is None:
         text = files("art_curator.eval").joinpath(SCENARIOS_FILE).read_text(encoding="utf-8")
     return Scenarios.model_validate(yaml.safe_load(text) or {})
@@ -677,6 +678,7 @@ class RunInfo:
     judge_model: str | None  # None when the judge was not asked
     embed_model: ModelSpec | None = None  # semantic ranking's model; None: the filters alone
     per_minute: int | None = None  # calls a minute to one model it was paced to; None: unpaced
+    region: str = field(kw_only=True)  # the tenant's: whose art scene the reader knows
 
     @property
     def ranking(self) -> str:
@@ -875,7 +877,8 @@ def transcript(info: RunInfo, runs: Sequence[ScenarioRun]) -> str:
         f" · {info.ranking}",
         "",
         "For each scenario, read the conversation and mark it sensible or not: would a person "
-        "who knows the Barcelona art scene be glad of these answers? The P3 bar is four in five.",
+        f"who knows the art scene in {info.region} be glad of these answers? The P3 bar is four "
+        "in five.",
         "",
     ]
     for run in runs:

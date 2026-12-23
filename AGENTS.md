@@ -16,7 +16,7 @@ These are not style preferences. Violating any of them breaks a decision that wa
 
 What prose may be stored depends on who owns it (ADR 0005). A tenant's own texts are theirs to give; GRAF's descriptive text and venue-site prose are copyrighted by others; facts are nobody's.
 
-- **The canonical tables** (`venues`, `items`, `occurrences`, `places`) hold facts and short labels, and one column of prose: `items.description`, whose `description_origin` says whose it is. `owner` is the tenant's own text, stored, embedded and shown as given, and only where `OWNER_DESCRIPTIONS` is true; the loader refuses it elsewhere, and Catalunya runs false. `generated` is our summary of text we do not own. `attributes` hold short values only (`contract.py`).
+- **The canonical tables** (`venues`, `items`, `occurrences`, `places`) hold facts and short labels, and one column of prose: `items.description`, whose `description_origin` says whose it is. `owner` is the tenant's own text, stored, embedded and shown as given, and only where the tenant config's `owner_descriptions` is true; the loader refuses it elsewhere, and Catalunya runs false. `generated` is our summary of text we do not own. `attributes` hold short values only (`contract.py`).
 - **A pipeline never marks third-party text `owner`.** Onboarding a tenant includes their confirmation that they own what they send.
 - Exhibition/event **titles are persisted** — they are needed as dedup identifiers. Explicitly decided, not an oversight.
 - `tests/test_no_verbatim.py` enforces both halves. Do not skip or weaken it.
@@ -103,7 +103,7 @@ Account notes for Terraform (Smoke after IAM changes, the quota): `.claude/rules
 
 Python 3.12+, FastAPI, SQLAlchemy 2.0 + Alembic, Postgres 16 + PostGIS + pgvector, `anthropic[bedrock]` + `boto3` for models, `pydantic-settings` for config, Terraform for AWS infra, `typer` for the CLI, `httpx2` + `trafilatura` for crawling (`httpx2`, not `httpx`: it is what `anthropic` already pins), `python-telegram-bot` for the client, OpenTelemetry + Langfuse for tracing, `pytest`. Docker Compose for local infra through P3; AWS (RDS/Aurora) after. Keep Postgres behind a connection string so the move is a config change.
 
-- All configuration through `config.py` / env. No hardcoded model IDs or endpoints. Prices live in `pricing.yaml`.
+- All configuration through `config.py` / env. No hardcoded model IDs or endpoints. Prices live in `pricing.yaml`. What is the tenant's (name, timezone, prompt text, bot branding, `owner_descriptions`) lives in the YAML file `TENANT_CONFIG` names (`tenant.py`), never in code: `tenants/catalunya.yaml` renders the P3 prompt byte for byte (`tests/test_tenant.py`).
 - Async throughout the request path; the ingest CLI may be sync where it's simpler.
 - Crawl politely: descriptive User-Agent, per-host delay, honour `robots.txt` via `urllib.robotparser`, cap ~8 pages per venue.
 - Skip extraction when `content_hash` is unchanged. Re-extracting unchanged pages is the main avoidable cost.
@@ -134,7 +134,7 @@ uv run python -m art_curator.cli eval-retrieval     # score the embedding candid
 uv run python -m art_curator.cli pipeline graf eval-extraction  # score extraction + discovery against the gold set (model calls); --venue
 uv run python -m art_curator.cli pipeline graf eval-extraction --draft FILE  # unconfirmed labels for the pages not labelled yet
 uv run python -m art_curator.cli pipeline graf eval-extraction --judge  # also check every summary against its page (JUDGE_MODEL)
-uv run python -m art_curator.cli eval-curation      # scripted conversations through the curator, scored (model calls); --scenario, --effort, --model, --semantic/--filters, --arm, --today, --no-judge, --transcript
+uv run python -m art_curator.cli eval-curation      # scripted conversations through the curator, scored (model calls); --gold FILE (default: Catalunya's), --scenario, --effort, --model, --semantic/--filters, --arm, --today, --no-judge, --transcript
 uv run python -m art_curator.cli chat               # talk to the curator; resumes the open conversation; /new, /good, /bad, /profile, /forget; --user, --today, --at LAT,LON
 uv run python -m art_curator.cli chat --api http://127.0.0.1:8000  # the same conversation over HTTP, streamed; CLI_API_KEY
 uv run python -m art_curator.cli api-key NAME       # a new key for one client of the API, and its API_CLIENT_KEYS entry; stores nothing
@@ -155,7 +155,7 @@ docker compose up -d                                # full stack incl. api + bot
 
 ## Current state
 
-- **Phases.** P0 to P4 are done; P3 was signed off 2026-12-03, with 9 of 10 scenarios judged sensible by a person, and P4, the Telegram bot, on 2026-12-14. P5 is under way (`docs/phases/p5.md`): a single-tenant core fed by ingestion pipelines, with GRAF as the first, and owner-supplied texts allowed (ADR 0004, ADR 0005; § 1 rewritten in PR 44, § 3's pipeline boundary in PR 45). Since PR 45 the GRAF code is a pipeline (`pipelines/graf/`), and `pipeline graf load` fills the canonical tables from its `graf` schema. Since PR 46 chat serves from the canonical tables, with one id space (`e:<occurrence id>`), so an instance must have run `pipeline graf load` before it serves. `build_itinerary` is P6. P3 was the real checkpoint: if the curator isn't good over 20 venues of data, scaling to 158 won't fix it.
+- **Phases.** P0 to P4 are done; P3 was signed off 2026-12-03, with 9 of 10 scenarios judged sensible by a person, and P4, the Telegram bot, on 2026-12-14. P5 is under way (`docs/phases/p5.md`): a single-tenant core fed by ingestion pipelines, with GRAF as the first, and owner-supplied texts allowed (ADR 0004, ADR 0005; § 1 rewritten in PR 44, § 3's pipeline boundary in PR 45). Since PR 45 the GRAF code is a pipeline (`pipelines/graf/`), and `pipeline graf load` fills the canonical tables from its `graf` schema. Since PR 46 chat serves from the canonical tables, with one id space (`e:<occurrence id>`), so an instance must have run `pipeline graf load` before it serves. Since PR 47 a deployment needs `TENANT_CONFIG`, and the bot takes its branding from `GET /about`. `build_itinerary` is P6. P3 was the real checkpoint: if the curator isn't good over 20 venues of data, scaling to 158 won't fix it.
 - **Chat** runs on Opus 4.6 via InvokeModel at effort `medium`, and the loop keeps its cap of 4. Semantic ranking is built but off: `EMBED_MODEL` stays blank, since the A/B showed no gain.
 - **Bedrock access is partly blocked.** Opus 5 and every Mantle call are refused for this account. Nothing we can configure, so don't spend time on it. Switching back is `CHAT_MODEL` plus the Terraform `chat_model_id`.
 - **Opus 4.6 allows 5 requests a minute** on this account, and one turn can make 5 calls. The model-calling commands pace to `REQUESTS_PER_MINUTE`. Raising it is an AWS support case, not Terraform.

@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from art_curator.db.session import get_sessionmaker
 from art_curator.queries import events as q
+from art_curator.tenant import get_tenant
 
 INSTRUCTIONS = """\
 Read-only views of The Art Curator's canonical tables, what the curator itself searches: venues,
@@ -158,7 +159,7 @@ async def llm_costs(
 ) -> list[q.CostRow]:
     """Recorded model calls by purpose and model: calls, errors, tokens (cache included) and
     cost in USD, costliest first."""
-    return await _read(q.llm_costs, since=since, purpose=purpose)
+    return await _read(q.llm_costs, timezone=get_tenant().timezone, since=since, purpose=purpose)
 
 
 if __name__ == "__main__":

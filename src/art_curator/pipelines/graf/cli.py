@@ -33,8 +33,10 @@ from art_curator.ingest.load import (
     EmbedOutcome,
     LoadPolicy,
     LoadReport,
+    TenantConfigError,
     embed_after_load,
     report_lines,
+    tenant_policy,
 )
 from art_curator.ingest.load import load as load_batch
 from art_curator.llm.client import get_llm_client, trace_spend
@@ -77,8 +79,11 @@ def load(
     as it is for a refused embedding call. A second run over unchanged tables changes nothing and
     calls no model.
     """
-    settings = get_settings()
-    policy = LoadPolicy(owner_descriptions=settings.owner_descriptions, currency=settings.currency)
+    try:
+        policy = tenant_policy()
+    except TenantConfigError as exc:
+        typer.echo(f"FAIL: {exc}\nNothing written.")
+        raise typer.Exit(1) from exc
     try:
         built, reports, embedded = asyncio.run(_load(policy, dry_run=dry_run))
     except ContentPolicyError as exc:
