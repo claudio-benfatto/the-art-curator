@@ -246,7 +246,7 @@ class User(Base):
     external_id: Mapped[str]
     created_at: Mapped[datetime] = set_on_insert()
     revoked_at: Mapped[datetime | None]
-    # How many turns they began on `turns_day`, a day in SITE_TIMEZONE (`agent/limits.py`).
+    # How many turns they began on `turns_day`, a day in the tenant's timezone (`agent/limits.py`).
     turns_day: Mapped[date | None]
     turns_today: Mapped[int] = mapped_column(server_default=text("0"))
     # Their own cap on turns a day, set with `cli user limit`; NULL is USER_TURNS_PER_DAY.
@@ -291,7 +291,7 @@ class Conversation(Base):
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     context: Mapped[str]  # the first block of the first user turn (`agent/prompt.py`)
-    day: Mapped[date]  # today, in SITE_TIMEZONE, when it opened: where the calendar starts
+    day: Mapped[date]  # today, in the tenant's timezone, when it opened: where the calendar starts
     # When the last saved turn began; at first, when the conversation opened.
     last_turn_at: Mapped[datetime] = mapped_column(server_default=func.now())
     ended_at: Mapped[datetime | None]
