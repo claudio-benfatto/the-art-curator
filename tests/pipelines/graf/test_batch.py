@@ -97,6 +97,20 @@ def test_the_window_and_the_twins_leave_out_what_they_left_out_before(built):
     assert built.graf.mode == "snapshot"
 
 
+def test_a_show_with_no_date_is_no_twin(writable_graf_corpus_db):
+    """It gets no occurrence, so GRAF's dated listings are the only way search can list it."""
+    run_sql(
+        writable_graf_corpus_db,
+        "UPDATE graf.exhibitions SET start_date = NULL, end_date = NULL WHERE title = 'Prova U'",
+    )
+
+    undated = _build(writable_graf_corpus_db)
+
+    assert _items(undated.venue_sites)["exhibition-1"].occurrences == []
+    assert {"9001", "9003"} <= set(_items(undated.graf))
+    assert undated.twins == 0
+
+
 def test_a_graf_event_maps_onto_the_contract(built):
     items = _items(built.graf)
     fira, nit = items["9002"], items["9004"]

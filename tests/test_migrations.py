@@ -87,7 +87,7 @@ def test_a_new_tenant_has_no_graf_table(fresh_database):
 
         assert _names(url, TABLES) == CORE_TABLES
         assert not _names(url, SCHEMAS)
-        assert _names(url, VERSIONS) == {"core_0002"}
+        assert _names(url, VERSIONS) == {"core_0003"}
         assert _diffs(url, Base.metadata) == []
 
 
@@ -304,3 +304,33 @@ def test_chat_limits_start_from_nothing_and_eval_chat_is_a_purpose(fresh_databas
         run_sql(url, eval_call)
         with pytest.raises(IntegrityError):
             command.downgrade(cfg, "0015")
+
+
+def test_the_cutover_ends_open_conversations(fresh_database):
+    """core_0003: every open conversation is ended with its point dropped, an ended one keeps its
+    end, and the messages stay."""
+    with fresh_database() as url:
+        cfg = alembic_config(url)
+        command.upgrade(cfg, "core_0002")
+        run_sql(
+            url,
+            "INSERT INTO users (client, external_id) VALUES ('test', 'u')",
+            "INSERT INTO conversations (user_id, context, day, location, located_at) "
+            "SELECT id, 'ctx', DATE '2026-12-20', "
+            "ST_GeogFromText('SRID=4326;POINT(2.17 41.38)'), now() FROM users",
+            "INSERT INTO conversations (user_id, context, day, ended_at) "
+            "SELECT id, 'ctx', DATE '2026-12-16', TIMESTAMPTZ '2026-12-16 20:00+01' FROM users",
+            "INSERT INTO messages (conversation_id, position, role, format, content) "
+            "SELECT id, 0, 'user', 'pydantic-ai', '{}' FROM conversations",
+        )
+
+        command.upgrade(cfg, "core_0003")
+
+        [conversations, messages] = run_sql(
+            url,
+            "SELECT ended_at IS NOT NULL, ended_at = TIMESTAMPTZ '2026-12-16 20:00+01', "
+            "location IS NULL, located_at IS NULL FROM conversations ORDER BY id",
+            "SELECT count(*) FROM messages",
+        )
+        assert conversations == [(True, False, True, True), (True, True, True, True)]
+        assert messages == [(2,)]

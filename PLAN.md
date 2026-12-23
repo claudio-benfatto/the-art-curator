@@ -197,7 +197,7 @@ Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p
 - **GRAF coverage** — 414 of 570 terms join no profile, so have no URL; 23 of 146 URL-bearing profiles join no term (mostly festivals/associations, but also `Galeria N2` ↔ `N2 Galeria`, `Fundació Vila Casas` ↔ `Museu Can Framis`). No pilot affected; an alias table if P2 needs them. Only 1 joined venue is Instagram-only.
 - **The join is partly heuristic and recomputed each run** — 28 containment joins, and a GRAF rename can silently move a URL between venues. The `sync-graf` report lists both for review.
 - **A second user on a 5-a-minute quota** — the bot is the first client that can run two turns at once, and one turn can make 5 calls. P4 paces the API's calls instead of letting the sixth fail, so a busy minute means a slow reply, not an error. More users means an AWS quota case (CLAUDE.md, Current state).
-- **Moving the live Catalunya instance** (P5, PR 48) — its GRAF snapshot history cannot be fetched again. The transition is a migration plus a pipeline run, checked by reconciling counts in SQL and rerunning the P3 scenarios before the old query path goes; back up the database first.
+- ~~**Moving the live Catalunya instance**~~ (P5, PR 48; done 2026-12-23, every check reconciled) — its GRAF snapshot history cannot be fetched again. The transition is a migration plus a pipeline run, checked by reconciling counts in SQL and rerunning the P3 scenarios before the old query path goes; back up the database first.
 - **EU database right** — reduced, not zero; blocking for any public launch.
 
 ---
