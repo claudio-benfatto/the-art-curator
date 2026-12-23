@@ -9,10 +9,11 @@ says so in `format` (ADR 0002). Rows written before, in the Messages API's own s
 `anthropic`: migration 0013 ended every conversation that held them, and `current` refuses to
 replay one, since the loop cannot send them.
 
-A conversation ends after `IDLE` without a turn, or once its day is over in SITE_TIMEZONE: its
-context block holds a calendar, and a calendar cannot outlive its day (PLAN.md § 8, Dates). The
-next turn then opens a new one, and what carries over is the profile: the facts `remember` kept,
-rendered into the new context block (`agent/profile.py`).
+A conversation ends after `IDLE` without a turn, or once its day is over in the tenant's timezone,
+which the store is made with: its context block holds a calendar, and a calendar cannot outlive its
+day (PLAN.md § 8, Dates). The next turn then opens a new one, and what carries over is the profile:
+the facts `remember` kept, rendered into the new context block (`agent/profile.py`). The daily
+limits count days in the same timezone.
 
 A client may share where the person is (`share_location`): the point is kept on the open
 conversation, and goes when that conversation ends or the next share replaces it
@@ -61,8 +62,11 @@ class StoredConversation:
 
 
 class ConversationStore:
-    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(self, sessions: async_sessionmaker[AsyncSession], *, timezone: str) -> None:
+        """`timezone` is the tenant's: a conversation's calendar is in it, and the day a turn
+        counts against."""
         self._sessions = sessions
+        self._timezone = timezone
 
     async def user(self, client: str, external_id: str) -> int:
         """The id of the user `client` knows as `external_id`, created on first sight: for callers
@@ -107,6 +111,7 @@ class ConversationStore:
             return await limits.begin_turn(
                 session,
                 user_id,
+                timezone=self._timezone,
                 default_turns_per_day=default_turns_per_day,
                 budget_usd=budget_usd,
             )
@@ -117,7 +122,7 @@ class ConversationStore:
         now. Call it as a turn begins: its `notes` say whether a point was shared since the last
         turn began."""
         async with self._sessions() as session, session.begin():
-            row = await _open(session, user_id, today)
+            row = await _open(session, user_id, today, self._timezone)
             return await _replay(session, row)
 
     async def share_location(self, user_id: int, today: date, point: Point) -> None:
@@ -125,7 +130,7 @@ class ConversationStore:
         `current` would, if there is none), replacing any point shared before. No model call:
         the next turn is told a point was shared, and `near_me` measures from it."""
         async with self._sessions() as session, session.begin():
-            row = await _open(session, user_id, today)
+            row = await _open(session, user_id, today, self._timezone)
             await session.execute(
                 update(ConversationRow)
                 .where(ConversationRow.id == row.id)
@@ -244,7 +249,7 @@ async def _rate(session: AsyncSession, message_id: int, rating: Rating) -> None:
     )
 
 
-async def _open(session: AsyncSession, user_id: int, today: date) -> ConversationRow:
+async def _open(session: AsyncSession, user_id: int, today: date, timezone: str) -> ConversationRow:
     """The user's open conversation, locked for this transaction; or, if it has expired or there
     is none, a new one whose calendar starts at `today`, with the profile as it is now. An
     expired one is ended here, and its point dropped."""
@@ -264,7 +269,7 @@ async def _open(session: AsyncSession, user_id: int, today: date) -> Conversatio
             .where(ConversationRow.id == row.id)
             .values(ended_at=func.now(), **NO_LOCATION)
         )  # before the insert: the open-conversation index allows one at a time
-    context = conversation_context(today, await profile.snapshot(session, user_id))
+    context = conversation_context(today, timezone, await profile.snapshot(session, user_id))
     row = ConversationRow(user_id=user_id, context=context, day=today)
     session.add(row)
     await session.flush()

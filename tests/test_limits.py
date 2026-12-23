@@ -1,6 +1,6 @@
 """The daily limits on the database (`agent/limits.py`, ADR 0003 step 4): a person's turns, and
 what everyone's chat may cost. Turns begun at once cannot pass the cap, the default or a person's
-own; a turn the budget refuses is not counted; the day is the venues', and starts again at their
+own; a turn the budget refuses is not counted; the day is the tenant's, and starts again at its
 midnight; the eval's calls cost the budget nothing.
 
 Over HTTP, with no database: `test_api.py`.
@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from art_curator.agent.limits import Refused
 from art_curator.agent.store import ConversationStore
 from tests.db import alembic_config, run_sql
+from tests.tenants import TIMEZONE
 from tests.test_admission import cli_run  # noqa: F401  (a fixture, on this module's `url`)
 
 Sessions = async_sessionmaker[AsyncSession]
@@ -36,19 +37,29 @@ def url(fresh_database) -> Iterator[URL]:
         yield url
 
 
-def on_database[T](url: URL, main: Callable[[ConversationStore], Awaitable[T]]) -> T:
+def on_database[T](
+    url: URL, main: Callable[[ConversationStore], Awaitable[T]], *, timezone: str = TIMEZONE
+) -> T:
     async def run() -> T:
         engine = create_async_engine(url)
         try:
-            return await main(ConversationStore(async_sessionmaker(engine)))
+            return await main(ConversationStore(async_sessionmaker(engine), timezone=timezone))
         finally:
             await engine.dispose()
 
     return asyncio.run(run())
 
 
-def begin(url: URL, times: int = 1, *, cap: int = CAP, budget: Decimal = BUDGET) -> list:
-    """`times` turns of the user's begun one after another: what each was told."""
+def begin(
+    url: URL,
+    times: int = 1,
+    *,
+    cap: int = CAP,
+    budget: Decimal = BUDGET,
+    timezone: str = TIMEZONE,
+) -> list:
+    """`times` turns of the user's begun one after another, by a store in `timezone`: what each
+    was told."""
 
     me = user_id(url)
 
@@ -58,7 +69,7 @@ def begin(url: URL, times: int = 1, *, cap: int = CAP, budget: Decimal = BUDGET)
             for _ in range(times)
         ]
 
-    return on_database(url, main)
+    return on_database(url, main, timezone=timezone)
 
 
 def user_id(url: URL) -> int:
@@ -70,7 +81,7 @@ def turns(url: URL) -> tuple:
     """The user's count, and whether its day is today's at the venues."""
     [[row]] = run_sql(
         url,
-        "SELECT turns_today, turns_day = (now() AT TIME ZONE 'Europe/Madrid')::date FROM users",
+        f"SELECT turns_today, turns_day = (now() AT TIME ZONE '{TIMEZONE}')::date FROM users",
     )
     return row
 
@@ -215,3 +226,14 @@ def test_user_limit_sets_and_clears_a_persons_own_cap(url, cli_run):  # noqa: F8
         assert said("test", "u", bad)[0] == 2, bad
     assert said("Test:", "u", "50")[0] == 2
     assert kept() is None
+
+
+def test_the_day_a_turn_counts_on_is_the_tenants(url):
+    """Kiritimati (UTC+14) and Honolulu (UTC-10) are always a calendar day apart: a turn begun
+    there counts on the day of the tenant's timezone, not the server's."""
+    begin(url, timezone="Pacific/Kiritimati")
+    [[(ahead,)]] = run_sql(url, "SELECT turns_day FROM users")
+    run_sql(url, "UPDATE users SET turns_day = NULL, turns_today = 0")
+    begin(url, timezone="Pacific/Honolulu")
+    [[(behind,)]] = run_sql(url, "SELECT turns_day FROM users")
+    assert (ahead - behind).days == 1

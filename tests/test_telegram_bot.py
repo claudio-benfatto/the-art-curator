@@ -17,6 +17,7 @@ from telegram.ext import ApplicationBuilder, ContextTypes
 
 from art_curator.clients import telegram_bot
 from art_curator.clients.api import (
+    Branding,
     BudgetExhausted,
     ChatFailed,
     DailyLimitReached,
@@ -38,7 +39,6 @@ from art_curator.clients.telegram_bot import (
     FORGET_NO,
     FORGET_YES,
     FORGOTTEN,
-    HELP,
     INVITE_REFUSED,
     LOCATION_SAVED,
     LOOKING,
@@ -47,19 +47,30 @@ from art_curator.clients.telegram_bot import (
     RATED,
     RATING_GONE,
     REFUSAL,
-    WELCOME,
     BotSettings,
     Draft,
     TelegramCurator,
     add_handlers,
     feedback_keyboard,
     parse_feedback,
+    set_profile,
     split_reply,
 )
+from tests.tenants import CATALUNYA, HARBOUR
 
 PERSON = 1001
 CHAT = 1001  # a private chat's id is its user's
 DONE = ReplyDone(message_id=7, iteration_count=2, stop_reason="end_turn")
+# What `GET /about` would give: made up, so that a test shows the bot says what it was given.
+BRANDING = Branding(
+    short_description="A test bot.",
+    description="A bot the tests talk to.",
+    welcome="Welcome to the test bot.",
+    help="Ask the test bot anything.",
+    commands={"new": "Start over", "profile": "What it knows", "forget": "Delete it all"},
+)
+WELCOME = f"{BRANDING.welcome}\n\n{BRANDING.help}"
+HELP = BRANDING.help
 
 
 class Clock:
@@ -192,7 +203,7 @@ def _bot(**api) -> tuple[TelegramCurator, ScriptedApi, Recorder]:
     clock = Clock()
     scripted, recorder = ScriptedApi(clock, **api), Recorder(clock)
     # tick_s of an hour: the keep-up task never fires inside a test; `Draft.tick` is tested alone.
-    curator = TelegramCurator(scripted, recorder, clock=clock, tick_s=3600)
+    curator = TelegramCurator(scripted, recorder, BRANDING, clock=clock, tick_s=3600)
     return curator, scripted, recorder
 
 
@@ -449,6 +460,50 @@ def test_help_and_forget_answer_anyone():
     asyncio.run(run())
     assert api.calls == []
     assert recorder.messages() == [HELP, FORGET_ASK]
+
+
+class ProfileRecorder:
+    """PTB's `Bot`, as far as `set_profile` calls it."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object]] = []
+
+    async def set_my_short_description(self, short_description: str) -> bool:
+        self.calls.append(("short_description", short_description))
+        return True
+
+    async def set_my_description(self, description: str) -> bool:
+        self.calls.append(("description", description))
+        return True
+
+    async def set_my_commands(self, commands) -> bool:
+        self.calls.append(("commands", [(c.command, c.description) for c in commands]))
+        return True
+
+
+def test_the_bot_profile_is_the_tenants_branding():
+    bot = ProfileRecorder()
+    asyncio.run(set_profile(bot, BRANDING))
+    assert bot.calls == [
+        ("short_description", "A test bot."),
+        ("description", "A bot the tests talk to."),
+        (
+            "commands",
+            [("new", "Start over"), ("profile", "What it knows"), ("forget", "Delete it all")],
+        ),
+    ]
+
+
+@pytest.mark.parametrize("tenant", [CATALUNYA, HARBOUR], ids=["catalunya", "harbour"])
+def test_the_bot_holds_no_tenant_text(tenant):
+    """One bot for every tenant (ADR 0004): whatever names one comes from `GET /about`."""
+    source = Path(telegram_bot.__file__).read_text(encoding="utf-8")
+    branding = tenant.branding
+    texts = [tenant.name, tenant.region, branding.short_description, branding.description]
+    texts += [branding.welcome, branding.help, *branding.commands.model_dump().values()]
+    texts += [line for line in branding.help.splitlines() if line]
+    assert [text for text in texts if text in source] == []
+    assert "Barcelona" not in source
 
 
 def test_new_and_profile_make_one_call_each():

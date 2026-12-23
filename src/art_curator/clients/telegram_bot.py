@@ -18,6 +18,11 @@ message past one of the API's daily limits. `/help` and
 `/forget` answer everyone, so a person whose access was withdrawn can still have their data
 deleted.
 
+The bot names no tenant: one bot per deployment, with its own token and key (ADR 0004). At startup
+it reads the deployment's branding from `GET /about`, sets its Telegram profile from it (short
+description, description and the commands' descriptions), and greets with its `welcome` and
+`help`. Its other lines are fixed and the same for every tenant.
+
 The bot keeps no state of its own and polls Telegram (no inbound port). It reads its settings
 from env / `.env`, not from `config.py`: a client never imports the backend (CLAUDE.md § 3).
 The model's reply, and its draft, go as HTML converted from its Markdown (`telegram_format`), so
@@ -49,6 +54,7 @@ from telegram.ext import (
 )
 
 from art_curator.clients.api import (
+    Branding,
     BudgetExhausted,
     ChatFailed,
     CuratorApi,
@@ -90,20 +96,9 @@ INVITE_REFUSED = (
 # The API's two daily limits: this person's turns, and what everyone's chat may cost.
 DAILY_LIMIT = "That's all the messages I can answer for you today. Write to me again tomorrow."
 BUDGET_SPENT = "I've answered all I can for everyone today. Write to me again tomorrow."
-HELP = (
-    "Ask me what to see: today, this weekend, near a place, in a medium you like. "
-    "Share your location (📎 → Location) and I can look near you. "
-    "I remember what you tell me about your taste; 👍/👎 under a reply tells me how it did.\n\n"
-    "/new starts a new conversation\n"
-    "/profile shows what I remember about you\n"
-    "/forget deletes that and every conversation"
-)
-WELCOME = f"Hello! I'm The Art Curator, for exhibitions and art events in Catalunya.\n\n{HELP}"
-COMMANDS = [
-    BotCommand("new", "Start a new conversation"),
-    BotCommand("profile", "What I remember about you"),
-    BotCommand("forget", "Delete what I remember and every conversation"),
-]
+# The commands Telegram's menu lists, in order. What each does is the tenant's to say
+# (`Branding.commands`); /start and /help are not listed.
+COMMANDS = ("new", "profile", "forget")
 LOCATION_SAVED = (
     "Got it: I'll look near there until this conversation ends. Ask away, e.g. what's on near me?"
 )
@@ -291,19 +286,40 @@ class Draft:
             self._shown, self._sent_at = text, now
 
 
+class ProfileSetter(Protocol):
+    """The Bot API methods that set the bot's own profile: PTB's `Bot`, or a recorder in tests."""
+
+    async def set_my_short_description(self, short_description: str) -> bool: ...
+
+    async def set_my_description(self, description: str) -> bool: ...
+
+    async def set_my_commands(self, commands: list[BotCommand]) -> bool: ...
+
+
+async def set_profile(bot: ProfileSetter, branding: Branding) -> None:
+    """Show the tenant's branding in Telegram: the bot's short description (on its profile and in
+    shared links), its description (in an empty chat, before /start) and the command menu."""
+    await bot.set_my_short_description(short_description=branding.short_description)
+    await bot.set_my_description(description=branding.description)
+    await bot.set_my_commands([BotCommand(name, branding.commands[name]) for name in COMMANDS])
+
+
 class TelegramCurator:
-    """What the bot does with each message and command, apart from PTB's `Update` plumbing."""
+    """What the bot does with each message and command, apart from PTB's `Update` plumbing.
+    `branding` is the deployment's, from `GET /about`."""
 
     def __init__(
         self,
         api: CuratorApi,
         sender: Sender,
+        branding: Branding,
         *,
         clock: Callable[[], float] = time.monotonic,
         tick_s: float = 1.0,
     ) -> None:
         self._api = api
         self._sender = sender
+        self._branding = branding
         self._clock = clock
         self._tick_s = tick_s
         # One turn at a time per person: a second message waits for the first reply.
@@ -327,10 +343,12 @@ class TelegramCurator:
             log.exception("/start failed")
             await self._sender.send_message(chat_id, COMMAND_FAILED)
             return
-        await self._sender.send_message(chat_id, WELCOME)
+        await self._sender.send_message(
+            chat_id, f"{self._branding.welcome}\n\n{self._branding.help}"
+        )
 
     async def on_help(self, chat_id: int, user_id: int) -> None:
-        await self._sender.send_message(chat_id, HELP)
+        await self._sender.send_message(chat_id, self._branding.help)
 
     async def on_new(self, chat_id: int, user_id: int) -> None:
         try:
@@ -520,12 +538,16 @@ class TelegramCurator:
 
 
 def build_application(settings: BotSettings) -> Application:
-    """PTB's `Application` with every handler wired to a `TelegramCurator`. The API client opens
-    and closes with the application, on its event loop."""
+    """PTB's `Application`. Before it polls, it asks the API for the deployment's branding, sets
+    the bot's profile from it, and wires every handler to a `TelegramCurator`: a bot whose API
+    cannot answer `/about` does not start. The API client opens and closes with the application,
+    on its event loop."""
     api = CuratorApi(settings.curator_api_url, settings.curator_api_key.get_secret_value())
 
     async def post_init(application: Application) -> None:
-        await application.bot.set_my_commands(COMMANDS)
+        branding = (await api.about()).branding
+        await set_profile(application.bot, branding)
+        add_handlers(application, TelegramCurator(api, application.bot, branding))
 
     async def post_shutdown(application: Application) -> None:
         await api.aclose()
@@ -539,7 +561,6 @@ def build_application(settings: BotSettings) -> Application:
         .post_shutdown(post_shutdown)
         .build()
     )
-    add_handlers(application, TelegramCurator(api, application.bot))
     return application
 
 

@@ -48,9 +48,9 @@ from sqlalchemy import Date, case, cast, func, select, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from art_curator.config import SITE_TIMEZONE
 from art_curator.llm.client import LlmClient
 from art_curator.llm.spec import ModelSpec
+from art_curator.pipelines.graf import TIMEZONE
 from art_curator.pipelines.graf.crawl import BROKEN_ADVICE
 from art_curator.pipelines.graf.extract import (
     EXTRACT_VERSION,
@@ -129,7 +129,7 @@ async def load_pages(session: AsyncSession, model: str) -> PagePlan:
             PAGES.c.content_hash,
             PAGES.c.raw_text,
             PAGES.c.links,
-            cast(func.timezone(SITE_TIMEZONE, PAGES.c.fetched_at), Date).label("fetched_on"),
+            cast(func.timezone(TIMEZONE, PAGES.c.fetched_at), Date).label("fetched_on"),
             PAGES.c.extract_status,
             PAGES.c.extracted_hash,
             PAGES.c.extract_version,

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+import yaml
 from pydantic import ValidationError
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.settings import ModelSettings
@@ -50,6 +51,7 @@ from art_curator.ingest.load import (
     LoadReport,
     embed_after_load,
     report_lines,
+    tenant_policy,
 )
 from art_curator.ingest.load import load as load_batch
 from art_curator.llm.client import EMBED_DIMENSIONS, RequestPacer, db_history, get_llm_client
@@ -63,6 +65,7 @@ from art_curator.llm.spec import (
 )
 from art_curator.obs import telemetry
 from art_curator.obs.turn_traces import erase_forgotten, trace_recorder
+from art_curator.tenant import Tenant, TenantConfigError, get_tenant
 
 app = typer.Typer(no_args_is_help=True)
 invite_app = typer.Typer(no_args_is_help=True, help="Invites to the HTTP API (ADR 0003).")
@@ -272,18 +275,22 @@ def load(
     EMBED_MODEL is set: then the items the load changed are embedded after it commits, paced to
     REQUESTS_PER_MINUTE.
 
-    A batch that does not parse, or that carries text the deployment takes none of
-    (OWNER_DESCRIPTIONS), fails without writing anything. An item whose venue or parent is not
-    loaded is left out and named: the rest is committed, and the exit code is 1, so a scheduled
-    run cannot swallow it. So is a refused embedding call, after what was embedded before it.
+    A batch that does not parse, or that carries text the tenant takes none of
+    (`owner_descriptions` in TENANT_CONFIG), fails without writing anything. An item whose venue
+    or parent is not loaded is left out and named: the rest is committed, and the exit code is
+    1, so a scheduled run cannot swallow it. So is a refused embedding call, after what was
+    embedded before it.
     """
     try:
         batch = Batch.model_validate_json(file.read_bytes())
     except (OSError, ValueError) as exc:
         typer.echo(f"FAIL: {file}: {exc}\nNothing written.")
         raise typer.Exit(1) from exc
-    settings = get_settings()
-    policy = LoadPolicy(owner_descriptions=settings.owner_descriptions, currency=settings.currency)
+    try:
+        policy = tenant_policy()
+    except TenantConfigError as exc:
+        typer.echo(f"FAIL: {exc}\nNothing written.")
+        raise typer.Exit(1) from exc
     try:
         result, embedded = asyncio.run(_load(batch, policy, dry_run=dry_run))
     except ContentPolicyError as exc:
@@ -461,6 +468,15 @@ async def _eval_retrieval(
         await get_engine().dispose()
 
 
+def _tenant() -> Tenant:
+    """This deployment's tenant (TENANT_CONFIG), or a FAIL line and exit 1."""
+    try:
+        return get_tenant()
+    except TenantConfigError as exc:
+        typer.echo(f"FAIL: {exc}")
+        raise typer.Exit(1) from exc
+
+
 @app.command("eval-curation")
 def eval_curation(
     scenario: Annotated[
@@ -519,22 +535,36 @@ def eval_curation(
             "in the system's temporary directory, outside the repo.",
         ),
     ] = None,
+    gold: Annotated[
+        Path | None,
+        typer.Option(
+            metavar="FILE",
+            help="The tenant's scenarios, written as eval/gold/curation.yaml is. Default: that "
+            "file, which is Catalunya's.",
+        ),
+    ] = None,
     per_minute: PerMinute = None,
 ) -> None:
-    """Run the scripted conversations in eval/gold/curation.yaml through the curator and score
-    them. Calls the chat model: about two dollars a run with the judge, under one and a half
-    without it (PLAN.md § 8, P3). Paced to Bedrock's requests-per-minute quota, so a run takes
-    at least a minute for every REQUESTS_PER_MINUTE calls.
+    """Run the tenant's scripted conversations (Catalunya's eval/gold/curation.yaml, or --gold)
+    through its curator and score them. Calls the chat model: about two dollars a run with the
+    judge, under one and a half without it (PLAN.md § 8, P3). Paced to Bedrock's
+    requests-per-minute quota, so a run takes at least a minute for every REQUESTS_PER_MINUTE
+    calls.
 
     Each scenario runs as a throwaway user that is deleted afterwards, so nothing is left but the
     cost of the calls. The scores are a baseline, not a gate: the run exits 1 only if the
     scenarios are invalid, a place they name cannot be resolved, or the endpoint refused a call.
     """
     settings = get_settings()
+    tenant = _tenant()
+    scenarios_file = str(gold) if gold else "eval/gold/curation.yaml"
     try:
-        everything = curation.load_scenarios()
-    except ValidationError as exc:
-        typer.echo(f"FAIL: eval/gold/curation.yaml is invalid.\n{exc}")
+        everything = curation.load_scenarios(gold.read_text(encoding="utf-8") if gold else None)
+    except OSError as exc:
+        typer.echo(f"FAIL: {exc}")
+        raise typer.Exit(1) from exc
+    except (ValidationError, yaml.YAMLError) as exc:
+        typer.echo(f"FAIL: {scenarios_file} is invalid.\n{exc}")
         raise typer.Exit(1) from exc
     try:
         scenarios = everything.select(scenario or [])
@@ -562,7 +592,7 @@ def eval_curation(
             typer.echo(f"FAIL: {priced} has no price in pricing.yaml, so its cost is unknown.")
             raise typer.Exit(1) from exc
 
-    day = today.date() if today else local_today()
+    day = today.date() if today else local_today(tenant.timezone)
     if per_minute is None:
         per_minute = settings.requests_per_minute
     info = curation.RunInfo(
@@ -573,6 +603,7 @@ def eval_curation(
         judge_model,
         embed_model,
         per_minute=per_minute or None,
+        region=tenant.region,
     )
     if transcript is None:
         name = re.sub(r"[^A-Za-z0-9_.-]+", "-", arm)
@@ -581,7 +612,7 @@ def eval_curation(
         )
 
     typer.echo("Eval curation")
-    runs, problems = asyncio.run(_eval_curation(scenarios, chat, info))
+    runs, problems = asyncio.run(_eval_curation(scenarios, chat, tenant, info))
     if problems:
         typer.echo("FAIL: the scenarios cannot be run as asked.")
         for problem in problems:
@@ -596,7 +627,7 @@ def eval_curation(
 
 
 async def _eval_curation(
-    scenarios: list[curation.Scenario], chat: ModelSpec, info: curation.RunInfo
+    scenarios: list[curation.Scenario], chat: ModelSpec, tenant: Tenant, info: curation.RunInfo
 ) -> tuple[list[curation.ScenarioRun], list[str]]:
     """Every scenario's run with the curator on `chat`, or none and why not: a place the
     scenarios name that cannot be checked, or a semantic arm with nothing embedded by its model
@@ -625,6 +656,7 @@ async def _eval_curation(
                 llm,
                 sessions,
                 scenario,
+                tenant=tenant,
                 today=info.today,
                 model=chat,
                 effort=info.effort,
@@ -726,10 +758,11 @@ def chat(
         _chat_over_api(api, user, today.date() if today else None, at)
         return
     settings = get_settings()
-    day = today.date() if today else local_today()
-    store = ConversationStore(get_sessionmaker())
+    tenant = _tenant()
+    day = today.date() if today else local_today(tenant.timezone)
+    store = ConversationStore(get_sessionmaker(), timezone=tenant.timezone)
     typer.echo(
-        f"The Art Curator · {settings.chat_model} · effort {settings.chat_effort} · today {day}"
+        f"{tenant.name} · {settings.chat_model} · effort {settings.chat_effort} · today {day}"
         + (f" · semantic ranking {settings.embed_model}" if settings.embed_model else "")
         + f"\n{CHAT_HELP}"
     )
@@ -759,7 +792,7 @@ def chat(
                     stored = runner.run(store.current(user_id, day))
                     if stored.id != opened:
                         typer.echo("(the last conversation expired: this is a new one)")
-                    turn = runner.run(_chat_turn(stored, user_id, text))
+                    turn = runner.run(_chat_turn(stored, user_id, tenant, text))
                     runner.run(store.save(stored, turn))
                 except Exception as exc:  # model calls are recorded; nothing was saved
                     typer.echo(f"error: {type(exc).__name__}: {exc}")
@@ -771,7 +804,7 @@ def chat(
             runner.run(get_engine().dispose())
 
 
-async def _chat_turn(stored: StoredConversation, user_id: int, text: str) -> Turn:
+async def _chat_turn(stored: StoredConversation, user_id: int, tenant: Tenant, text: str) -> Turn:
     """One turn, in the conversation's Langfuse session. Opened inside the coroutine: the runner
     runs it in a context of its own, which an outer `with` would not reach."""
     settings = get_settings()
@@ -779,6 +812,7 @@ async def _chat_turn(stored: StoredConversation, user_id: int, text: str) -> Tur
         get_llm_client(),
         get_sessionmaker(),
         user_id,
+        tenant=tenant,
         model=settings.chat_model,
         effort=settings.chat_effort,
         embed_model=settings.embed_model,

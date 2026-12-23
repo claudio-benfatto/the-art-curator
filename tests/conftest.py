@@ -19,10 +19,14 @@ from sqlalchemy.engine import URL, make_url
 from art_curator.config import Settings
 from tests.corpus import CORPUS, fill
 from tests.db import alembic_config, run_sql
+from tests.tenants import CATALUNYA_FILE
 
 # Set, not deleted: with the variable gone, settings read `LANGFUSE` from the local `.env`, and
 # the code under test sends its spans to that Langfuse. So no test may delete it either.
 os.environ["LANGFUSE"] = "off"
+# Every test runs as the Catalunya deployment, whatever the local `.env` names. A test of another
+# tenant passes its `Tenant` itself, or sets the variable for its own run.
+os.environ["TENANT_CONFIG"] = str(CATALUNYA_FILE)
 
 
 @pytest.fixture(scope="session")

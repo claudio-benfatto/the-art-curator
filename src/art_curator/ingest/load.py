@@ -5,14 +5,15 @@ for `--dry-run`, so the dry run's report comes from the same statements a real l
 
 What a load does, in order:
 
-1. **Refuses the batch** if it carries an `owner` description and the deployment takes none
-   (ADR 0005): a second line of defence behind the pipeline, so nothing is written.
+1. **Refuses the batch** if it carries an `owner` description and the tenant takes none
+   (ADR 0005, `tenant.owner_descriptions`): a second line of defence behind the pipeline, so
+   nothing is written.
 2. **Upserts venues and places** by `(source, external_id)`.
 3. **Resolves references.** An item's venue may be this source's or any other's, in this batch or
    loaded before; its parent is an item of this source. A reference that resolves to nothing is
    reported, and the item is not loaded: the core never guesses.
 4. **Upserts items**, mapping any `kind` or medium outside the product's vocabulary to `other`
-   (reported), and a price without a currency to the deployment's. Each item's
+   (reported), and a price without a currency to the tenant's. Each item's
    `content_hash` covers everything the batch said about it, occurrences included.
 5. **Upserts each changed item's occurrences** by their `external_id`, and deletes the ones the
    batch no longer lists. An occurrence keeps its id while it exists: the model sees items by it.
@@ -48,6 +49,10 @@ from art_curator.ingest.embedding import EmbedOutcome
 from art_curator.llm.client import RequestPacer, db_history, get_llm_client
 from art_curator.llm.spec import ModelSpec
 
+# Re-exported for a pipeline, which catches it from here: it does not import the tenant.
+from art_curator.tenant import TenantConfigError as TenantConfigError
+from art_curator.tenant import get_tenant
+
 VENUES = Venue.__table__
 ITEMS = ItemRow.__table__
 OCCURRENCES = Occurrence.__table__
@@ -77,10 +82,18 @@ class ContentPolicyError(ValueError):
 
 @dataclass(frozen=True)
 class LoadPolicy:
-    """What a deployment accepts, from its config. P5's tenant config (PR 47) will hold these."""
+    """What a deployment accepts: its tenant's (`tenant_policy`)."""
 
     owner_descriptions: bool  # ADR 0005: whether the tenant's own texts may be stored
     currency: str  # ISO 4217: what a price without a currency is in
+
+
+def tenant_policy() -> LoadPolicy:
+    """What this deployment's tenant (TENANT_CONFIG) accepts. Raises `TenantConfigError` without
+    one: a load must not guess whose texts it may keep. A pipeline asks here, since it does not
+    read the tenant itself."""
+    tenant = get_tenant()
+    return LoadPolicy(owner_descriptions=tenant.owner_descriptions, currency=tenant.currency)
 
 
 @dataclass(frozen=True)

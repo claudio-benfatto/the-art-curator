@@ -60,9 +60,11 @@ from art_curator.config import get_settings
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.llm.client import RequestPacer, get_llm_client
 from art_curator.obs.turn_traces import erase_forgotten
+from art_curator.tenant import TenantConfigError
 from tests.db import alembic_config, run_sql
 from tests.langfuse_stub import LangfuseStub, exporting_to
 from tests.llm_stub import ChatStub, StubLlm
+from tests.tenants import CATALUNYA, HARBOUR, HARBOUR_FILE, TIMEZONE
 from tests.test_agent import (
     ANSWER,
     CHAT,
@@ -130,7 +132,7 @@ class MemoryStore:
 
     async def current(self, user_id: int, today: date) -> StoredConversation:
         if user_id not in self.conversations:
-            conversation = Conversation(conversation_context(today))
+            conversation = Conversation(conversation_context(today, TIMEZONE))
             self.conversations[user_id] = StoredConversation(
                 user_id, conversation, saved=0, started_at=datetime.now(UTC)
             )
@@ -284,6 +286,46 @@ def test_without_client_keys_the_api_will_not_start_or_answer(memory, monkeypatc
     with pytest.raises(RuntimeError, match="API_CLIENT_KEYS"):
         asyncio.run(start())
     assert raw("GET", "/users/someone/profile", headers=BEARER).status_code == 503
+
+
+def test_without_a_tenant_the_api_will_not_start(memory, monkeypatch):
+    monkeypatch.setenv("TENANT_CONFIG", "")
+    _clear_caches()
+
+    async def start() -> None:
+        async with lifespan(app):
+            pass
+
+    with pytest.raises(TenantConfigError, match="TENANT_CONFIG is not set"):
+        asyncio.run(start())
+
+
+def test_about_is_the_tenant_and_its_branding_for_any_client(memory):
+    """A client names no tenant: it reads whose deployment this is, and what to show of it."""
+    about = over_http(lambda client: client.about())
+
+    branding = CATALUNYA.branding
+    assert (about.name, about.region, about.timezone) == ("The Art Curator", "Catalunya", TIMEZONE)
+    assert about.languages == ["ca", "es", "en"]
+    assert about.branding.welcome == branding.welcome
+    assert about.branding.help == branding.help
+    assert about.branding.short_description == branding.short_description
+    assert about.branding.description == branding.description
+    assert about.branding.commands == {
+        "new": "Start a new conversation",
+        "profile": "What I remember about you",
+        "forget": "Delete what I remember and every conversation",
+    }
+    assert raw("GET", "/about").status_code == 401  # guarded like every route
+
+
+def test_about_is_another_tenants_in_its_deployment(memory, monkeypatch):
+    monkeypatch.setenv("TENANT_CONFIG", str(HARBOUR_FILE))
+    _clear_caches()
+    about = over_http(lambda client: client.about())
+    assert (about.name, about.timezone) == (HARBOUR.name, HARBOUR.timezone)
+    assert about.branding.welcome == HARBOUR.branding.welcome
+    assert about.branding.commands["new"] == "Begin again"
 
 
 def test_the_key_decides_whose_users_a_request_reaches(api, memory):
@@ -994,7 +1036,7 @@ def test_a_shared_location_reaches_the_search_and_never_the_model(db_api, monkey
 
     assert isinstance(events[-1], ReplyDone)
     asked, answered = db_api.requests
-    assert user_texts(asked) == [conversation_context(TODAY), LOCATION_SHARED, "Near me?"]
+    assert user_texts(asked) == [conversation_context(TODAY, TIMEZONE), LOCATION_SHARED, "Near me?"]
     [result] = answered["messages"][-1]["content"]
     assert result["is_error"] is False  # the point was found
     assert coordinates_in(asked) == coordinates_in(answered) == []

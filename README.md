@@ -15,6 +15,8 @@ The HTTP API (`POST /chat` and the rest) is what every client talks to. Compose 
 
    Each command prints the key once, and its `NAME:SHA256` entry. Put both entries in `API_CLIENT_KEYS`, separated by a comma. The API will not start without it. To replace a key, make a new one under the same name, swap both values and restart.
 
+   `TENANT_CONFIG` names whose deployment this is: `tenants/catalunya.yaml` for Catalunya. That file holds the curator's name and timezone, the text its prompt is rendered from, the bot's branding, and whether the tenant's own descriptions may be stored (`owner_descriptions`). Without it, chat, the API and loading refuse to run. A change to it is a change to what the model is sent.
+
    The container reads your `~/.aws` read-only: set `AWS_PROFILE` in `.env` if you don't use the default profile, and if it is an SSO profile run `aws sso login` on the host first.
 2. **Database.** Start it and migrate from the host, since the image holds no migrations:
 
@@ -79,6 +81,8 @@ The bot is another client of the same API: each message you send it is one `POST
 
    Compose starts `bot` once `api` is `healthy`. To run it from the host instead, against the API on `127.0.0.1:8000`: `uv run python -m art_curator.clients.telegram_bot`.
 
+   At startup the bot reads the tenant's branding from the API (`GET /about`) and sets its Telegram short description, description and command menu from it, so edit those in the tenant file, not in BotFather. Its `/start` and `/help` are the file's `welcome` and `help`. A bot whose API cannot answer `/about` does not start.
+
 4. **Invite people**, yourself included. Anyone who talked to the bot before invites existed is admitted already.
 
    ```bash
@@ -87,6 +91,6 @@ The bot is another client of the same API: each message you send it is one `POST
 
    It prints a code once. Send the person `https://t.me/<your bot's username>?start=<code>`: opening the link and pressing Start lets them in. Each code admits one person; opening a used or expired link gets a line that says so. To take that back, `uv run python -m art_curator.cli user revoke telegram <their Telegram id>`; `user admit` with the same arguments lets someone in without a code.
 
-   Two limits hold until midnight in Barcelona: each person may send `USER_TURNS_PER_DAY` messages (20), and once everyone's chat has cost `CHAT_BUDGET_USD_PER_DAY` ($3, ~40 exchanges) the bot answers nobody. Either way the bot says to come back tomorrow, and no model is called. To give one person more or fewer turns, `uv run python -m art_curator.cli user limit telegram <their Telegram id> 50`, from their next message; `default` in place of the number puts them back on `USER_TURNS_PER_DAY`. The budget still holds for them. In-process `cli chat` spends the same budget without being stopped by it; `eval-curation` does not spend it.
+   Two limits hold until midnight in the tenant's timezone: each person may send `USER_TURNS_PER_DAY` messages (20), and once everyone's chat has cost `CHAT_BUDGET_USD_PER_DAY` ($3, ~40 exchanges) the bot answers nobody. Either way the bot says to come back tomorrow, and no model is called. To give one person more or fewer turns, `uv run python -m art_curator.cli user limit telegram <their Telegram id> 50`, from their next message; `default` in place of the number puts them back on `USER_TURNS_PER_DAY`. The budget still holds for them. In-process `cli chat` spends the same budget without being stopped by it; `eval-curation` does not spend it.
 
 `/new` starts a new conversation, `/profile` shows what the curator remembers about you and `/forget` deletes it and every conversation, after asking. It ends your access too: coming back takes a new invite. 👍/👎 under a reply rates it; pressing the other one changes the rating. Sharing a location (📎 → Location) lets the curator search near you until the conversation ends, without a model call. A live location keeps the point up to date as you move. Each exchange costs what one through `cli chat --api` does, and shows up in `llm_calls` the same way.

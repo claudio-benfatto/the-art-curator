@@ -11,25 +11,33 @@
   (`set_turns_per_day`, `cli user limit`). Theirs may be higher or lower, but the budget still
   holds for them.
 
-The day is the database's, in SITE_TIMEZONE, and never the `today` a request may carry: a client
-could move that.
+The day is the database's, in the tenant's timezone (`tenant.py`), and never the `today` a request
+may carry: a client could move that.
 """
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import Date, DateTime, case, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from art_curator.config import SITE_TIMEZONE
 from art_curator.db.models import LlmCall, User
 
-TODAY = cast(func.timezone(SITE_TIMEZONE, func.now()), Date)
+
+def _today(timezone: str) -> Any:
+    """Today's date in `timezone`, by the database's clock."""
+    return cast(func.timezone(timezone, func.now()), Date)
+
+
 # Local midnights as instants. The next one is the midnight of tomorrow's date, not 24 hours after
 # this one: a day on which the clocks change is 23 or 25 hours long.
-LAST_MIDNIGHT = func.timezone(SITE_TIMEZONE, cast(TODAY, DateTime))
-NEXT_MIDNIGHT = func.timezone(SITE_TIMEZONE, cast(TODAY + 1, DateTime))
+def _last_midnight(timezone: str) -> Any:
+    return func.timezone(timezone, cast(_today(timezone), DateTime))
+
+
+def _next_midnight(timezone: str) -> Any:
+    return func.timezone(timezone, cast(_today(timezone) + 1, DateTime))
 
 
 @dataclass(frozen=True)
@@ -41,22 +49,28 @@ class Refused:
 
 
 async def begin_turn(
-    session: AsyncSession, user_id: int, *, default_turns_per_day: int, budget_usd: Decimal
+    session: AsyncSession,
+    user_id: int,
+    *,
+    timezone: str,
+    default_turns_per_day: int,
+    budget_usd: Decimal,
 ) -> Refused | None:
     """Count a turn of the user's as begun, in the caller's transaction, and return None; or say
-    why it may not begin. The budget is asked first, so a turn it refuses is not counted.
-    `default_turns_per_day` is the cap for a user with none of their own."""
-    if await _spent_today(session) >= budget_usd:
-        return Refused("budget_exhausted", await _seconds_to_midnight(session))
-    if not await _count_turn(session, user_id, default_turns_per_day):
-        return Refused("daily_limit", await _seconds_to_midnight(session))
+    why it may not begin. The budget is asked first, so a turn it refuses is not counted. The day
+    is the one in `timezone`, the tenant's. `default_turns_per_day` is the cap for a user with
+    none of their own."""
+    if await _spent_today(session, timezone) >= budget_usd:
+        return Refused("budget_exhausted", await _seconds_to_midnight(session, timezone))
+    if not await _count_turn(session, user_id, timezone, default_turns_per_day):
+        return Refused("daily_limit", await _seconds_to_midnight(session, timezone))
     return None
 
 
-async def _spent_today(session: AsyncSession) -> Decimal:
+async def _spent_today(session: AsyncSession, timezone: str) -> Decimal:
     return await session.scalar(
         select(func.coalesce(func.sum(LlmCall.cost_usd), 0)).where(
-            LlmCall.purpose == "chat", LlmCall.created_at >= LAST_MIDNIGHT
+            LlmCall.purpose == "chat", LlmCall.created_at >= _last_midnight(timezone)
         )
     )
 
@@ -76,21 +90,24 @@ async def set_turns_per_day(
     return found is not None
 
 
-async def _count_turn(session: AsyncSession, user_id: int, default_turns_per_day: int) -> bool:
+async def _count_turn(
+    session: AsyncSession, user_id: int, timezone: str, default_turns_per_day: int
+) -> bool:
     """Add one to the user's turns today, unless they have had as many as their cap. One
     statement, so turns begun at once cannot pass the cap together."""
-    turns_so_far = case((User.turns_day == TODAY, User.turns_today), else_=0)
+    today = _today(timezone)
+    turns_so_far = case((User.turns_day == today, User.turns_today), else_=0)
     cap = func.coalesce(User.turns_per_day, default_turns_per_day)
     counted = await session.scalar(
         update(User)
         .where(User.id == user_id, turns_so_far < cap)
-        .values(turns_day=TODAY, turns_today=turns_so_far + 1)
+        .values(turns_day=today, turns_today=turns_so_far + 1)
         .returning(User.id)
     )
     return counted is not None
 
 
-async def _seconds_to_midnight(session: AsyncSession) -> int:
+async def _seconds_to_midnight(session: AsyncSession, timezone: str) -> int:
     """Until the next local midnight, rounded up: at least 1."""
-    seconds = func.extract("epoch", NEXT_MIDNIGHT - func.now())
+    seconds = func.extract("epoch", _next_midnight(timezone) - func.now())
     return int(await session.scalar(select(func.ceil(seconds))))

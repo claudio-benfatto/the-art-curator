@@ -15,6 +15,8 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --locked --no-install-project
 COPY src ./src
 RUN uv sync --locked
+# The tenant files TENANT_CONFIG may name, relative to /app (src/art_curator/tenant.py).
+COPY tenants ./tenants
 
 EXPOSE 8000
 # 0.0.0.0 inside the container; Compose publishes the port on the host's 127.0.0.1 only.

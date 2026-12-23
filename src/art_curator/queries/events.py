@@ -51,7 +51,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import CompoundSelect
 
-from art_curator.config import SITE_TIMEZONE
 from art_curator.contract import ITEM_KINDS
 from art_curator.db.models import Item, LlmCall, Occurrence, Place, Venue
 
@@ -636,9 +635,14 @@ class CostRow:
 
 
 async def llm_costs(
-    session: AsyncSession, *, since: date | None = None, purpose: str | None = None
+    session: AsyncSession,
+    *,
+    timezone: str,
+    since: date | None = None,
+    purpose: str | None = None,
 ) -> list[CostRow]:
-    """Model calls by purpose and model, costliest first. `since` is a local day."""
+    """Model calls by purpose and model, costliest first. `since` is a local day in `timezone`,
+    the tenant's."""
 
     def total(column: Any) -> Any:
         return func.sum(column).label(column.name)
@@ -661,7 +665,7 @@ async def llm_costs(
         .order_by(func.sum(CALLS.c.cost_usd).desc(), CALLS.c.purpose, CALLS.c.model)
     )
     if since is not None:
-        query = query.where(cast(func.timezone(SITE_TIMEZONE, CALLS.c.created_at), Date) >= since)
+        query = query.where(cast(func.timezone(timezone, CALLS.c.created_at), Date) >= since)
     if purpose is not None:
         query = query.where(CALLS.c.purpose == purpose)
     return await _rows(session, CostRow, query)

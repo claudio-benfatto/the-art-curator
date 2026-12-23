@@ -20,6 +20,7 @@ from art_curator.llm.curation_judge import (
 )
 from art_curator.llm.spec import ModelSpec
 from tests.llm_stub import StubLlm
+from tests.tenants import CATALUNYA
 
 OPUS_ID = "global.anthropic.claude-opus-4-6-v1"
 OPUS = ModelSpec("bedrock-converse", OPUS_ID)  # the judge's default: the chat model over Converse
@@ -48,7 +49,12 @@ def verdict(number: int, taste: str = "fits", claims: tuple[str, ...] = ()) -> d
 def _judge(stub: StubLlm, exchanges: list[Exchange]) -> list[Verdict]:
     return asyncio.run(
         curation_judge.judge_conversation(
-            stub.client, OPUS, persona=PERSONA, context=CONTEXT, exchanges=exchanges
+            stub.client,
+            OPUS,
+            tenant=CATALUNYA,
+            persona=PERSONA,
+            context=CONTEXT,
+            exchanges=exchanges,
         )
     )
 
