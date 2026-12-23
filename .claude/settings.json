@@ -91,6 +91,7 @@
       "Bash(uv run python -m art_curator.cli smoke*)",
       "Bash(uv run python -m art_curator.cli pipeline *)",
       "Bash(uv run python -m art_curator.cli embed*)",
+      "Bash(uv run python -m art_curator.cli load *)",
       "Bash(uv run python -m art_curator.cli eval-*)",
       "Bash(uv run python -m art_curator.cli chat*)",
       "Bash(uv run alembic downgrade*)",

@@ -1,23 +1,27 @@
-"""Embed what extraction found, for `search_events(query=...)` (PLAN.md § 8, P3, semantic ranking).
+"""Embed the canonical items' descriptions, for `search_events(query=...)` (PLAN.md § 8, P3,
+semantic ranking).
 
-In the order `cli embed` runs it:
+`embed_changed()` is the whole run, as `cli embed` and a load (`ingest/load.embed_after_load`)
+make it, in this order:
 
-1. `load_items()`: every exhibition and art event that has a summary, with the text it would be
-   embedded from and the markers its stored vector carries.
+1. `load_items()`: every item that has a description, with the text it would be embedded from and
+   the markers its stored vector carries.
 2. `plan()`: the items whose text or model moved since they were last embedded, and the rest.
 3. `embed_items()`: model only, no database. One call an item: Titan takes one text a call,
    and a few hundred items do not need Cohere's batches.
-4. `write_embeddings()`: in the caller's transaction, and **never commits**.
+4. `write_embeddings()`: in the caller's transaction, and **never commits**. `embed_changed`
+   commits.
 
 Rules the code encodes:
 
-- **Only our own text is embedded** (CLAUDE.md § 1): `summary_en`, which extraction wrote and
-  the verbatim guard checked, plus themes and media. Never the title, never a page's text, never
-  anything GRAF wrote. An item without a summary has nothing of ours to embed, so it has no vector
-  and a search with a query ranks it last; GRAF events are all such items.
+- **Only a description we may keep is embedded** (CLAUDE.md § 1, ADR 0005): `items.description`,
+  which is the tenant's own text or our summary (for GRAF's venue sites, the one extraction wrote
+  and the verbatim guard checked), plus themes and media. Never the title, never a page's text,
+  never anything GRAF wrote. An item without a description has nothing to embed, so it has no
+  vector and a search with a query ranks it last; GRAF's own events are all such items.
 - **An unchanged item costs nothing.** An item is embedded only when the hash of its text, or the
-  model, differs from what its stored vector was made with. Extraction keeps the longer summary,
-  so a show's text moves when its own page is read after its listing, and is embedded again.
+  model, differs from what its stored vector was made with. A load that changes a description
+  leaves the old vector until the next run replaces it.
 - **A call the endpoint refuses stops the run**, as in `extract`: what was embedded before it is
   still written, since it is paid for, and the items after it wait for the next run.
 """
@@ -25,27 +29,25 @@ Rules the code encodes:
 import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from decimal import Decimal
 
 from pydantic_ai.exceptions import ModelAPIError
 from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from art_curator.llm.client import LlmClient
+from art_curator.db.models import Item as ItemRow
+from art_curator.db.models import Venue
+from art_curator.llm.client import LlmClient, trace_spend
 from art_curator.llm.spec import ModelSpec
-from art_curator.pipelines.graf.models import ArtEvent, Exhibition, Venue
+from art_curator.obs import telemetry
 
-EXHIBITIONS = Exhibition.__table__
-EVENTS = ArtEvent.__table__
+ITEMS = ItemRow.__table__
 VENUES = Venue.__table__
 
-# The prefix `search_events` gives each table's ids, and the table it names.
-TABLES = {"x": EXHIBITIONS, "a": EVENTS}
 
-
-def document(summary_en: str, themes: Sequence[str], media: Sequence[str]) -> str:
-    """The text an item is embedded from: our summary, then its themes and media as tags."""
-    lines = [summary_en.strip()]
+def document(description: str, themes: Sequence[str], media: Sequence[str]) -> str:
+    """The text an item is embedded from: its description, then its themes and media as tags."""
+    lines = [description.strip()]
     if themes:
         lines.append("Themes: " + ", ".join(themes) + ".")
     if media:
@@ -59,10 +61,10 @@ def text_hash(text: str) -> str:
 
 @dataclass(frozen=True)
 class Item:
-    """One exhibition or art event with a summary."""
+    """One item with a description."""
 
-    id: str  # x:12 or a:7, as search_events names it
-    venue: str
+    id: int  # items.id
+    venue: str | None  # its venue's name; None for an item with no venue
     title: str  # to report and label it by; never embedded
     document: str  # what is embedded (`document()`)
     embed_model: str | None  # what made its stored vector; None when it has none
@@ -78,36 +80,34 @@ class Item:
 
 
 async def load_items(session: AsyncSession) -> list[Item]:
-    """Every exhibition and art event that has a summary, venue by venue."""
-    items = []
-    for prefix, table in TABLES.items():
-        rows = await session.execute(
-            select(
-                table.c.id,
-                VENUES.c.name.label("venue"),
-                table.c.title,
-                table.c.summary_en,
-                table.c.themes,
-                table.c.media,
-                table.c.embed_model,
-                table.c.embedded_hash,
-            )
-            .join(VENUES, VENUES.c.id == table.c.venue_id)
-            .where(table.c.summary_en.is_not(None))
-            .order_by(VENUES.c.name, table.c.id)
+    """Every item that has a description, withdrawn ones too, venue by venue: a withdrawn item
+    keeps its vector for the day its source carries it again."""
+    rows = await session.execute(
+        select(
+            ITEMS.c.id,
+            VENUES.c.name.label("venue"),
+            ITEMS.c.title,
+            ITEMS.c.description,
+            ITEMS.c.themes,
+            ITEMS.c.media,
+            ITEMS.c.embed_model,
+            ITEMS.c.embedded_hash,
         )
-        items += [
-            Item(
-                id=f"{prefix}:{row.id}",
-                venue=row.venue,
-                title=row.title,
-                document=document(row.summary_en, row.themes, row.media),
-                embed_model=row.embed_model,
-                embedded_hash=row.embedded_hash,
-            )
-            for row in rows
-        ]
-    return items
+        .outerjoin(VENUES, VENUES.c.id == ITEMS.c.venue_id)
+        .where(ITEMS.c.description.is_not(None))
+        .order_by(VENUES.c.name, ITEMS.c.id)
+    )
+    return [
+        Item(
+            id=row.id,
+            venue=row.venue,
+            title=row.title,
+            document=document(row.description, row.themes, row.media),
+            embed_model=row.embed_model,
+            embedded_hash=row.embedded_hash,
+        )
+        for row in rows
+    ]
 
 
 @dataclass(frozen=True)
@@ -153,13 +153,47 @@ async def embed_items(llm: LlmClient, model: ModelSpec, items: Sequence[Item]) -
 async def write_embeddings(session: AsyncSession, model: str, embedded: Sequence[Embedded]) -> None:
     """Store each vector with its markers. Runs in the caller's transaction and never commits."""
     for done in embedded:
-        prefix, number = done.item.id.split(":")
-        table: Any = TABLES[prefix]
         await session.execute(
-            update(table)
-            .where(table.c.id == int(number))
+            update(ITEMS)
+            .where(ITEMS.c.id == done.item.id)
             .values(embedding=done.vector, embed_model=model, embedded_hash=done.item.hash)
         )
+
+
+@dataclass(frozen=True)
+class EmbedOutcome:
+    """One run of `embed_changed`: what was planned, what was embedded, and what it cost."""
+
+    model: str
+    planned: Plan
+    run: EmbedRun
+    calls: int
+    cost: Decimal
+
+    def report(self) -> list[str]:
+        return [
+            *report(self.model, self.planned, self.run),
+            f"{'cost':<11} ${self.cost}   {self.calls} model calls",
+        ]
+
+
+async def embed_changed(
+    sessionmaker: async_sessionmaker[AsyncSession], llm: LlmClient, model: ModelSpec
+) -> EmbedOutcome:
+    """Embed every item whose description, themes or media moved since it was last embedded, or
+    that another model embedded, and commit the vectors, in one trace. The vectors are marked with
+    the bare ID, which is what a query is matched by. Nothing is held open while the model is
+    called: the items are read in one session and the vectors written in another."""
+    async with sessionmaker() as session:
+        planned = plan(await load_items(session), model.model_id)
+    with llm.tracer.start_as_current_span("embed") as span:
+        trace_id, _ = telemetry.span_ids(span)
+        run = await embed_items(llm, model, planned.to_embed)
+    async with sessionmaker() as session:
+        await write_embeddings(session, model.model_id, run.embedded)
+        await session.commit()
+        calls, cost = await trace_spend(session, trace_id)
+    return EmbedOutcome(model.model_id, planned, run, calls, cost)
 
 
 def report(model: str, planned: Plan, run: EmbedRun) -> list[str]:

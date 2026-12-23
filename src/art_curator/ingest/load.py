@@ -18,13 +18,15 @@ What a load does, in order:
    batch no longer lists. An occurrence keeps its id while it exists: the model sees items by it.
 6. **Withdraws**, for a `snapshot` batch, the source's items the batch does not carry.
 
+After the caller commits, `embed_after_load` embeds the items whose description, themes or media
+changed, when the deployment has an `EMBED_MODEL`: what `search_events(query=...)` ranks by.
+
 Every upsert touches only a row whose values changed (`IS DISTINCT FROM`, or the item's hash), so
 a second load of the same batch writes nothing and reports nothing changed, and `updated_at`
 means "last changed", not "last loaded". `now()` is fixed at transaction start, so one load is one
 timestamp.
 
 Statements are Core, not ORM objects, in chunks well under asyncpg's 32,767 bind parameters.
-Embedding changed items after commit arrives with the queries that rank by it (P5, PR 46).
 """
 
 import hashlib
@@ -36,11 +38,15 @@ from typing import Any
 
 from sqlalchemy import bindparam, delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from art_curator.contract import ITEM_KINDS, MEDIA, Batch, Item, VenueRef
 from art_curator.db.models import Item as ItemRow
 from art_curator.db.models import Occurrence, Place, Venue
+from art_curator.ingest import embedding
+from art_curator.ingest.embedding import EmbedOutcome
+from art_curator.llm.client import RequestPacer, db_history, get_llm_client
+from art_curator.llm.spec import ModelSpec
 
 VENUES = Venue.__table__
 ITEMS = ItemRow.__table__
@@ -168,6 +174,19 @@ async def load(session: AsyncSession, batch: Batch, policy: LoadPolicy) -> LoadR
         unknown_vocabulary={k: dict(v) for k, v in vocabulary.items() if v},
         errors=tuple(errors),
     )
+
+
+async def embed_after_load(
+    sessionmaker: async_sessionmaker[AsyncSession], model: ModelSpec, per_minute: int
+) -> EmbedOutcome:
+    """After a load is committed: embed the items whose description, themes or media changed
+    with `model`, the deployment's EMBED_MODEL, paced to `per_minute` calls (0: not paced). An
+    item no load changed is not sent again, so an unchanged load calls no model. A load command
+    calls this only when EMBED_MODEL is set, and never for a dry run."""
+    llm = get_llm_client()
+    if per_minute:
+        llm.pacer = RequestPacer(per_minute, history=db_history(sessionmaker))
+    return await embedding.embed_changed(sessionmaker, llm, model)
 
 
 def report_lines(report: LoadReport) -> list[str]:

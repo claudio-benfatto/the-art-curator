@@ -1,4 +1,3 @@
-"""Ingestion: GRAF facts (P1) and venue-page crawling (P2).
-
-`http.py` is the only place in the package that makes third-party HTTP requests.
+"""The core's way in (ADR 0004): `load.py`, the one loader every source's batches go through, and
+`embedding.py`, which embeds the descriptions it loaded.
 """

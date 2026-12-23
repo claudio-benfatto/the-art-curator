@@ -17,7 +17,7 @@ from alembic import command
 from sqlalchemy.engine import URL, make_url
 
 from art_curator.config import Settings
-from tests.corpus import CORPUS
+from tests.corpus import CORPUS, fill
 from tests.db import alembic_config, run_sql
 
 # Set, not deleted: with the variable gone, settings read `LANGFUSE` from the local `.env`, and
@@ -63,7 +63,27 @@ def migrated_db(fresh_database: Callable) -> Iterator[URL]:
 
 @pytest.fixture(scope="session")
 def corpus_db(fresh_database: Callable) -> Iterator[URL]:
-    """A migrated database holding `tests/corpus.py`, shared by read-only query tests."""
+    """A migrated database holding `tests/corpus.py`: the GRAF tables and the canonical rows the
+    pipeline loads from them. Shared by read-only query tests."""
+    with fresh_database() as url:
+        command.upgrade(alembic_config(url), "heads")
+        fill(url)
+        yield url
+
+
+@pytest.fixture
+def writable_corpus_db(fresh_database: Callable) -> Iterator[URL]:
+    """`corpus_db`, but the test's own: for a test that writes to it."""
+    with fresh_database() as url:
+        command.upgrade(alembic_config(url), "heads")
+        fill(url)
+        yield url
+
+
+@pytest.fixture(scope="session")
+def graf_corpus_db(fresh_database: Callable) -> Iterator[URL]:
+    """The GRAF pipeline's tables of `tests/corpus.py` and nothing loaded from them yet: for the
+    pipeline's own read-only tests."""
     with fresh_database() as url:
         command.upgrade(alembic_config(url), "heads")
         run_sql(url, *CORPUS)
@@ -71,8 +91,8 @@ def corpus_db(fresh_database: Callable) -> Iterator[URL]:
 
 
 @pytest.fixture
-def writable_corpus_db(fresh_database: Callable) -> Iterator[URL]:
-    """`corpus_db`, but the test's own: for a test that writes to it."""
+def writable_graf_corpus_db(fresh_database: Callable) -> Iterator[URL]:
+    """`graf_corpus_db`, but the test's own."""
     with fresh_database() as url:
         command.upgrade(alembic_config(url), "heads")
         run_sql(url, *CORPUS)
