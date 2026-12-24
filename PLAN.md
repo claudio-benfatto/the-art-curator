@@ -2,8 +2,8 @@
 
 Scope, decisions and build order. Operational rules (the things that are easy to get wrong) live in [AGENTS.md](AGENTS.md). What each phase built and measured lives in [docs/phases/](docs/phases/). Decisions that need more than a table row are ADRs in [docs/adr/](docs/adr/).
 
-**Status:** P0 done, signed off 2026-09-23. P1 built — PRs 11–16 (§ 8); done when the `GRAF` workflow runs green against live GRAF. P2 done: PRs 17–25 merged (24's baseline 2026-11-09; 25's judge not run live yet). P3 done, signed off 2026-12-03: PRs 26–36 (§ 8, Sign-off); 9 of 10 scenarios sensible; chat stays on Opus 4.6 at effort `medium`, the loop stays, semantic ranking stays off. P4 done, signed off 2026-12-14: PRs 37–42 (`docs/phases/p4.md`); the bot streams, ranks from a shared location, rates and forgets, at $0.100 an exchange. P5 planned 2026-12-21: PRs 43–49 (`docs/phases/p5.md`), a single-tenant core fed by ingestion pipelines, GRAF as the first (ADR 0004, ADR 0005, both accepted 2026-12-21); `build_itinerary` moves to P6.
-**Last updated:** 2026-12-21 (rev. 24: ADR 0004 and ADR 0005 accepted, with P5 PR 44)
+**Status:** P0 done, signed off 2026-09-23. P1 built — PRs 11–16 (§ 8); done when the `GRAF` workflow runs green against live GRAF. P2 done: PRs 17–25 merged (24's baseline 2026-11-09; 25's judge not run live yet). P3 done, signed off 2026-12-03: PRs 26–36 (§ 8, Sign-off); 9 of 10 scenarios sensible; chat stays on Opus 4.6 at effort `medium`, the loop stays, semantic ranking stays off. P4 done, signed off 2026-12-14: PRs 37–42 (`docs/phases/p4.md`); the bot streams, ranks from a shared location, rates and forgets, at $0.100 an exchange. P5: PRs 43–49 merged, both done-whens met by 2026-12-24 (`docs/phases/p5.md`), a single-tenant core fed by ingestion pipelines, GRAF as the first (ADR 0004, ADR 0005, both accepted 2026-12-21). P6 planned 2026-12-24: PRs 50–53 (`docs/phases/p6.md`), `build_itinerary` for every tenant.
+**Last updated:** 2026-12-24 (rev. 25: P6 planned; `itineraries` table dropped)
 
 ---
 
@@ -68,9 +68,9 @@ src/art_curator/
   llm/extract.py           page → Exhibition[]
   llm/judge.py             summary faithfulness (P2) · curation_judge.py: taste + unsupported claims (P3)
   queries/events.py        shared query module (incl. search_events, get_events, resolve_place)
+  queries/itinerary.py     P6: order of the stops, distances between them, maps link
   ingest/                  http.py, graf.py, matching.py, sync.py (P1) · crawl.py, discover.py, extraction.py (P2) · places.py, embedding.py (P3)
   agent/                   loop.py, tools.py, prompt.py, profile.py, store.py (conversations), location.py (P4), admission.py (invites), limits.py (daily cap and budget; ADR 0003)
-  routes/itinerary.py      P6
   obs/                     telemetry.py
   eval/                    extraction.py, runner.py (P2) · curation.py, curation_runner.py, retrieval.py, retrieval_runner.py (P3)
   api/main.py              POST /chat (SSE), POST /feedback, /users/{user}/profile (GET, DELETE), /conversation (DELETE), /location (PUT, P4) and /admission (POST, ADR 0003)
@@ -99,10 +99,9 @@ Each table lands in the phase that first writes it — no speculative schema.
 | Reference | `places` (kind barri/district/municipality, source code, name, aliases, `within`, point; Open Data BCN CC BY 4.0 + IDESCAT/ICGC open licence) | P3 |
 | User | `users` (`client`, `external_id`; `revoked_at`, `turns_day`, `turns_today`, `turns_per_day`, ADR 0003) · `conversations` (context block, `ended_at`) · `messages` (API content blocks as sent, `trace_id`, `iteration_count`) · `profile_facts` (append-only, `superseded_by`) · `feedback` | P3 |
 | | `conversations.location` (shared point) + `located_at`; both or neither, dropped when the conversation ends | P4 (PR 38) |
-| | `itineraries` | P6 |
 | Telemetry | `llm_calls` (trace/span, provider, model, purpose `chat/eval_chat/discover/extract/embed/judge/smoke`, tokens incl. cache, cost, latency, stop_reason) | P0 |
 
-`interactions` is dropped: `messages` + `feedback` cover what P3 and P4 read.
+`interactions` is dropped: `messages` + `feedback` cover what P3 and P4 read. So is `itineraries` (2026-12-24): `messages` holds each `build_itinerary` call with its result, and nothing else would read the table.
 
 ---
 
@@ -113,7 +112,7 @@ Each table lands in the phase that first writes it — no speculative schema.
 | `search_events(date_from, date_to, near? \| near_me?, radius_km?, kinds?, free_only?, query?, limit)` | Compact rows (~50 tok): prefixed id, kind, title, venue, start/end, `ends_in_days`, `distance_km`, `at_venue`, `is_free`, artists/media/themes; plus `total` matched. plus `near`, the place it resolved to. `query` only with `EMBED_MODEL` (PR 35) |
 | `get_events(ids ≤ 10)` | `summary_en`, all facts, venue name/address/website, source/detail URL, price |
 | `remember(topic, fact, replaces?)` | Profile fact id |
-| `build_itinerary(event_ids, start_time, start_lat, start_lon)` | Order + maps link — P6 |
+| `build_itinerary(ids ≤ 8, day, near? \| near_me?, start_time?)` | At most 4 stops in order, one per venue, with the distance between them, recorded start times and a Google Maps link — P6 |
 
 The model does no date/distance arithmetic: dates are ISO strings read off a calendar, places are names resolved in SQL. A client's shared location reaches the search as `near_me`: the tool reads the stored point server-side and the model never sees coordinates (P4, PR 38). `get_venue` folded into `get_events` (§ 8, P3). `query` picks which rows survive `limit` (§ 8, P3, Semantic ranking).
 
@@ -164,7 +163,7 @@ All 20 resolve; 18 have a crawlable URL — ProjecteSD (blank profile URL) and #
 | **P3** | Agent loop, `/chat`, `cli chat`, profile, feedback, curation eval, pgvector ranking (gated) | `eval-curation` baseline (§ 8, P3 breakdown); cache hit >80% on calls past Opus 4.6's 4096-token minimum; cost within 2× estimate; `iteration_count` recorded; semantic ranking A/B'd, or skipped on measured evidence |
 | **P4** | Telegram bot | Streamed replies, location, 👍/👎, `/forget`: a live phone session where drafts stream, a shared location ranks from that point, each press is one `feedback` row, `/forget` leaves no rows, and cost stays within 2× § 6 (`docs/phases/p4.md`) |
 | **P5** | Single-tenant core: canonical model, load contract, tenant config, one bot per tenant; GRAF, crawl and extraction as the first ingestion pipeline (ADR 0004, ADR 0005) | Catalunya after the cutover meets P3's bar on the P3 scenarios; a new tenant from `examples/` migrates with no GRAF table, loads over HTTP and answers only from its own items, over its own bot (`docs/phases/p5.md`) |
-| **P6** | `build_itinerary` | Ordered itinerary + working maps link |
+| **P6** | `build_itinerary`, for every tenant | On the example tenant and on Catalunya: a one-day plan over 2+ venues comes as an ordered itinerary, its maps link opens on a phone with the right stops in order, and P3's bar still holds (`docs/phases/p6.md`) |
 | **P7** | Nightly scheduler + `venue_pages` purge | Unattended refresh; cache ≤7 days |
 | **P8** | Move to AWS (RDS/Aurora, scheduled jobs) via Terraform, with ADR 0003's stage 2: API and bot in private subnets, the bot's token and key in Secrets Manager, log retention, a Bedrock budget alarm | `terraform apply` from clean builds the environment; app is a connection-string swap; only the bot can reach the API |
 
@@ -176,7 +175,7 @@ All 20 resolve; 18 have a crawlable URL — ProjecteSD (blank profile URL) and #
 
 ### Phase breakdowns
 
-Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p0.md` to `p4.md`, with what each PR built and measured. Citations such as `PLAN.md § 8, P3`, `§ 8, Dates` or `§ 8, Sign-off` refer to those files. A new phase gets its own file.
+Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p0.md` to `p6.md`, with what each PR built and measured. Citations such as `PLAN.md § 8, P3`, `§ 8, Dates` or `§ 8, Sign-off` refer to those files. A new phase gets its own file.
 
 ---
 
@@ -198,6 +197,8 @@ Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p
 - **The join is partly heuristic and recomputed each run** — 28 containment joins, and a GRAF rename can silently move a URL between venues. The `sync-graf` report lists both for review.
 - **A second user on a 5-a-minute quota** — the bot is the first client that can run two turns at once, and one turn can make 5 calls. P4 paces the API's calls instead of letting the sixth fail, so a busy minute means a slow reply, not an error. More users means an AWS quota case (CLAUDE.md, Current state).
 - ~~**Moving the live Catalunya instance**~~ (P5, PR 48; done 2026-12-23, every check reconciled) — its GRAF snapshot history cannot be fetched again. The transition is a migration plus a pipeline run, checked by reconciling counts in SQL and rerunning the P3 scenarios before the old query path goes; back up the database first.
+- **An itinerary does not know opening hours** (P6) — no record holds them, so a stop may be closed when the person gets there. The curator says so and shows no arrival times; the fix is a structured fact in the load contract, not in P6.
+- **An itinerary needs venue points** (P6) — the load contract lets a venue have none, and the core does not geocode (ADR 0004). A tenant whose source has no coordinates keeps the plain list.
 - **EU database right** — reduced, not zero; blocking for any public launch.
 
 ---
