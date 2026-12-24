@@ -6,12 +6,15 @@ survive fields we have no column for.
 """
 
 import json
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
+from pydantic import ValidationError
 
+from art_curator.pipelines.graf import TIMEZONE
 from art_curator.pipelines.graf.api import (
     Event,
     Occurrence,
@@ -20,13 +23,14 @@ from art_curator.pipelines.graf.api import (
     Term,
     banned_keys,
     clean_text,
-    parse_datetime,
     parse_decimal,
     parse_events,
     parse_int,
     parse_point,
     parse_profiles,
     parse_terms,
+    parse_utc,
+    parse_wall_clock,
     scrub,
 )
 
@@ -176,16 +180,55 @@ def test_list_row_occurrence_id_is_a_string(events):
     assert from_list.ends_at is None
 
 
-def test_occurrence_dates_keep_their_offset():
-    occ = Occurrence.model_validate(
-        {
-            "occurrence_id": 1,
-            "start": "2026-09-29T18:30:00+02:00",
-            "end": "2026-09-29T20:00:00+02:00",
-        }
+@pytest.mark.parametrize(
+    ("start", "end", "starts_at", "ends_at"),
+    [
+        pytest.param(
+            "2026-09-29T18:30:00+02:00",
+            "2026-09-29T20:00:00+02:00",
+            datetime(2026, 9, 29, 16, 30, tzinfo=UTC),
+            datetime(2026, 9, 29, 18, 0, tzinfo=UTC),
+            id="summer: the offset is right",
+        ),
+        pytest.param(
+            "2027-01-14T19:00:00+02:00",
+            "2027-01-14T21:00:00+02:00",
+            datetime(2027, 1, 14, 18, 0, tzinfo=UTC),
+            datetime(2027, 1, 14, 20, 0, tzinfo=UTC),
+            id="winter opening keeps its hour",
+        ),
+        pytest.param(
+            "2027-01-14T00:00:00+02:00",
+            "2027-02-27T23:59:00+02:00",
+            datetime(2027, 1, 13, 23, 0, tzinfo=UTC),
+            datetime(2027, 2, 27, 22, 59, tzinfo=UTC),
+            id="winter run keeps both its days",
+        ),
+        pytest.param(
+            "2026-09-17T00:00:00+02:00",
+            "2026-11-06T23:59:00+02:00",
+            datetime(2026, 9, 16, 22, 0, tzinfo=UTC),
+            datetime(2026, 11, 6, 22, 59, tzinfo=UTC),
+            id="run across the October clock change",
+        ),
+    ],
+)
+def test_occurrence_times_are_barcelona_clock_times(start, end, starts_at, ends_at):
+    """GRAF stamps `+02:00` on every date, in January too. The clock time is what it means."""
+    occ = Occurrence.model_validate({"occurrence_id": 1, "start": start, "end": end})
+
+    assert (occ.starts_at, occ.ends_at) == (starts_at, ends_at)
+    # Back on a Barcelona clock, each is the time GRAF wrote.
+    for served, parsed in [(start, occ.starts_at), (end, occ.ends_at)]:
+        local = parsed.astimezone(ZoneInfo(TIMEZONE))
+        assert local.strftime("%Y-%m-%dT%H:%M:%S") == served.removesuffix("+02:00")
+
+
+def test_a_corrected_offset_would_change_nothing():
+    """If GRAF ever sends January with the offset January has, the instant is the same."""
+    assert parse_wall_clock("2027-01-14T19:00:00+01:00") == parse_wall_clock(
+        "2027-01-14T19:00:00+02:00"
     )
-    assert occ.starts_at == datetime(2026, 9, 29, 16, 30, tzinfo=UTC)
-    assert occ.ends_at == datetime(2026, 9, 29, 18, 0, tzinfo=UTC)
 
 
 def test_modified_gmt_is_naive_utc_and_modified_is_site_local(events):
@@ -198,21 +241,24 @@ def test_modified_gmt_is_naive_utc_and_modified_is_site_local(events):
     assert event.source_modified_at == datetime(2026, 9, 24, 15, 35, 16, tzinfo=UTC)
 
 
-def test_naive_timestamps_are_rejected_unless_declared_utc():
-    """The single-event endpoint serves `start` as `"2026-09-29 18:30:00"` — site-local and naive.
-    Guessing UTC there would shift every date, so a naive value is simply not a timestamp."""
-    assert parse_datetime("2026-09-29 18:30:00") is None
-    assert parse_datetime("2026-09-24T15:35:16", assume_utc=True) == datetime(
-        2026, 9, 24, 15, 35, 16, tzinfo=UTC
-    )
-    # An explicit offset always wins over `assume_utc`.
-    madrid = timezone(timedelta(hours=2))
-    assert parse_datetime("2026-09-24T17:35:16+02:00", assume_utc=True) == datetime(
-        2026, 9, 24, 17, 35, 16, tzinfo=madrid
-    )
-    assert parse_datetime("", assume_utc=True) is None
-    assert parse_datetime(None) is None
-    assert parse_datetime("not a date") is None
+def test_a_naive_occurrence_time_is_rejected():
+    """The single-event endpoint serves `start` as `"2026-09-29 18:30:00"`, and nothing reads that
+    endpoint. From the two that are read, a naive time is a format we have not seen."""
+    assert parse_wall_clock("2026-09-29 18:30:00") is None
+    with pytest.raises(ValidationError):
+        Occurrence.model_validate({"occurrence_id": 1, "start": "2026-09-29 18:30:00"})
+
+
+def test_modified_gmt_is_read_as_utc():
+    modified = datetime(2026, 9, 24, 15, 35, 16, tzinfo=UTC)
+    assert parse_utc("2026-09-24T15:35:16") == modified
+    assert parse_utc("2026-09-24T17:35:16+02:00") == modified  # an explicit offset is believed
+
+
+@pytest.mark.parametrize("parse", [parse_utc, parse_wall_clock])
+@pytest.mark.parametrize("value", ["", None, "not a date"])
+def test_what_is_not_a_timestamp_is_absent(parse, value):
+    assert parse(value) is None
 
 
 def test_event_dates_come_from_start_not_date(events):

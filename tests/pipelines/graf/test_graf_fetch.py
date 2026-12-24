@@ -49,8 +49,8 @@ def test_fetch_scrubs_prose_before_anything_sees_it():
 
 
 def test_deep_occurrences_adds_what_the_list_did_not_serve():
-    served = {"occurrence_id": 22821, "start": "2026-11-18T19:00:00+01:00"}
-    recurring = {"occurrence_id": 99999, "start": "2026-11-25T19:00:00+01:00"}
+    served = {"occurrence_id": 22821, "start": "2026-11-18T19:00:00+02:00"}
+    recurring = {"occurrence_id": 99999, "start": "2026-11-25T19:00:00+02:00"}
     fake = FakeGraf(
         occurrences={
             59371: [

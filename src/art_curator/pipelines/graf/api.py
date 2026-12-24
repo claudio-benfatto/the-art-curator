@@ -24,6 +24,9 @@ Field-level traps, each with a test in `test_graf_parse.py`:
 - **The list row's `occurrence_id` is a string** (`"23161"`); `/events/{id}/occurrences` returns an
   **int**. The single-event endpoint omits it entirely *and* serves `start`/`end` without a UTC
   offset, so it is unusable for dates — prefer the list row or `/occurrences`.
+- **`start`/`end` carry `+02:00` all year**, and in winter Barcelona is at `+01:00`: a 19:00 opening
+  in January is served as `2027-01-14T19:00:00+02:00`. The clock time is right and the offset is
+  not, so the offset is ignored and the time is read in `TIMEZONE` (`parse_wall_clock`).
 - **`modified_gmt` is naive UTC; `modified` is site-local.** Use the former and attach UTC.
 - Event `date` is absent (CLAUDE.md records it as null — either way, use `start`/`end`).
 - **WordPress serves HTML entities in the fields we persist**: `Col·lectiva d&#8217;estiu` as an
@@ -44,9 +47,11 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, NamedTuple
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from art_curator.pipelines.graf import TIMEZONE
 from art_curator.pipelines.graf.http import FetchError, PoliteClient
 
 # GRAF's rows' `source`. Its ids, category ids and syncs mean nothing to another source's rows, so
@@ -182,22 +187,39 @@ def parse_int(value: Any) -> int | None:
         return None
 
 
-def parse_datetime(value: Any, *, assume_utc: bool = False) -> datetime | None:
-    """An ISO 8601 timestamp, always returned aware.
-
-    `assume_utc` is for `modified_gmt`, which is UTC but written without an offset. A naive value
-    without that flag is rejected rather than guessed at — the single-event endpoint serves
-    site-local naive times, and reading those as UTC would shift every date by an hour or two.
-    """
+def _parse_iso(value: Any) -> datetime | None:
+    """An ISO 8601 timestamp exactly as written: naive if it names no offset."""
     if not isinstance(value, str) or not value.strip():
         return None
     try:
-        parsed = datetime.fromisoformat(value.strip())
+        return datetime.fromisoformat(value.strip())
     except ValueError:
         return None
+
+
+def parse_utc(value: Any) -> datetime | None:
+    """`modified_gmt`, which is UTC but written without an offset. An offset, if there is one, is
+    believed."""
+    parsed = _parse_iso(value)
+    if parsed is None:
+        return None
     if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC) if assume_utc else None
+        return parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
+
+
+def parse_wall_clock(value: Any) -> datetime | None:
+    """An occurrence's `start` or `end`: the time on a clock in `TIMEZONE`, returned in UTC.
+
+    GRAF writes `+02:00` in winter too, so the offset is ignored. The result is the same if GRAF
+    ever corrects it. A naive value is still rejected: only the single-event endpoint serves those,
+    and nothing reads it, so one here means GRAF changed its format, which should fail the sync
+    rather than pass unnoticed.
+    """
+    parsed = _parse_iso(value)
+    if parsed is None or parsed.tzinfo is None:
+        return None
+    return parsed.replace(tzinfo=ZoneInfo(TIMEZONE)).astimezone(UTC)
 
 
 class _GrafModel(BaseModel):
@@ -259,7 +281,8 @@ class Profile(_GrafModel):
 
 class Occurrence(_GrafModel):
     """When an event happens. Both shapes GRAF serves parse into this: the list row (string
-    `occurrence_id`, offset-aware `start`) and `/events/{id}/occurrences` (int, also aware)."""
+    `occurrence_id`) and `/events/{id}/occurrences` (int). Both write `start` and `end` with an
+    offset that is wrong in winter (`parse_wall_clock`)."""
 
     source_occurrence_id: int = Field(alias="occurrence_id")
     starts_at: datetime = Field(alias="start")
@@ -273,7 +296,7 @@ class Occurrence(_GrafModel):
     @field_validator("starts_at", "ends_at", mode="before")
     @classmethod
     def _timestamp(cls, v: Any) -> datetime | None:
-        return parse_datetime(v)
+        return parse_wall_clock(v)
 
 
 class Event(_GrafModel):
@@ -324,7 +347,7 @@ class Event(_GrafModel):
             "web_url_es": clean_text(acf.get("_event_web_es")),
             "web_url_en": clean_text(acf.get("_event_web_en")),
             # `modified_gmt` is UTC written without an offset; `modified` is site-local.
-            "source_modified_at": parse_datetime(data.get("modified_gmt"), assume_utc=True),
+            "source_modified_at": parse_utc(data.get("modified_gmt")),
             "occurrence": occurrence,
         }
 
