@@ -40,6 +40,13 @@ measures from it; the coordinates never reach the model (`agent/location.py`).
 branding a client shows (`tenant.py`). A chat client sets its own profile and greetings from it,
 so it names no tenant itself.
 
+`POST /ingest/batches` loads one batch (`contract.py`, ADR 0004) as `cli load` does, for a client
+listed in `INGEST_CLIENTS` and no other. It answers with the loader's report once the load is
+committed. A batch that does not parse, or that carries text the tenant takes none of, is a 422 and
+writes nothing. An item whose venue or parent is not loaded is left out and named in the report's
+`errors`, and the rest is committed: a 200, so a pipeline must read `errors`. With `EMBED_MODEL`
+set, what changed is embedded after the response.
+
 `DELETE /users/{user}/profile` forgets the person: the database at once, then their
 Langfuse traces, after the response. What Langfuse does not take then is sent again by a task that
 runs for as long as the API does (`obs/turn_traces.py`).
@@ -53,10 +60,19 @@ from datetime import date
 from functools import lru_cache
 from typing import Annotated, Any, Literal
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Path, Response, status
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    HTTPException,
+    Path,
+    Request,
+    Response,
+    status,
+)
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.telemetry import TelemetryConfig
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -64,10 +80,20 @@ from art_curator.agent.location import Point
 from art_curator.agent.loop import TextDelta, ToolRunning, TurnDone, curator_for
 from art_curator.agent.prompt import local_today
 from art_curator.agent.store import ConversationStore
-from art_curator.api.auth import Caller, NamedUser, named_user, principal
+from art_curator.api.auth import Caller, NamedUser, ingest_caller, named_user, principal
 from art_curator.config import Settings, get_settings
+from art_curator.contract import Batch
 from art_curator.db.session import get_engine, get_sessionmaker
+from art_curator.ingest import embedding
+from art_curator.ingest.load import (
+    ContentPolicyError,
+    LoadPolicy,
+    LoadReport,
+    load,
+    tenant_policy,
+)
 from art_curator.llm.client import LlmClient, RequestPacer, db_history, get_llm_client
+from art_curator.llm.spec import ModelSpec
 from art_curator.obs import telemetry
 from art_curator.obs.turn_traces import (
     erase_forgotten,
@@ -199,6 +225,12 @@ class About(BaseModel):
     languages: list[str]  # most used first
     timezone: str  # where the day a limit resets on begins and ends
     branding: Branding
+
+
+class IngestResult(BaseModel):
+    dry_run: bool  # true: every write ran, and was rolled back
+    rows_changed: int  # 0 for a batch that says nothing new
+    report: LoadReport
 
 
 class Health(BaseModel):
@@ -418,3 +450,61 @@ async def close_conversation(user_id: AdmittedPathUser, store: Store) -> Respons
     """End the user's open conversation: their next message starts a new one."""
     await store.close(user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- loading data (ADR 0004) ---------------------------------------------------------------------
+
+
+async def sent_batch(request: Request) -> Batch:
+    """The request's body as a batch, parsed as `cli load` parses a file, so one batch has one
+    `content_hash` whichever way it came. Read here and not declared as the route's body: FastAPI
+    reads a declared body before it checks the key, and a batch can be large. The 422 says where
+    each problem is, and does not send the tenant's own text back."""
+    try:
+        return Batch.model_validate_json(await request.body())
+    except ValidationError as exc:
+        problems = exc.errors(include_url=False, include_context=False, include_input=False)
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, problems) from exc
+
+
+# One embedding run at a time: a second, started by the next batch, would find the first's items
+# not embedded yet and pay for them again.
+_embedding_run = asyncio.Lock()
+
+
+async def embed_loaded(
+    sessions: async_sessionmaker[AsyncSession], llm: LlmClient, model: ModelSpec
+) -> None:
+    """Embed what a load changed, after its response is sent. Paced with the API's other calls,
+    so it can take minutes. A failure is logged and loses nothing: the next load, or `cli embed`,
+    embeds whatever is still missing."""
+    async with _embedding_run:
+        try:
+            outcome = await embedding.embed_changed(sessions, llm, model)
+        except Exception:
+            log.exception("embedding after a load failed")
+            return
+    if outcome.run.stopped:
+        log.error("embedding after a load stopped: %s", outcome.run.stopped)
+
+
+@app.post("/ingest/batches", dependencies=[Depends(ingest_caller)])
+async def ingest_batch(
+    batch: Annotated[Batch, Depends(sent_batch)],
+    policy: Annotated[LoadPolicy, Depends(tenant_policy)],
+    sessions: Sessions,
+    llm: Annotated[LlmClient, Depends(get_paced_llm)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    background: BackgroundTasks,
+    dry_run: bool = False,
+) -> IngestResult:
+    """Load one batch and say what changed. `?dry_run=true` runs every write and rolls it back."""
+    async with sessions() as session:
+        try:
+            report = await load(session, batch, policy)
+        except ContentPolicyError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+        await (session.rollback() if dry_run else session.commit())
+    if settings.embed_model is not None and not dry_run:
+        background.add_task(embed_loaded, sessions, llm, settings.embed_model)
+    return IngestResult(dry_run=dry_run, rows_changed=report.rows_changed, report=report)

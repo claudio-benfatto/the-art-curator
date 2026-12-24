@@ -7,6 +7,9 @@ reaches every user of its own client and nobody else's.
 `principal` is the only code that reads the credential and `named_user` the only code that turns
 the user a request names into the one it acts as. An end-user token (ADR 0003, stage 3) would be
 another way to make a `Principal`, one bound to a single user, and no route would change.
+
+Loading data is a right of its own (ADR 0004): `ingest_caller` lets through only the clients
+`INGEST_CLIENTS` names, so a chat client's key cannot change what the curator recommends.
 """
 
 import secrets
@@ -71,6 +74,19 @@ def principal(
 
 
 Caller = Annotated[Principal, Depends(principal)]
+
+# The `detail` of the 403 for a client that may not load data.
+NOT_AN_INGEST_CLIENT = "not_an_ingest_client"
+
+
+def ingest_caller(
+    caller: Caller, settings: Annotated[Settings, Depends(get_settings)]
+) -> Principal:
+    """The guard of the routes that load data: a client listed in `INGEST_CLIENTS`, with a key of
+    its own. A caller bound to one user is a person, so it loads nothing whatever its client."""
+    if caller.user is not None or caller.client not in settings.ingest_clients:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, NOT_AN_INGEST_CLIENT)
+    return caller
 
 
 def named_user(caller: Principal, user: str) -> NamedUser:

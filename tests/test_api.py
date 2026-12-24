@@ -238,6 +238,7 @@ ROUTES = [
     ("DELETE", "/users/someone/conversation"),
     ("PUT", "/users/someone/location"),
     ("POST", "/users/someone/admission"),
+    ("POST", "/ingest/batches"),
 ]
 # A request to each route that names someone, with `{}` where they go.
 NAMING_SOMEONE = [
@@ -349,7 +350,8 @@ def test_a_request_cannot_name_a_client(api, memory):
 def test_a_caller_bound_to_one_user_can_name_no_other(api, memory):
     # What an end-user token would make (ADR 0003, stage 3). No client key does today.
     app.dependency_overrides[principal] = lambda: Principal("web", user="alice")
-    assert len(NAMING_SOMEONE) == len(ROUTES) - 1  # all but /health, which names nobody
+    # Every route but the two that name nobody: /health and /ingest/batches.
+    assert len(NAMING_SOMEONE) == len(ROUTES) - 2
     for user in ("alice", "bob"):
         memory.admit(user, "web")
 

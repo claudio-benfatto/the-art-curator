@@ -17,6 +17,7 @@ COPY src ./src
 RUN uv sync --locked
 # The tenant files TENANT_CONFIG may name, relative to /app (src/art_curator/tenant.py).
 COPY tenants ./tenants
+COPY examples/tenant.yaml ./examples/tenant.yaml
 
 EXPOSE 8000
 # 0.0.0.0 inside the container; Compose publishes the port on the host's 127.0.0.1 only.

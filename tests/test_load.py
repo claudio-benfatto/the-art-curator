@@ -354,6 +354,27 @@ def test_a_rolled_back_load_writes_nothing(db):
 # --- cli load ------------------------------------------------------------------------------------
 
 
+def test_a_load_waits_for_the_one_before_it_to_end(db):
+    """The API can be sent two batches at once. These two share no row, so only `LOAD_LOCK` can
+    hold the second back until the first's transaction ends."""
+
+    async def main() -> LoadReport:
+        engine = create_async_engine(db)
+        try:
+            async with AsyncSession(engine) as first, AsyncSession(engine) as second:
+                await load(first, Batch.model_validate(_batch()), POLICY)
+                other = Batch.model_validate(_batch(source="ticketing"))
+                waiting = asyncio.create_task(load(second, other, POLICY))
+                done, _ = await asyncio.wait([waiting], timeout=0.3)
+                assert not done
+                await first.commit()
+                return await asyncio.wait_for(waiting, timeout=5)
+        finally:
+            await engine.dispose()
+
+    assert asyncio.run(main()).items_new == 2
+
+
 @pytest.fixture
 def run(db, monkeypatch, tmp_path) -> Iterator[Callable[..., Any]]:
     """`run(batch, *args)` writes `batch` to a file and invokes `load` on it against `db`."""
