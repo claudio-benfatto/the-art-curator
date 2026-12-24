@@ -1,7 +1,9 @@
 """Load one batch of `contract.py` into the canonical tables (ADR 0004): the core's only way in.
 
-`load()` runs in the caller's transaction and **never commits**. `cli load` commits, or rolls back
-for `--dry-run`, so the dry run's report comes from the same statements a real load executes.
+`load()` runs in the caller's transaction and **never commits**. Its callers, `cli load` and
+`POST /ingest/batches`, commit, or roll back for a dry run, so the dry run's report comes from the
+same statements a real load executes. One load runs at a time: a second waits for the first's
+transaction to end (`LOAD_LOCK`).
 
 What a load does, in order:
 
@@ -57,6 +59,11 @@ VENUES = Venue.__table__
 ITEMS = ItemRow.__table__
 OCCURRENCES = Occurrence.__table__
 PLACES = Place.__table__
+
+# The advisory lock a load holds until its transaction ends. Two loads at once could deadlock on
+# each other's rows, and each would report what is new against tables the other is changing. Any
+# number no other advisory lock in this database uses.
+LOAD_LOCK = 4_004_001
 
 # Rows a statement carries: ~30 columns each stays far below asyncpg's bind parameter limit.
 CHUNK = 500
@@ -140,6 +147,7 @@ class LoadReport:
 async def load(session: AsyncSession, batch: Batch, policy: LoadPolicy) -> LoadReport:
     """Write one batch. Runs in the caller's transaction and never commits."""
     check_policy(batch, policy)
+    await session.execute(select(func.pg_advisory_xact_lock(LOAD_LOCK)))
 
     venues_new, venues_changed = await _upsert_venues(session, batch)
     places_new, places_changed = await _upsert_places(session, batch)

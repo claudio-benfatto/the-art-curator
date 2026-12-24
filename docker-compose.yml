@@ -5,6 +5,10 @@
 #   docker compose up -d api             # + the HTTP API on http://127.0.0.1:8000
 #   docker compose up -d bot             # + the Telegram bot (and the API it talks to)
 #
+# One deployment serves one tenant. A second on the same machine runs from a checkout of its own,
+# whose .env sets COMPOSE_PROJECT_NAME (its own containers and database volume), ART_CURATOR_DB_PORT
+# and ART_CURATOR_API_PORT (README.md, "A new tenant").
+#
 # Langfuse does not fit in a 2 GB Docker VM: worker + ClickHouse take ~1 GB before the web app
 # starts, and web is OOM-killed on boot. On Colima: `colima stop && colima start --memory 6`.
 #
@@ -61,7 +65,7 @@ services:
     volumes:
       - ${HOME}/.aws:/root/.aws:ro
     ports:
-      - 127.0.0.1:8000:8000
+      - 127.0.0.1:${ART_CURATOR_API_PORT:-8000}:8000
     # Healthy once GET /health answers 200: the API is up and the database migrated. /health wants
     # a key like every route; the image has no curl, so Python asks.
     healthcheck:

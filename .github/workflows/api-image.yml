@@ -9,6 +9,7 @@ on:
     paths:
       - docker/api/**
       - tenants/**
+      - examples/tenant.yaml
       - .dockerignore
       - pyproject.toml
       - uv.lock
@@ -79,6 +80,13 @@ jobs:
           # The tenant file is in the image: /about answers with its name.
           curl -sf -H "Authorization: Bearer $OPS_API_KEY" http://127.0.0.1:8000/about | tee about.json
           python3 -c "import json, sys; sys.exit(json.load(open('about.json'))['name'] != 'The Art Curator')"
+
+      # README's "A new tenant" starts from this file, so the image must hold it too.
+      - name: The example tenant is in the image
+        run: |
+          docker run --rm -e TENANT_CONFIG=examples/tenant.yaml art-curator-api:verify \
+            python -c "from art_curator.tenant import get_tenant; print(get_tenant().name)" \
+            | grep -x 'The Quillhaven Guide'
 
       - name: API logs
         if: always()

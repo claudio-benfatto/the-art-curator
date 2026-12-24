@@ -125,6 +125,10 @@ class Settings(BaseSettings):
     # `name:hash,name:hash`. The name is what `users.client` says, so renaming a client loses its
     # users. Empty, the API refuses to start: there is no unauthenticated mode, even on localhost.
     api_client_keys: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
+    # Which of those clients may load data (`POST /ingest/batches`), as `name,name`: a tenant's
+    # pipeline, never a chat client. Empty, nobody may; `cli load` needs no key.
+    # Declared after the keys, so its validator sees them.
+    ingest_clients: Annotated[frozenset[str], NoDecode] = frozenset()
     # What the API's `/chat` allows a day, at the tenant's midnight (`agent/limits.py`, ADR 0003).
     # Turns one person may begin: 20 is ~$1.60 at PLAN.md § 6's rate.
     user_turns_per_day: int = Field(default=20, ge=0)
@@ -154,6 +158,19 @@ class Settings(BaseSettings):
                 raise ValueError(f"{name} has another client's key: the key decides the client")
             keys[name] = sha256
         return keys
+
+    @field_validator("ingest_clients", mode="before")
+    @classmethod
+    def _parse_ingest_clients(cls, v: object, info: ValidationInfo) -> object:
+        """`name,...` becomes a set. A name with no key is refused here: it could never load, and
+        is most likely a misspelling of one that should."""
+        if not isinstance(v, str):
+            return v
+        names = frozenset(filter(None, (part.strip() for part in v.split(","))))
+        keys = info.data.get("api_client_keys")  # absent when it is invalid, which says so itself
+        if keys is not None and (unlisted := sorted(names - keys.keys())):
+            raise ValueError(f"{', '.join(unlisted)} has no key in API_CLIENT_KEYS")
+        return names
 
     @field_validator("cli_api_key", "tenant_config", mode="before")
     @classmethod

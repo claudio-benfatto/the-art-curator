@@ -1,0 +1,59 @@
+# An example tenant (ADR 0004): TENANT_CONFIG=examples/tenant.yaml. Copy it to start a new one.
+# README.md, "A new tenant", goes through it with examples/batch.json and examples/curation.yaml.
+#
+# The Quillhaven Arts Trust, its town, its artists and every text here are invented, written for
+# this repository. Nothing is copied from a real organisation.
+
+# What the curator calls itself, and where its venues are.
+name: The Quillhaven Guide
+region: Quillhaven
+# Where the venues' days begin and end. Every date and time in a batch is on this clock.
+timezone: Europe/London
+languages: [en]  # ISO 639-1, most used first
+
+# "You are The Quillhaven Guide, <guide>. You help one person decide what to go and see."
+guide: >-
+  a guide to the Quillhaven Arts Trust: the exhibitions, workshops, tours and evening events at its
+  four venues around the town of Quillhaven
+
+# Optional: a paragraph of your own in the system prompt, after the first.
+prompt_paragraph: >-
+  The descriptions in the records are the Trust's own words. When a phrase of one says best why a
+  show suits this person, quote it, in quotation marks and exactly as written.
+
+# Two sentences of the system prompt: what the records follow, and what they never hold. Say plainly
+# what is missing, or the curator may be asked for it and guess.
+coverage:
+  scope: >-
+    The records hold everything the Trust runs at its four venues, most of it with the Trust's own
+    description, and nothing that anyone else in Quillhaven runs.
+  gaps: >-
+    The records hold no opening hours, nothing about access and nothing about how many tickets are
+    left.
+
+# How people here say where they will be: the kinds of place in the batch's `places`, then a
+# neighbourhood and a venue as examples.
+places:
+  kinds: a neighbourhood, a village or a venue
+  area_example: the Old Harbour
+  venue_example: the Rope Works
+
+# What a chat client shows. The bot sets its profile from it and answers /start and /help with it.
+branding:
+  short_description: Exhibitions and events at the Quillhaven Arts Trust, chosen for your taste.
+  description: >-
+    The Quillhaven Guide suggests exhibitions, workshops, tours and evening events at the Quillhaven
+    Arts Trust, chosen for your taste and nearest first from where you'll be. You need an invite
+    link to talk to it.
+  welcome: Welcome to Quillhaven! I'm The Quillhaven Guide, for everything on at the Arts Trust.
+  help: |-
+    Ask me what to see: this weekend, near the Old Harbour, something for children, something free. I remember what you tell me about your taste; 👍/👎 under a reply tells me how it did.
+
+    /new starts a new conversation
+    /profile shows what I remember about you
+    /forget deletes that and every conversation
+
+# True only when the tenant has confirmed that it owns the texts it sends and that they may be
+# stored (ADR 0005). Left out, it is false, and a batch with an `owner` description is refused.
+owner_descriptions: true
+currency: GBP  # ISO 4217, for a price that names none

@@ -101,3 +101,55 @@ The bot is another client of the same API: each message you send it is one `POST
    Two limits hold until midnight in the tenant's timezone: each person may send `USER_TURNS_PER_DAY` messages (20), and once everyone's chat has cost `CHAT_BUDGET_USD_PER_DAY` ($3, ~40 exchanges) the bot answers nobody. Either way the bot says to come back tomorrow, and no model is called. To give one person more or fewer turns, `uv run python -m art_curator.cli user limit telegram <their Telegram id> 50`, from their next message; `default` in place of the number puts them back on `USER_TURNS_PER_DAY`. The budget still holds for them. In-process `cli chat` spends the same budget without being stopped by it; `eval-curation` does not spend it.
 
 `/new` starts a new conversation, `/profile` shows what the curator remembers about you and `/forget` deletes it and every conversation, after asking. It ends your access too: coming back takes a new invite. 👍/👎 under a reply rates it; pressing the other one changes the rating. Sharing a location (📎 → Location) lets the curator search near you until the conversation ends, without a model call. A live location keeps the point up to date as you move. Each exchange costs what one through `cli chat --api` does, and shows up in `llm_calls` the same way.
+
+## A new tenant
+
+One deployment serves one organisation: its own database, API and bot (ADR 0004). `examples/` holds a whole tenant to try and to copy: `tenant.yaml` (who the curator is), `batch.json` (its data) and `curation.yaml` (conversations to score it on). The Quillhaven Arts Trust and everything in those files are invented.
+
+1. **A checkout of its own.** A deployment is a checkout and its `.env`, so clone the repository again for the new tenant and run everything below from there. Copy `.env.example` to `.env`, and give this deployment its own containers, volume and ports beside any other on the machine:
+
+   ```bash
+   COMPOSE_PROJECT_NAME=quillhaven
+   ART_CURATOR_DB_PORT=5442
+   ART_CURATOR_API_PORT=8010
+   DATABASE_URL=postgresql+asyncpg://art_curator:art_curator@localhost:5442/art_curator
+   CURATOR_API_URL=http://127.0.0.1:8010
+   ```
+
+2. **Its tenant file.** Set `TENANT_CONFIG=examples/tenant.yaml`. For a real tenant, copy that file into `tenants/` and edit it there: its comments say what each field does, and the image holds only `tenants/` and the example. `owner_descriptions: true` lets the tenant's own texts be stored and quoted. Set it only once the tenant has confirmed that it owns what it sends (ADR 0005).
+
+3. **Its keys.** Make one with `uv run python -m art_curator.cli api-key NAME` for each of `ops`, `cli`, `telegram` and `crm`, and put the four entries in `API_CLIENT_KEYS`. `crm` stands for whatever sends the data: name it in `INGEST_CLIENTS=crm`, since only the clients listed there may load. Its key goes to that pipeline and nowhere in this `.env`.
+
+4. **Its database**, on the `core` branch only, so it has no GRAF table:
+
+   ```bash
+   docker compose up -d --wait db
+   uv run alembic upgrade core@head
+   docker compose up -d --build --wait api
+   ```
+
+5. **Its data.** A pipeline, wherever it runs, sends batches in the shape of `src/art_curator/contract.py`:
+
+   ```bash
+   curl --fail-with-body -H "Authorization: Bearer <the crm key>" -H "Content-Type: application/json" \
+     --data-binary @examples/batch.json http://127.0.0.1:8010/ingest/batches
+   ```
+
+   The answer says what changed. Sent again, `rows_changed` is 0. `?dry_run=true` runs every write and rolls it back.
+
+   - **Read `report.errors` even after a 200.** It names each item left out because its venue or parent is not loaded. The rest was committed.
+   - A **422** wrote nothing: the batch does not parse, and `detail` says where, or it carries owner text this tenant does not take. A **403** is a key that is not in `INGEST_CLIENTS`.
+   - `mode: snapshot` means "this is everything the source has": what it leaves out is withdrawn. `upsert` only adds and changes.
+   - With `EMBED_MODEL` set, what changed is embedded after the answer, paced to `REQUESTS_PER_MINUTE`.
+
+   `uv run python -m art_curator.cli load examples/batch.json` does the same from the host, with no key.
+
+6. **Its bot.** Ask [@BotFather](https://t.me/BotFather) for a new one: two deployments cannot share a token. Then follow "Running the Telegram bot" above. The bot takes its name, welcome and commands from this tenant's file.
+
+7. **Score it** on the example conversations. This calls the chat model and the judge, about $1.50 a run:
+
+   ```bash
+   uv run python -m art_curator.cli eval-curation --gold examples/curation.yaml --today 2027-01-13
+   ```
+
+   The example's dates do not move, so run it as the day they were written around. `cli chat --today 2027-01-13` talks to it as if on that day.

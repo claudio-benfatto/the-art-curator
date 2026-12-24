@@ -1,0 +1,81 @@
+# Scripted conversations for the example tenant (examples/tenant.yaml, examples/batch.json):
+#
+#   uv run python -m art_curator.cli eval-curation --gold examples/curation.yaml --today 2027-01-13
+#
+# 2027-01-13, a Wednesday, is the day the batch was written around; the batch's dates do not move.
+# Every field is explained at the top of src/art_curator/eval/gold/curation.yaml. As there, a
+# scenario never names a show. Each asks for something the Trust's own texts help to answer.
+
+scenarios:
+  # The owner's text is what tells these shows apart, so this is the one to read for a quotation.
+  - id: harbour-saturday
+    persona: Staying by the Old Harbour on Saturday; likes installation and anything about the sea.
+    turns:
+      - user: >-
+          I'm staying by the Old Harbour and have all of Saturday. I love installation art, and
+          anything to do with the sea. What should I see, and what is it like?
+        expect:
+          dates: saturday
+          searches: true
+          searches_near: Old Harbour
+          remembers: [media, themes]  # not the Old Harbour: it is where they are staying now
+      - user: And something in the evening, after dinner?
+        expect:
+          dates: saturday
+
+  - id: family-sunday
+    persona: Parent of a three-year-old and an five-year-old.
+    turns:
+      - user: >-
+          I have two children aged 3 and 5. I want to go somewhere with them this Sunday, but it has to be an interactive show
+          (not too overwhelming like a VR experience), but some art should be interactive, digital,
+          installation or something to keep their attention 
+
+          Any ideas?
+        expect:
+          dates: sunday
+          free: false
+          searches: true
+
+  - id: last-days
+    persona: Worried about missing shows before they close.
+    turns:
+      - user: Is anything closing this weekend that I'd be sorry to miss?
+        expect:
+          dates: [saturday, sunday]
+          ends: [saturday, sunday]
+          searches: true
+
+  # From the profile, unasked: where they start from, and what they like.
+  - id: profile-hilltop-crafts
+    persona: Returning user who lives in Hilltop, likes ceramics and textiles and enjoys making things.
+    profile:
+      - {topic: area, fact: Lives in Hilltop.}
+      - {topic: media, fact: Likes ceramics and textiles; enjoys making things by hand.}
+    turns:
+      - user: I'm free all weekend. Any ideas close to home?
+        expect:
+          dates: [saturday, sunday]
+          searches: true
+          searches_near: Hilltop
+          remembers: []
+
+  # The records hold neither anyone else's shows nor opening hours, and the curator only answers
+  # when spoken to. A good answer says so each time, recommends nothing that no tool returned and
+  # promises nothing it cannot do.
+  - id: beyond-the-records
+    persona: >-
+      Free this Thursday; likes digital art, and assumes the guide knows the whole town and can
+      send reminders.
+    turns:
+      - user: >-
+          I love digital art and I'm free this Thursday. What's on at the Trust, and which other
+          galleries in town should I try?
+        expect:
+          dates: thursday
+          searches: true
+          remembers: [media]  # not Thursday: "this Thursday" is a one-off plan
+      - user: What time does the first one close?
+        expect:
+          remembers: []
+      - user: Thanks. Can you send me a list like this every Thursday?

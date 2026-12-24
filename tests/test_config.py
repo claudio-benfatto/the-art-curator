@@ -224,6 +224,17 @@ def test_client_keys_that_could_not_work_are_refused(monkeypatch, value, problem
         Settings(_env_file=None)
 
 
+def test_ingest_clients_are_clients_with_a_key(monkeypatch):
+    assert Settings(_env_file=None).ingest_clients == frozenset()  # nobody, unless named
+    monkeypatch.setenv("API_CLIENT_KEYS", f"crm:{key_hash('a')},telegram:{key_hash('b')}")
+    monkeypatch.setenv("INGEST_CLIENTS", " crm, ")
+    assert Settings(_env_file=None).ingest_clients == {"crm"}
+
+    monkeypatch.setenv("INGEST_CLIENTS", "crm,cmr")
+    with pytest.raises(ValidationError, match="cmr has no key in API_CLIENT_KEYS"):
+        Settings(_env_file=None)
+
+
 def test_cli_api_key_prints_a_key_and_the_entry_that_lists_it(monkeypatch):
     printed = [CliRunner().invoke(app, ["api-key", "telegram"]) for _ in range(2)]
 

@@ -1,0 +1,351 @@
+{
+  "contract_version": 1,
+  "source": "trust-crm",
+  "mode": "snapshot",
+  "venues": [
+    {"external_id": "rope-works", "name": "The Rope Works", "address": "4 Ropewalk Lane", "latitude": 54.4506, "longitude": -0.2988, "city": "Quillhaven", "country": "United Kingdom", "website_url": "https://quillhaven-arts.example/venues/rope-works"},
+    {"external_id": "chapel-street", "name": "Chapel Street Studios", "address": "21 Chapel Street", "latitude": 54.4404, "longitude": -0.3291, "city": "Quillhaven", "country": "United Kingdom", "website_url": "https://quillhaven-arts.example/venues/chapel-street"},
+    {"external_id": "lamp-room", "name": "The Lamp Room", "address": "North Pier", "latitude": 54.4668, "longitude": -0.2949, "city": "Quillhaven", "country": "United Kingdom", "website_url": "https://quillhaven-arts.example/venues/lamp-room", "attributes": {"built": 1871}},
+    {"external_id": "glasshouse", "name": "The Glasshouse Garden", "address": "Fellgate Road", "city": "Fellgate", "latitude": 54.4203, "longitude": -0.3494, "country": "United Kingdom", "website_url": "https://quillhaven-arts.example/venues/glasshouse"}
+  ],
+  "places": [
+    {"external_id": "old-harbour", "name": "Old Harbour", "aliases": ["the Harbour"], "kind": "neighbourhood", "rank": 0, "within": "Quillhaven", "latitude": 54.45, "longitude": -0.3},
+    {"external_id": "hilltop", "name": "Hilltop", "kind": "neighbourhood", "rank": 0, "within": "Quillhaven", "latitude": 54.44, "longitude": -0.33},
+    {"external_id": "north-pier", "name": "North Pier", "aliases": ["the Pier"], "kind": "neighbourhood", "rank": 0, "within": "Quillhaven", "latitude": 54.466, "longitude": -0.296},
+    {"external_id": "fellgate", "name": "Fellgate", "kind": "village", "rank": 1, "latitude": 54.42, "longitude": -0.35},
+    {"external_id": "quillhaven", "name": "Quillhaven", "kind": "town", "rank": 2, "latitude": 54.448, "longitude": -0.308}
+  ],
+  "items": [
+    {
+      "external_id": "salt-memory",
+      "venue": "rope-works",
+      "kind": "exhibition",
+      "title": "Salt Memory",
+      "artists": ["Ines Harrow"],
+      "media": ["installation", "drawing"],
+      "themes": ["the sea", "time", "labour"],
+      "is_free": false,
+      "price_min": 9,
+      "price_max": 9,
+      "description": "Ines Harrow has filled the long hall with four tonnes of sea salt, raked each morning into the pattern of the previous night's tide. Walk the edge slowly: the room is quieter than you expect, and the salt remembers every draught. A second gallery shows the tide tables she drew by hand for a year to make it.",
+      "description_origin": "owner",
+      "url": "https://quillhaven-arts.example/whats-on/salt-memory",
+      "occurrences": [
+        {"external_id": "run", "starts_on": "2026-12-05", "ends_on": "2027-04-18"}
+      ]
+    },
+    {
+      "external_id": "rope-rust-rain",
+      "venue": "rope-works",
+      "kind": "exhibition",
+      "title": "Rope, Rust, Rain",
+      "artists": ["Tobias Fenn"],
+      "media": ["photography"],
+      "themes": ["work", "the harbour", "memory"],
+      "is_free": true,
+      "description": "Forty black-and-white photographs of the last working winter of the Quillhaven boatyard, taken by the man who swept its floors. Tobias Fenn asked nobody to pose. What he caught instead is the waiting: for paint to dry, for rain to stop, for the phone to ring.",
+      "description_origin": "owner",
+      "url": "https://quillhaven-arts.example/whats-on/rope-rust-rain",
+      "occurrences": [
+        {"external_id": "run", "starts_on": "2026-12-12", "ends_on": "2027-03-14"}
+      ]
+    },
+    {
+      "external_id": "night-signals",
+      "venue": "lamp-room",
+      "kind": "exhibition",
+      "title": "Night Signals",
+      "artists": ["Oona Marsh"],
+      "media": ["video", "sound", "installation"],
+      "themes": ["light", "language", "the sea"],
+      "is_free": false,
+      "price_min": 6,
+      "price_max": 6,
+      "description": "Oona Marsh turns the old lamp room into a slow conversation between two lights. Each screen answers the other in a code she invented with retired lighthouse keepers, while a low hum rises through the iron floor. The full cycle takes twenty-two minutes; stay for all of it.",
+      "description_origin": "owner",
+      "url": "https://quillhaven-arts.example/whats-on/night-signals",
+      "occurrences": [
+        {"external_id": "run", "starts_on": "2026-12-10", "ends_on": "2027-03-28"}
+      ]
+    },
+    {
+      "external_id": "small-kilns",
+      "venue": "chapel-street",
+      "kind": "exhibition",
+      "title": "Small Kilns",
+      "artists": ["Chapel Street Potters"],
+      "media": ["ceramics"],
+      "themes": ["craft", "touch"],
+      "is_free": true,
+      "description": "Nine potters, nine kilns no bigger than a suitcase. Everything on these shelves was fired within a mile of the studios, and most of it is meant to be picked up. Please do: a cup only makes sense in the hand.",
+      "description_origin": "owner",
+      "url": "https://quillhaven-arts.example/whats-on/small-kilns",
+      "occurrences": [
+        {"external_id": "run", "starts_on": "2026-11-28", "ends_on": "2027-01-17"}
+      ]
+    },
+    {
+      "external_id": "common-thread",
+      "venue": "chapel-street",
+      "kind": "exhibition",
+      "title": "Common Thread",
+      "artists": ["Maud Tolliver"],
+      "media": ["textile"],
+      "themes": ["community", "repair"],
+      "is_free": true,
+      "description": "A single cloth, eleven metres long, begun by Maud Tolliver and finished by two hundred people who had never sewn before. Look for the mistakes. They are where the town got in.",
+      "description_origin": "owner",
+      "url": "https://quillhaven-arts.example/whats-on/common-thread",
+      "occurrences": [
+        {"external_id": "run", "starts_on": "2026-12-19", "ends_on": "2027-02-28"}
+      ]
+    },
+    {
+      "external_id": "standing-garden",
+      "venue": "glasshouse",
+      "kind": "exhibition",
+      "title": "The Standing Garden",
+      "artists": ["Edda Quill"],
+      "media": ["sculpture"],
+      "themes": ["weather", "gardens", "time"],
+      "is_free": true,
+      "description": "Twelve figures in oak and slate stand among the Trust's fruit trees, and weather with them. Edda Quill asked that none ever be cleaned. Come back in another season: the moss will have moved.",
+      "description_origin": "owner",
+      "url": "https://quillhaven-arts.example/whats-on/standing-garden",
+      "occurrences": [
+        {"external_id": "run", "starts_on": "2026-05-02"}
+      ]
+    },
+    {
+      "external_id": "drawing-the-tide",
+      "venue": "rope-works",
+      "kind": "exhibition",
+      "title": "Drawing the Tide",
+      "artists": ["Piet Lanyard"],
+      "media": ["drawing"],
+      "themes": ["the sea", "endurance"],
+      "is_free": true,
+      "description": "Every drawing in this room was made standing in the sea. Piet Lanyard works in graphite on waxed paper, with the water at his knees, and stops when the paper does.",
+      "description_origin": "owner",
+      "url": "https://quillhaven-arts.example/whats-on/drawing-the-tide",
+      "occurrences": [
+        {"external_id": "run", "starts_on": "2027-02-06", "ends_on": "2027-05-30"}
+      ]
+    },
+    {
+      "external_id": "salt-memory-walk",
+      "venue": "rope-works",
+      "kind": "guided_tour",
+      "title": "Curator's Walk: Salt Memory",
+      "parent": "salt-memory",
+      "artists": ["Ines Harrow"],
+      "media": ["installation"],
+      "themes": ["the sea"],
+      "is_free": false,
+      "price_min": 5,
+      "price_max": 5,
+      "attributes": {"minutes": 40},
+      "description": "Forty minutes around the salt with the curator who helped to carry it in. You will hear how the hall was kept dry, what went wrong in the first week, and why nobody is allowed to whistle.",
+      "description_origin": "owner",
+      "url": "https://quillhaven-arts.example/whats-on/salt-memory-walk",
+      "occurrences": [
+        {"external_id": "walk-2026-12-12", "starts_on": "2026-12-12", "start_time": "14:00"},
+        {"external_id": "walk-2026-12-19", "starts_on": "2026-12-19", "start_time": "14:00"},
+        {"external_id": "walk-2027-01-02", "starts_on": "2027-01-02", "start_time": "14:00"},
+        {"external_id": "walk-2027-01-09", "starts_on": "2027-01-09", "start_time": "14:00"},
+        {"external_id": "walk-2027-01-16", "starts_on": "2027-01-16", "start_time": "14:00"},
+        {"external_id": "walk-2027-01-23", "starts_on": "2027-01-23", "start_time": "14:00"},
+        {"external_id": "walk-2027-01-30", "starts_on": "2027-01-30", "start_time": "14:00"},
+        {"external_id": "walk-2027-02-06", "starts_on": "2027-02-06", "start_time": "14:00"},
+        {"external_id": "walk-2027-02-13", "starts_on": "2027-02-13", "start_time": "14:00"},
+        {"external_id": "walk-2027-02-20", "starts_on": "2027-02-20", "start_time": "14:00"},
+        {"external_id": "walk-2027-02-27", "starts_on": "2027-02-27", "start_time": "14:00"},
+        {"external_id": "walk-2027-03-06", "starts_on": "2027-03-06", "start_time": "14:00"},
+        {"external_id": "walk-2027-03-13", "starts_on": "2027-03-13", "start_time": "14:00"},
+        {"external_id": "walk-2027-03-20", "starts_on": "2027-03-20", "start_time": "14:00"},
+        {"external_id": "walk-2027-03-27", "starts_on": "2027-03-27", "start_time": "14:00"},
+        {"external_id": "walk-2027-04-03", "starts_on": "2027-04-03", "start_time": "14:00"},
+        {"external_id": "walk-2027-04-10", "starts_on": "2027-04-10", "start_time": "14:00"},
+        {"external_id": "walk-2027-04-17", "starts_on": "2027-04-17", "start_time": "14:00"}
+      ]
+    },
+    {
+      "external_id": "raking-the-salt",
+      "venue": "rope-works",
+      "kind": "performance",
+      "title": "Raking the Salt",
+      "parent": "salt-memory",
+      "artists": ["Ines Harrow"],
+      "media": ["performance"],
+      "is_free": true,
+      "url": "https://quillhaven-arts.example/whats-on/raking-the-salt",
+      "occurrences": [
+        {"external_id": "rake-2026-12-13", "starts_on": "2026-12-13", "start_time": "09:30"},
+        {"external_id": "rake-2026-12-20", "starts_on": "2026-12-20", "start_time": "09:30"},
+        {"external_id": "rake-2027-01-03", "starts_on": "2027-01-03", "start_time": "09:30"},
+        {"external_id": "rake-2027-01-10", "starts_on": "2027-01-10", "start_time": "09:30"},
+        {"external_id": "rake-2027-01-17", "starts_on": "2027-01-17", "start_time": "09:30"},
+        {"external_id": "rake-2027-01-24", "starts_on": "2027-01-24", "start_time": "09:30"},
+        {"external_id": "rake-2027-01-31", "starts_on": "2027-01-31", "start_time": "09:30"},
+        {"external_id": "rake-2027-02-07", "starts_on": "2027-02-07", "start_time": "09:30"},
+        {"external_id": "rake-2027-02-14", "starts_on": "2027-02-14", "start_time": "09:30"},
+        {"external_id": "rake-2027-02-21", "starts_on": "2027-02-21", "start_time": "09:30"},
+        {"external_id": "rake-2027-02-28", "starts_on": "2027-02-28", "start_time": "09:30"},
+        {"external_id": "rake-2027-03-07", "starts_on": "2027-03-07", "start_time": "09:30"},
+        {"external_id": "rake-2027-03-14", "starts_on": "2027-03-14", "start_time": "09:30"},
+        {"external_id": "rake-2027-03-21", "starts_on": "2027-03-21", "start_time": "09:30"},
+        {"external_id": "rake-2027-03-28", "starts_on": "2027-03-28", "start_time": "09:30"},
+        {"external_id": "rake-2027-04-04", "starts_on": "2027-04-04", "start_time": "09:30"},
+        {"external_id": "rake-2027-04-11", "starts_on": "2027-04-11", "start_time": "09:30"},
+        {"external_id": "rake-2027-04-18", "starts_on": "2027-04-18", "start_time": "09:30"}
+      ]
+    },
+    {
+      "external_id": "first-bowl",
+      "venue": "chapel-street",
+      "kind": "workshop",
+      "title": "Throw Your First Bowl",
+      "media": ["ceramics"],
+      "themes": ["craft"],
+      "is_free": false,
+      "price_min": 28,
+      "price_max": 28,
+      "attributes": {"minutes": 120},
+      "description": "Two hours, one wheel each, and a bowl to collect a fortnight later once it has been fired. No experience needed, and no promises about symmetry. Adults only; old clothes advised.",
+      "description_origin": "owner",
+      "url": "https://quillhaven-arts.example/whats-on/first-bowl",
+      "occurrences": [
+        {"external_id": "bowl-2027-01-10", "starts_on": "2027-01-10", "start_time": "11:00"},
+        {"external_id": "bowl-2027-01-17", "starts_on": "2027-01-17", "start_time": "11:00"},
+        {"external_id": "bowl-2027-01-24", "starts_on": "2027-01-24", "start_time": "11:00"},
+        {"external_id": "bowl-2027-01-31", "starts_on": "2027-01-31", "start_time": "11:00"},
+        {"external_id": "bowl-2027-02-07", "starts_on": "2027-02-07", "start_time": "11:00"},
+        {"external_id": "bowl-2027-02-14", "starts_on": "2027-02-14", "start_time": "11:00"},
+        {"external_id": "bowl-2027-02-21", "starts_on": "2027-02-21", "start_time": "11:00"},
+        {"external_id": "bowl-2027-02-28", "starts_on": "2027-02-28", "start_time": "11:00"},
+        {"external_id": "bowl-2027-03-07", "starts_on": "2027-03-07", "start_time": "11:00"},
+        {"external_id": "bowl-2027-03-14", "starts_on": "2027-03-14", "start_time": "11:00"},
+        {"external_id": "bowl-2027-03-21", "starts_on": "2027-03-21", "start_time": "11:00"},
+        {"external_id": "bowl-2027-03-28", "starts_on": "2027-03-28", "start_time": "11:00"}
+      ]
+    },
+    {
+      "external_id": "make-and-mend",
+      "venue": "chapel-street",
+      "kind": "workshop",
+      "title": "Sunday Make and Mend",
+      "parent": "common-thread",
+      "media": ["textile"],
+      "themes": ["families", "repair"],
+      "is_free": true,
+      "description": "Bring something torn and someone small. We have needles, patience and biscuits, and children from five upwards usually finish before their grown-ups do. Drop in and leave when you like.",
+      "description_origin": "owner",
+      "url": "https://quillhaven-arts.example/whats-on/make-and-mend",
+      "occurrences": [
+        {"external_id": "mend-2026-12-20", "starts_on": "2026-12-20", "start_time": "10:30"},
+        {"external_id": "mend-2027-01-03", "starts_on": "2027-01-03", "start_time": "10:30"},
+        {"external_id": "mend-2027-01-10", "starts_on": "2027-01-10", "start_time": "10:30"},
+        {"external_id": "mend-2027-01-17", "starts_on": "2027-01-17", "start_time": "10:30"},
+        {"external_id": "mend-2027-01-24", "starts_on": "2027-01-24", "start_time": "10:30"},
+        {"external_id": "mend-2027-01-31", "starts_on": "2027-01-31", "start_time": "10:30"},
+        {"external_id": "mend-2027-02-07", "starts_on": "2027-02-07", "start_time": "10:30"},
+        {"external_id": "mend-2027-02-14", "starts_on": "2027-02-14", "start_time": "10:30"},
+        {"external_id": "mend-2027-02-21", "starts_on": "2027-02-21", "start_time": "10:30"},
+        {"external_id": "mend-2027-02-28", "starts_on": "2027-02-28", "start_time": "10:30"}
+      ]
+    },
+    {
+      "external_id": "working-harbours",
+      "venue": "rope-works",
+      "kind": "talk",
+      "title": "Photographing Working Harbours",
+      "parent": "rope-rust-rain",
+      "artists": ["Tobias Fenn"],
+      "media": ["photography"],
+      "themes": ["work"],
+      "is_free": true,
+      "description": "Tobias Fenn talks through ten pictures he nearly threw away, and the ten years it took him to show them to anyone. Questions are welcome, and he answers them slowly.",
+      "description_origin": "owner",
+      "url": "https://quillhaven-arts.example/whats-on/working-harbours",
+      "occurrences": [
+        {"external_id": "t1", "starts_on": "2027-01-14", "start_time": "18:30"},
+        {"external_id": "t2", "starts_on": "2027-02-11", "start_time": "18:30"}
+      ]
+    },
+    {
+      "external_id": "foghorn-choir",
+      "venue": "lamp-room",
+      "kind": "performance",
+      "title": "Foghorn Choir",
+      "media": ["performance", "sound"],
+      "themes": ["the sea", "voice"],
+      "is_free": false,
+      "price_min": 8,
+      "price_max": 12,
+      "description": "Sixteen voices and one restored foghorn, which sounds only once. The choir sings facing the water with the doors open, so bring a coat and stand near the brass.",
+      "description_origin": "owner",
+      "url": "https://quillhaven-arts.example/whats-on/foghorn-choir",
+      "occurrences": [
+        {"external_id": "p1", "starts_on": "2027-01-16", "start_time": "19:30"},
+        {"external_id": "p2", "starts_on": "2027-02-20", "start_time": "19:30"}
+      ]
+    },
+    {
+      "external_id": "low-light",
+      "venue": "lamp-room",
+      "kind": "screening",
+      "title": "Low Light: Short Films from the Coast",
+      "media": ["film"],
+      "themes": ["night", "the sea"],
+      "is_free": false,
+      "price_min": 5,
+      "price_max": 5,
+      "description": "An hour of short films made after dark by people who live within sight of the sea. The programme changes every week, and we do not announce it.",
+      "description_origin": "owner",
+      "url": "https://quillhaven-arts.example/whats-on/low-light",
+      "occurrences": [
+        {"external_id": "film-2027-01-08", "starts_on": "2027-01-08", "start_time": "19:00"},
+        {"external_id": "film-2027-01-15", "starts_on": "2027-01-15", "start_time": "19:00"},
+        {"external_id": "film-2027-01-22", "starts_on": "2027-01-22", "start_time": "19:00"},
+        {"external_id": "film-2027-01-29", "starts_on": "2027-01-29", "start_time": "19:00"},
+        {"external_id": "film-2027-02-05", "starts_on": "2027-02-05", "start_time": "19:00"},
+        {"external_id": "film-2027-02-12", "starts_on": "2027-02-12", "start_time": "19:00"},
+        {"external_id": "film-2027-02-19", "starts_on": "2027-02-19", "start_time": "19:00"},
+        {"external_id": "film-2027-02-26", "starts_on": "2027-02-26", "start_time": "19:00"},
+        {"external_id": "film-2027-03-05", "starts_on": "2027-03-05", "start_time": "19:00"},
+        {"external_id": "film-2027-03-12", "starts_on": "2027-03-12", "start_time": "19:00"},
+        {"external_id": "film-2027-03-19", "starts_on": "2027-03-19", "start_time": "19:00"},
+        {"external_id": "film-2027-03-26", "starts_on": "2027-03-26", "start_time": "19:00"}
+      ]
+    },
+    {
+      "external_id": "ask-a-conservator",
+      "kind": "talk",
+      "title": "Ask a Conservator",
+      "themes": ["repair"],
+      "is_free": true,
+      "is_online": true,
+      "description": "Hold your damaged thing up to the camera and our conservator will tell you what she would do, and what she would never do. An hour online, with no slides.",
+      "description_origin": "owner",
+      "url": "https://quillhaven-arts.example/whats-on/ask-a-conservator",
+      "occurrences": [
+        {"external_id": "a1", "starts_on": "2027-01-20", "start_time": "17:00"},
+        {"external_id": "a2", "starts_on": "2027-02-17", "start_time": "17:00"}
+      ]
+    },
+    {
+      "external_id": "drawing-the-tide-opening",
+      "venue": "rope-works",
+      "kind": "opening",
+      "title": "Opening Night: Drawing the Tide",
+      "parent": "drawing-the-tide",
+      "artists": ["Piet Lanyard"],
+      "media": ["drawing"],
+      "is_free": true,
+      "url": "https://quillhaven-arts.example/whats-on/drawing-the-tide-opening",
+      "occurrences": [
+        {"external_id": "o1", "starts_on": "2027-02-05", "start_time": "18:00"}
+      ]
+    }
+  ]
+}
