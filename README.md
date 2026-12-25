@@ -139,6 +139,7 @@ One deployment serves one organisation: its own database, API and bot (ADR 0004)
 
    - **Read `report.errors` even after a 200.** It names each item left out because its venue or parent is not loaded. The rest was committed.
    - A **422** wrote nothing: the batch does not parse, and `detail` says where, or it carries owner text this tenant does not take. A **403** is a key that is not in `INGEST_CLIENTS`.
+   - **Give every venue its `latitude` and `longitude`.** Itineraries and `near` need them, and nothing here geocodes an address. `report.venues_without_point` names the venues without: what is on there is still found and recommended, but never put in an itinerary.
    - `mode: snapshot` means "this is everything the source has": what it leaves out is withdrawn. `upsert` only adds and changes.
    - With `EMBED_MODEL` set, what changed is embedded after the answer, paced to `REQUESTS_PER_MINUTE`.
 

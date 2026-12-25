@@ -1,4 +1,4 @@
-"""Dev-time MCP server over `queries/events.py`, for interrogating the corpus from Claude Code
+"""Dev-time MCP server over `queries/`, for interrogating the corpus from Claude Code
 while building gold sets (PLAN.md § 8). **Not on the serving path**, and `mcp` is a dev
 dependency only.
 
@@ -24,15 +24,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from art_curator.db.session import get_sessionmaker
 from art_curator.queries import events as q
+from art_curator.queries import itinerary
 from art_curator.tenant import get_tenant
 
 INSTRUCTIONS = """\
 Read-only views of The Art Curator's canonical tables, what the curator itself searches: venues,
 search_events and get_events (the curator's own tools: every source as one list, then the details
-of a shortlist by its e: ids), resolve_place (what search_events' `near` takes a name to mean)
-and model cost. A description is the venue's own text (description_origin `owner`) or a summary
-our extraction model wrote (`generated`), never copied from a page. Dates are local days in
-Europe/Madrid. A pipeline's working tables are on its own server, not here."""
+of a shortlist by its e: ids), build_itinerary (chosen ids as one day's visit, in order, with a
+Google Maps link), resolve_place (what `near` takes a name to mean) and model cost. A description
+is the venue's own text (description_origin `owner`) or a summary our extraction model wrote
+(`generated`), never copied from a page. Dates are local days in Europe/Madrid. A pipeline's
+working tables are on its own server, not here."""
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 
@@ -147,6 +149,52 @@ async def get_events(
     own page, the exhibition an event is part of, and the venue's name, address and website.
     Unknown ids and withdrawn items are left out."""
     return await _read(q.get_events, ids=ids)
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def build_itinerary(
+    ids: Annotated[
+        list[EventId],
+        Field(
+            min_length=1,
+            max_length=itinerary.MAX_IDS,
+            description="What to see, as ids from search_events: at most "
+            f"{itinerary.MAX_STOPS} venues between them.",
+        ),
+    ],
+    day: Annotated[date, Field(description="The day of the visit (YYYY-MM-DD).")],
+    near: Annotated[
+        str | None,
+        Field(description="Start from this place or venue, by name. Instead of lat/lon."),
+    ] = None,
+    lat: Annotated[
+        float | None,
+        Field(ge=-90, le=90, description="Latitude of where the person is; never in the link."),
+    ] = None,
+    lon: Annotated[
+        float | None, Field(ge=-180, le=180, description="Longitude of where the person is.")
+    ] = None,
+    start_time: Annotated[
+        q.LocalTime | None,
+        Field(description="When the day begins, HH:MM. Needed when an id is a timed event."),
+    ] = None,
+) -> itinerary.Itinerary:
+    """The ids as one day's visit: a stop per venue, in the order to go (nearest first, timed
+    events kept to their time), with straight-line leg_km from the stop before, fixed_at for a
+    timed event, `tight` when there is little time to make it, total_km and a Google Maps link.
+    Refuses, saying why, what cannot be visited that day."""
+    try:
+        return await _read(
+            itinerary.build_itinerary,
+            ids=ids,
+            day=day,
+            near=near,
+            lat=lat,
+            lon=lon,
+            start_time=start_time,
+        )
+    except (itinerary.ItineraryRefused, q.UnresolvedPlace) as exc:
+        raise ToolError(str(exc)) from exc  # as in search_events: the reason is the answer
 
 
 @mcp.tool(annotations=READ_ONLY)

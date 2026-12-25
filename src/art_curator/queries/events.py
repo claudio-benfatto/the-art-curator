@@ -75,12 +75,12 @@ LocalTime = Annotated[
 ]
 
 
-def _latitude(geom: Any) -> ColumnElement[float]:
+def latitude(geom: Any) -> ColumnElement[float]:
     # ST_X / ST_Y take a geometry, not a geography. Same type and SRID, so the cast is exact.
     return func.ST_Y(cast(geom, Geometry("POINT", srid=4326)))
 
 
-def _longitude(geom: Any) -> ColumnElement[float]:
+def longitude(geom: Any) -> ColumnElement[float]:
     return func.ST_X(cast(geom, Geometry("POINT", srid=4326)))
 
 
@@ -121,8 +121,8 @@ async def venues(
             VENUES.c.name,
             VENUES.c.city,
             VENUES.c.website_url,
-            _latitude(VENUES.c.geom).label("latitude"),
-            _longitude(VENUES.c.geom).label("longitude"),
+            latitude(VENUES.c.geom).label("latitude"),
+            longitude(VENUES.c.geom).label("longitude"),
             items.label("items"),
         )
         .order_by(VENUES.c.name, VENUES.c.id)
@@ -175,12 +175,12 @@ def _event_id(column: Any) -> ColumnElement[str]:
     return literal("e:").concat(cast(column, Text))
 
 
-def _first_day() -> ColumnElement[date | None]:
+def first_day_on() -> ColumnElement[date | None]:
     """The first day it is on. NULL: some day before its end, which may have passed."""
     return OCCURRENCES.c.starts_on
 
 
-def _last_day() -> ColumnElement[date | None]:
+def last_day_on() -> ColumnElement[date | None]:
     """The last day it is on: its end, or with none, its start day for an event. NULL is an
     exhibition with no end date, which may still be on."""
     return case(
@@ -189,12 +189,12 @@ def _last_day() -> ColumnElement[date | None]:
     )
 
 
-def _place() -> ColumnElement[Any]:
+def place_of() -> ColumnElement[Any]:
     """The point an item is at: its venue's, unless it is shown elsewhere or online."""
     return case((and_(ITEMS.c.at_venue, ~ITEMS.c.is_online), VENUES.c.geom))
 
 
-def _occurrences() -> Any:
+def occurrence_rows() -> Any:
     """Occurrences with their item and its venue: what search and hydrate read from."""
     return OCCURRENCES.join(ITEMS, ITEMS.c.id == OCCURRENCES.c.item_id).outerjoin(
         VENUES, VENUES.c.id == ITEMS.c.venue_id
@@ -315,6 +315,11 @@ def _names() -> CompoundSelect:
     )  # fmt: skip
 
 
+def point(lat: float, lon: float) -> ColumnElement[Any]:
+    """A point to measure from, of the type the `geom` columns have."""
+    return cast(func.ST_SetSRID(func.ST_MakePoint(lon, lat), 4326), Geography("POINT", srid=4326))
+
+
 async def resolve_place(session: AsyncSession, name: str) -> PlaceMatch:
     """The place or venue `name` means, or the candidates when it could mean several far apart
     (rules at the top of this section)."""
@@ -353,8 +358,8 @@ async def resolve_place(session: AsyncSession, name: str) -> PlaceMatch:
         m.name,
         m.kind,
         m.within,
-        _latitude(m.geom).label("latitude"),
-        _longitude(m.geom).label("longitude"),
+        latitude(m.geom).label("latitude"),
+        longitude(m.geom).label("longitude"),
         func.ST_DWithin(
             m.geom, func.first_value(m.geom).over(order_by=order), MERGE_RADIUS_KM * 1000
         ).label("near_first"),
@@ -366,6 +371,24 @@ async def resolve_place(session: AsyncSession, name: str) -> PlaceMatch:
     if places and all(row.near_first for row in best):
         return PlaceMatch(place=places[0], candidates=[])
     return PlaceMatch(place=None, candidates=places[:MAX_CANDIDATES])
+
+
+async def resolve_origin(
+    session: AsyncSession, *, near: str | None, lat: float | None, lon: float | None
+) -> PlaceRow | None:
+    """The place `near` names, to measure from, or None without one. Raises UnresolvedPlace when it
+    names nothing, or several places far apart, and ValueError when `near`, `lat` and `lon` do not
+    go together."""
+    if (lat is None) != (lon is None):
+        raise ValueError("lat and lon come together")
+    if near is None:
+        return None
+    if lat is not None:
+        raise ValueError("near or lat and lon, not both")
+    match = await resolve_place(session, near)
+    if match.place is None:
+        raise UnresolvedPlace(near, match.candidates)
+    return match.place
 
 
 @dataclass(frozen=True)
@@ -447,35 +470,25 @@ async def search_events(
     """
     if date_from > date_to:
         raise ValueError(f"date_from {date_from} is after date_to {date_to}")
-    if (lat is None) != (lon is None):
-        raise ValueError("lat and lon come together")
-    if near is not None and lat is not None:
-        raise ValueError("near or lat and lon, not both")
     if radius_km is not None and near is None and lat is None:
         raise ValueError("radius_km needs near, or lat and lon")
     if kinds is not None and (unknown := set(kinds) - set(KINDS)):
         raise ValueError(f"unknown kinds {sorted(unknown)}; known: {', '.join(KINDS)}")
-    origin = None
-    if near is not None:
-        match = await resolve_place(session, near)
-        if match.place is None:
-            raise UnresolvedPlace(near, match.candidates)
-        origin = match.place
+    origin = await resolve_origin(session, near=near, lat=lat, lon=lon)
+    if origin is not None:
         lat, lon = origin.latitude, origin.longitude
 
-    first_day, last_day, place = _first_day(), _last_day(), _place()
+    first_day, last_day, place = first_day_on(), last_day_on(), place_of()
     distance_km: ColumnElement[float | None] = cast(null(), Float)
     within: list[ColumnElement[bool]] = []
     if lat is not None:
-        point = cast(
-            func.ST_SetSRID(func.ST_MakePoint(lon, lat), 4326), Geography("POINT", srid=4326)
-        )
+        start = point(lat, lon)
         # Geography: metres on the spheroid, rounded to 100 m.
         distance_km = cast(
-            func.round(cast(func.ST_Distance(place, point) / 1000, Numeric), 1), Float
+            func.round(cast(func.ST_Distance(place, start) / 1000, Numeric), 1), Float
         )
         if radius_km is not None:
-            within.append(func.ST_DWithin(place, point, radius_km * 1000))
+            within.append(func.ST_DWithin(place, start, radius_km * 1000))
     # Which rows `limit` keeps: the listing order itself, unless a query ranks them first.
     kept_first = _listing_order(distance_km, last_day, first_day, OCCURRENCES.c.id)
     if query is not None:
@@ -504,7 +517,7 @@ async def search_events(
             OCCURRENCES.c.id.label("occurrence_id"),
             func.count().over().label("total"),  # before LIMIT: every row that matched
         )
-        .select_from(_occurrences())
+        .select_from(occurrence_rows())
         .where(
             NOT_WITHDRAWN,
             or_(first_day.is_(None), first_day <= date_to),
@@ -579,8 +592,8 @@ def _part_of() -> ColumnElement[str | None]:
 # The detail fields that are not an `items` column of the same name.
 _DETAIL_COLUMNS = {
     "id": _event_id(OCCURRENCES.c.id),
-    "start": _first_day(),
-    "end": _last_day(),
+    "start": first_day_on(),
+    "end": last_day_on(),
     "start_time": OCCURRENCES.c.start_time,
     "part_of": _part_of(),
     "venue_id": VENUES.c.id,
@@ -607,7 +620,7 @@ async def get_events(session: AsyncSession, ids: Collection[str]) -> list[EventD
     ]
     query = (
         select(*columns)
-        .select_from(_occurrences())
+        .select_from(occurrence_rows())
         .where(NOT_WITHDRAWN, OCCURRENCES.c.id.in_(wanted))
     )
     found = {row.id: row for row in await _rows(session, EventDetail, query)}

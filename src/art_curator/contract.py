@@ -126,7 +126,11 @@ class Occurrence(_Strict):
     A source does not always know both days, and a missing one is carried as missing, never
     guessed. A missing start may have passed: the item runs from some day before its end. A
     missing end means one day for an event (its start day), and for an exhibition that it may
-    still be on, open-ended. An item with no date at all has no occurrence."""
+    still be on, open-ended. An item with no date at all has no occurrence.
+
+    An event's `start_time` is an appointment on its first day: an itinerary gets the person there
+    by then (`queries/itinerary.py`). An exhibition's never is, since it can be seen at any time
+    it is open, so a source may leave it out."""
 
     external_id: ExternalId
     starts_on: date | None = None  # None: some day before `ends_on`
