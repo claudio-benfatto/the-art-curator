@@ -334,3 +334,51 @@ def test_the_cutover_ends_open_conversations(fresh_database):
         )
         assert conversations == [(True, False, True, True), (True, True, True, True)]
         assert messages == [(2,)]
+
+
+def test_winter_times_already_stored_are_corrected(fresh_database):
+    """graf_0002: a time GRAF wrote as `+02:00` becomes that time in Barcelona. A row a corrected
+    sync has written since is left alone, so either may run first; downgrading restores."""
+    with fresh_database() as url:
+        cfg = alembic_config(url)
+        command.upgrade(cfg, "graf_0001")
+        run_sql(
+            url,
+            "INSERT INTO graf.event_snapshots (source_event_id, title, source_url) "
+            "VALUES (70, 'Prova U', 'https://graf.cat/e/70')",
+            "INSERT INTO graf.event_occurrences "
+            "(event_id, source_occurrence_id, starts_at, ends_at, last_seen_at) "
+            "SELECT e.id, o.id, o.starts_at::timestamptz, o.ends_at::timestamptz, "
+            "o.seen::timestamptz FROM graf.event_snapshots e CROSS JOIN (VALUES "
+            # Summer; a winter opening with no end; a run across the clock change.
+            "(1, '2026-09-29 18:30+02', '2026-09-29 20:00+02', '2026-10-07 09:00+00'), "
+            "(2, '2026-11-18 19:00+02', NULL, '2026-11-01 09:00+00'), "
+            "(3, '2026-09-17 00:00+02', '2026-11-06 23:59+02', '2026-10-07 09:00+00'), "
+            # An opening a corrected sync has already written.
+            "(4, '2027-01-14 19:00+01', '2027-01-14 21:00+01', '2026-12-28 09:00+00')"
+            ") AS o (id, starts_at, ends_at, seen)",
+        )
+        stored = (
+            "SELECT source_occurrence_id, starts_at, ends_at, last_seen_at "
+            "FROM graf.event_occurrences ORDER BY source_occurrence_id"
+        )
+        local = (
+            "SELECT to_char(starts_at AT TIME ZONE 'Europe/Madrid', 'MM-DD HH24:MI'), "
+            "to_char(ends_at AT TIME ZONE 'Europe/Madrid', 'MM-DD HH24:MI') "
+            "FROM graf.event_occurrences ORDER BY source_occurrence_id"
+        )
+        [before] = run_sql(url, stored)
+
+        command.upgrade(cfg, "graf_0002")
+
+        [corrected] = run_sql(url, local)
+        assert corrected == [
+            ("09-29 18:30", "09-29 20:00"),
+            ("11-18 19:00", None),
+            ("09-17 00:00", "11-06 23:59"),
+            ("01-14 19:00", "01-14 21:00"),
+        ]
+
+        command.downgrade(cfg, "graf_0001")
+        [restored] = run_sql(url, stored)
+        assert restored == before

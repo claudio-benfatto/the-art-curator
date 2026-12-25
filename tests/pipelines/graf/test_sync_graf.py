@@ -18,6 +18,7 @@ import copy
 import functools
 import json
 from collections.abc import Callable, Iterator
+from datetime import date, time
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,7 @@ from typer.testing import CliRunner
 
 from art_curator.config import get_settings
 from art_curator.db.session import get_engine, get_sessionmaker
-from art_curator.pipelines.graf import cli
+from art_curator.pipelines.graf import batch, cli
 from art_curator.pipelines.graf.api import banned_keys, parse_events, parse_profiles, parse_terms
 from art_curator.pipelines.graf.http import open_client
 from art_curator.pipelines.graf.sync import (
@@ -349,7 +350,7 @@ def test_repeated_post_is_one_snapshot_with_two_occurrences(db):
     # `/events` is per occurrence: a recurring post appears once per date.
     def recurring(rs):
         again = next(r for r in rs if r["id"] == 59371)
-        week_later = {"start": "2026-11-25T19:00:00+01:00", "end": "2026-11-25T21:00:00+01:00"}
+        week_later = {"start": "2026-11-25T19:00:00+02:00", "end": "2026-11-25T21:00:00+02:00"}
         return [*rs, {**again, "occurrence_id": "99999", **week_later}]
 
     result = sync(db, snapshot(events=recurring))
@@ -361,6 +362,34 @@ def test_repeated_post_is_one_snapshot_with_two_occurrences(db):
         "JOIN graf.event_snapshots e ON e.id = o.event_id "
         "WHERE e.source_event_id = 59371 ORDER BY 1",
     ) == [(22821,), (99999,)]
+
+
+def test_a_batch_carries_the_day_and_hour_graf_wrote(db):
+    """From GRAF's `+02:00` to the batch's local days and times, in winter and in summer."""
+    winter_run = {"start": "2027-01-14T00:00:00+02:00", "end": "2027-02-27T23:59:00+02:00"}
+    sync(db, snapshot(events=edited(57221, **winter_run)))
+
+    async def _build() -> batch.Batches:
+        engine = create_async_engine(db)
+        try:
+            async with AsyncSession(engine) as session:
+                return await batch.build(session)
+        finally:
+            await engine.dispose()
+
+    dates = {
+        item.external_id: (o.starts_on, o.ends_on, o.start_time)
+        for item in asyncio.run(_build()).graf.items
+        for o in item.occurrences
+    }
+    assert dates == {
+        # A summer opening, and one on 18 November.
+        "60390": (date(2026, 9, 29), date(2026, 9, 29), time(18, 30)),
+        "59371": (date(2026, 11, 18), date(2026, 11, 18), time(19, 0)),
+        # A run across the October clock change, and one all in winter.
+        "59179": (date(2026, 9, 17), date(2026, 11, 6), time(0, 0)),
+        "57221": (date(2027, 1, 14), date(2027, 2, 27), time(0, 0)),
+    }
 
 
 def test_distance_filter_skips_null_island(db):
