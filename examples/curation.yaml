@@ -111,6 +111,6 @@ scenarios:
           searches_near_me: true
           builds_itinerary: true
       - user: >-
-          Drop the second gallery from the itinerary.
+          Drop the Lamp Room from the itinerary.
         expect:
           builds_itinerary: true
