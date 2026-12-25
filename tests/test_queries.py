@@ -433,7 +433,7 @@ def test_get_events_refuses_what_is_not_an_id_or_too_many(ids):
 
 def test_the_server_has_a_tool_per_query():
     assert [tool.name for tool in list_tools()] == [
-        "venues", "search_events", "resolve_place", "get_events", "llm_costs",
+        "venues", "search_events", "resolve_place", "get_events", "build_itinerary", "llm_costs",
     ]  # fmt: skip
 
 

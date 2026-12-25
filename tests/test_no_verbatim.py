@@ -87,7 +87,7 @@ from art_curator.pipelines.graf.extract import MAX_SHARED_WORDS, longest_shared_
 from art_curator.pipelines.graf.models import GrafBase
 from art_curator.queries.events import MAX_HYDRATE
 from art_curator.tenant import Tenant
-from tests.corpus import LINK_MARKER, LISTING_URL, PAGE_MARKER, call_tools, list_tools
+from tests.corpus import LINK_MARKER, LISTING_URL, PAGE_MARKER, call_tools, event_id, list_tools
 from tests.db import run_sql
 from tests.llm_stub import StubLlm
 from tests.tenants import CATALUNYA, TOOL_DEFINITIONS
@@ -683,6 +683,8 @@ MCP_CALLS: dict[str, dict] = {
     "search_events": YEAR,
     "get_events": {},  # the ids the search lists: known once the corpus is loaded (`_mcp_calls`)
     "resolve_place": {"name": "Galeria Exemple"},
+    # A show the listing wrote and an opening at the other space: ids as for get_events.
+    "build_itinerary": {"day": "2026-11-07", "start_time": "16:00"},
     "llm_costs": {},
 }
 GRAF_MCP_CALLS: dict[str, dict] = {
@@ -750,8 +752,11 @@ def _searched_ids(url) -> list[str]:
 
 
 def _mcp_calls(url) -> dict[str, list[tuple[str, dict]]]:
-    ids = _searched_ids(url)
-    core = [(n, {"ids": ids} if n == "get_events" else a) for n, a in MCP_CALLS.items()]
+    ids = {
+        "get_events": _searched_ids(url),
+        "build_itinerary": [event_id(url, "Prova U"), event_id(url, "Nit Oberta")],
+    }
+    core = [(n, {**a, "ids": ids[n]} if n in ids else a) for n, a in MCP_CALLS.items()]
     return {"core": core, "graf": list(GRAF_MCP_CALLS.items())}
 
 

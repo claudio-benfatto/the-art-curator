@@ -146,14 +146,14 @@ uv run python -m art_curator.cli user limit CLIENT USER 50  # their own daily tu
 uv run uvicorn art_curator.api.main:app            # the HTTP API on 127.0.0.1:8000; will not start without API_CLIENT_KEYS
 docker compose up -d --build api                    # the same API in Compose, paced to REQUESTS_PER_MINUTE; healthy once GET /health answers (README.md)
 uv run python -m art_curator.clients.telegram_bot   # the Telegram bot, a client of the API; TELEGRAM_BOT_TOKEN, CURATOR_API_KEY
-uv run python -m art_curator.mcp_server             # dev MCP over queries/events.py (stdio); .mcp.json registers it
+uv run python -m art_curator.mcp_server             # dev MCP over queries/ (stdio); .mcp.json registers it
 uv run python -m art_curator.pipelines.graf.mcp_server  # dev MCP over the GRAF pipeline's tables (stdio); .mcp.json too
 
 uv run pytest
 docker compose up -d                                # full stack incl. api + bot
 ```
 
-`mcp_server.py` is a dev-time MCP surface over `queries/events.py`, for interrogating the canonical tables from Claude Code while building gold sets. It is **not** on the serving path, and `mcp` is a dev dependency. One read-only tool per query (venues, the curator's `search_events` and `get_events`, `resolve_place`, `llm_calls` cost), each in a `SET TRANSACTION READ ONLY` session against `DATABASE_URL`. The GRAF pipeline's working tables have their own server, `pipelines/graf/mcp_server.py` (its venues, seeds, pages, exhibitions, art events, GRAF events). **No tool returns `raw_text` or link text**: a page is its metadata (status, hash, word and link counts computed in SQL, whether the text is still held). `test_no_verbatim.py` checks every tool's output schema and fetches a page with planted markers through every tool; a new tool fails it until it is listed there. To read a page, open it in a browser.
+`mcp_server.py` is a dev-time MCP surface over `queries/` (`events.py`, `itinerary.py`), for interrogating the canonical tables from Claude Code while building gold sets. It is **not** on the serving path, and `mcp` is a dev dependency. One read-only tool per query (venues, the curator's `search_events` and `get_events`, `build_itinerary`, `resolve_place`, `llm_calls` cost), each in a `SET TRANSACTION READ ONLY` session against `DATABASE_URL`. The GRAF pipeline's working tables have their own server, `pipelines/graf/mcp_server.py` (its venues, seeds, pages, exhibitions, art events, GRAF events). **No tool returns `raw_text` or link text**: a page is its metadata (status, hash, word and link counts computed in SQL, whether the text is still held). `test_no_verbatim.py` checks every tool's output schema and fetches a page with planted markers through every tool; a new tool fails it until it is listed there. To read a page, open it in a browser.
 
 ## Current state
 
