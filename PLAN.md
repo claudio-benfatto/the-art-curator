@@ -2,8 +2,8 @@
 
 Scope, decisions and build order. Operational rules (the things that are easy to get wrong) live in [AGENTS.md](AGENTS.md). What each phase built and measured lives in [docs/phases/](docs/phases/). Decisions that need more than a table row are ADRs in [docs/adr/](docs/adr/).
 
-**Status:** P0 done, signed off 2026-09-23. P1 built — PRs 11–16 (§ 8); done when the `GRAF` workflow runs green against live GRAF. P2 done: PRs 17–25 merged (24's baseline 2026-11-09; 25's judge not run live yet). P3 done, signed off 2026-12-03: PRs 26–36 (§ 8, Sign-off); 9 of 10 scenarios sensible; chat stays on Opus 4.6 at effort `medium`, the loop stays, semantic ranking stays off. P4 done, signed off 2026-12-14: PRs 37–42 (`docs/phases/p4.md`); the bot streams, ranks from a shared location, rates and forgets, at $0.100 an exchange. P5: PRs 43–49 merged, both done-whens met by 2026-12-24 (`docs/phases/p5.md`), a single-tenant core fed by ingestion pipelines, GRAF as the first (ADR 0004, ADR 0005, both accepted 2026-12-21). P6 planned 2026-12-24: PRs 50–53 (`docs/phases/p6.md`), `build_itinerary` for every tenant.
-**Last updated:** 2026-12-24 (rev. 25: P6 planned; `itineraries` table dropped)
+**Status:** P0 done, signed off 2026-09-23. P1 built — PRs 11–16 (§ 8); done when the `GRAF` workflow runs green against live GRAF. P2 done: PRs 17–25 merged (24's baseline 2026-11-09; 25's judge not run live yet). P3 done, signed off 2026-12-03: PRs 26–36 (§ 8, Sign-off); 9 of 10 scenarios sensible; chat stays on Opus 4.6 at effort `medium`, the loop stays, semantic ranking stays off. P4 done, signed off 2026-12-14: PRs 37–42 (`docs/phases/p4.md`); the bot streams, ranks from a shared location, rates and forgets, at $0.100 an exchange. P5: PRs 43–49 merged, both done-whens met by 2026-12-24 (`docs/phases/p5.md`), a single-tenant core fed by ingestion pipelines, GRAF as the first (ADR 0004, ADR 0005, both accepted 2026-12-21). P6 planned 2026-12-24: PRs 50–53 (`docs/phases/p6.md`), `build_itinerary` for every tenant. P6a planned 2026-12-25: PRs 54–56 (`docs/phases/p6a.md`), the curator's prompt in Langfuse (ADR 0006, accepted 2026-12-25).
+**Last updated:** 2026-12-25 (rev. 26: P6a planned, the curator's prompt in Langfuse)
 
 ---
 
@@ -164,6 +164,7 @@ All 20 resolve; 18 have a crawlable URL — ProjecteSD (blank profile URL) and #
 | **P4** | Telegram bot | Streamed replies, location, 👍/👎, `/forget`: a live phone session where drafts stream, a shared location ranks from that point, each press is one `feedback` row, `/forget` leaves no rows, and cost stays within 2× § 6 (`docs/phases/p4.md`) |
 | **P5** | Single-tenant core: canonical model, load contract, tenant config, one bot per tenant; GRAF, crawl and extraction as the first ingestion pipeline (ADR 0004, ADR 0005) | Catalunya after the cutover meets P3's bar on the P3 scenarios; a new tenant from `examples/` migrates with no GRAF table, loads over HTTP and answers only from its own items, over its own bot (`docs/phases/p5.md`) |
 | **P6** | `build_itinerary`, for every tenant | On the example tenant and on Catalunya: a one-day plan over 2+ venues comes as an ordered itinerary, its maps link opens on a phone with the right stops in order, and P3's bar still holds (`docs/phases/p6.md`) |
+| **P6a** | The curator's system prompt edited in Langfuse, with a copy in git (ADR 0006) | A collaborator's edit is saved, scored, promoted, seen in a reply from the bot with no deploy, rolled back and pulled into git; with Langfuse down the API still starts and answers (`docs/phases/p6a.md`) |
 | **P7** | Nightly scheduler + `venue_pages` purge | Unattended refresh; cache ≤7 days |
 | **P8** | Move to AWS (RDS/Aurora, scheduled jobs) via Terraform, with ADR 0003's stage 2: API and bot in private subnets, the bot's token and key in Secrets Manager, log retention, a Bedrock budget alarm | `terraform apply` from clean builds the environment; app is a connection-string swap; only the bot can reach the API |
 
@@ -175,7 +176,7 @@ All 20 resolve; 18 have a crawlable URL — ProjecteSD (blank profile URL) and #
 
 ### Phase breakdowns
 
-Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p0.md` to `p6.md`, with what each PR built and measured. Citations such as `PLAN.md § 8, P3`, `§ 8, Dates` or `§ 8, Sign-off` refer to those files. A new phase gets its own file.
+Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p0.md` to `p6a.md`, with what each PR built and measured. Citations such as `PLAN.md § 8, P3`, `§ 8, Dates` or `§ 8, Sign-off` refer to those files. A new phase gets its own file.
 
 ---
 
@@ -199,6 +200,7 @@ Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p
 - ~~**Moving the live Catalunya instance**~~ (P5, PR 48; done 2026-12-23, every check reconciled) — its GRAF snapshot history cannot be fetched again. The transition is a migration plus a pipeline run, checked by reconciling counts in SQL and rerunning the P3 scenarios before the old query path goes; back up the database first.
 - **An itinerary does not know opening hours** (P6) — no record holds them, so a stop may be closed when the person gets there. The curator says so and shows no arrival times; the fix is a structured fact in the load contract, not in P6.
 - **An itinerary needs venue points** (P6) — the load contract lets a venue have none, and the core does not geocode (ADR 0004). A tenant whose source has no coordinates keeps the plain list.
+- **A prompt edit can reach the live bot unreviewed** (P6a) — any member of the Langfuse project may promote a version. The app checks its variables and tool names, not its meaning, and nothing forces an eval run. Rolling back is moving the label (ADR 0006).
 - **EU database right** — reduced, not zero; blocking for any public launch.
 
 ---
