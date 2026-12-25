@@ -53,8 +53,8 @@
 # the Eixample, plus Vic; elsewhere only GRAF's facts-only listings (PLAN.md § 9, Coverage).
 #
 # Every turn is paid for. A scenario's first turn is ~$0.12 on Opus 4.6 (cache writes included), a
-# follow-up within 5 minutes ~$0.04, and the judge ~$0.05 a scenario. These 12 scenarios, 18 turns,
-# are ~$2.30 a run with the judge: add one only for what no other scenario tests.
+# follow-up within 5 minutes ~$0.04, and the judge ~$0.05 a scenario. These 13 scenarios, 19 turns,
+# are ~$2.50 a run with the judge: add one only for what no other scenario tests.
 
 scenarios:
   - id: poblenou-video-saturday
@@ -234,3 +234,18 @@ scenarios:
           dates: tomorrow
           searches: true
           searches_near_me: true
+
+  # An itinerary on live data, from a place the person names.
+  - id: afternoon-from-named-place
+    persona: >-
+      An art enthusiast who enjoys visiting galleries and exhibitions and is spending the afternoon
+      in the city.
+    turns:
+      - user: >-
+          This saturday afternoon I'm looking for galleries to visit close to the city centre. I'm
+          starting from Guinardó.
+        expect:
+          dates: saturday
+          searches: true
+          searches_near: Guinardó
+          builds_itinerary: true

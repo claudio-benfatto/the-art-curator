@@ -80,3 +80,37 @@ scenarios:
         expect:
           remembers: []
       - user: Thanks. Can you send me a list like this every Thursday?
+
+  # Timed events keep their time, and the other stops go around them.
+  - id: timed-saturday
+    persona: >-
+      An IT engineer, father of two children, interested in quirky art events and family-friendly
+      activities.
+    turns:
+      - user: >-
+          I'm free this Saturday and want to plan my day starting at 11:00. I'd like to join a guided tour,
+          see something quirky, and end with a live performance in the evening.
+        expect:
+          dates: saturday
+          searches: true
+          builds_itinerary: true
+
+  # The day starts from the shared point, and dropping a stop needs a new itinerary and link.
+  - id: shared-location-drop-one
+    persona: >-
+      I'm a 26-year-old girl and I have a dog. I studied art history, so I regularly visit
+      exhibitions and like special events related to art, like round tables, conferences and
+      curators' tours. I usually go out on Friday afternoon, as I work half a day, or at the weekend.
+    location: {lat: 54.4520, lon: -0.3010, name: "Old Harbour quayside"}
+    turns:
+      - user: >-
+          I'd like to see at least three galleries today, starting from where I am now.
+        expect:
+          dates: today
+          searches: true
+          searches_near_me: true
+          builds_itinerary: true
+      - user: >-
+          Drop the second gallery from the itinerary.
+        expect:
+          builds_itinerary: true
