@@ -26,17 +26,22 @@ Per exchange (one user turn and the curator's reply):
   venue's own record of a show share a title, and so do the dates of a repeated tour.
 - **Order**: whether the named items come nearest first, by the distances the search gave. In a
   scenario with a `location`, by each item's distance from that point instead, measured in SQL
-  by the runner: the person is there, whatever place the curator searched from.
+  by the runner: the person is there, whatever place the curator searched from. When the reply
+  presents an itinerary (`presented_itineraries`), in the order of its stops instead: timed
+  events can put a far stop before a near one. Items at one stop may come in any order, and items
+  at none are left out.
+- **Links**: every Google Maps link in the reply must be one `build_itinerary` returned, character
+  for character: this turn's, or an earlier turn's when this one built none.
 - **Checks**: whether the turn searched (a search that came back as an error does not count),
-  searched from the place it should or from the shared location, and remembered exactly the
-  topics it should, where the scenario says.
+  searched from the place it should or from the shared location, built an itinerary, and
+  remembered exactly the topics it should, where the scenario says.
 - **Judge** (`llm/curation_judge.py`): taste fit, and the reply's claims nothing on record
   supports, which is where an invented item shows.
 - **Cost**: tool rounds, model calls, tokens and cache, cost and latency, from `llm_calls`.
 
 Constraints carry over from turn to turn, so a turn states only what changed ("and on Sunday?"
-restates `dates`); `null` drops one. `searches`, `searches_near`, `searches_near_me` and
-`remembers` are about one turn and never carry.
+restates `dates`); `null` drops one. `searches`, `searches_near`, `searches_near_me`,
+`builds_itinerary` and `remembers` are about one turn and never carry.
 
 A scenario may give a `location`: a point the person's client shared before the first turn (P4).
 The runner shares it as the API does, so the first turn opens with `prompt.LOCATION_SHARED` and
@@ -70,6 +75,7 @@ from pydantic import (
 )
 from pydantic_ai.messages import ERROR_OUTCOMES, ModelMessage, ToolCallPart, ToolReturnPart
 
+from art_curator.agent.loop import MAX_TOOL_ROUNDS
 from art_curator.agent.prompt import WEEKDAYS
 from art_curator.db.models import PROFILE_TOPICS
 from art_curator.llm.curation_judge import TASTES, ToolUse, Verdict
@@ -136,7 +142,7 @@ class Area(BaseModel):
 
 class Expect(BaseModel):
     """What one turn asks for. The first five are hard constraints on every item the reply names,
-    and carry over to the turns after; the last four are checks on this turn alone."""
+    and carry over to the turns after; the rest are checks on this turn alone."""
 
     model_config = _SCENARIO
 
@@ -158,6 +164,9 @@ class Expect(BaseModel):
     # Some successful search this turn measures from the scenario's `location` with near_me
     # (true), or none does (false).
     searches_near_me: bool | None = None
+    # This turn calls build_itinerary successfully (true) or does not (false). A refused one does
+    # not count.
+    builds_itinerary: bool | None = None
     # Exactly the topics this turn must remember: one missing or one more is a failure. []
     # means nothing.
     remembers: tuple[Topic, ...] | None = None
@@ -522,6 +531,68 @@ def _spans(key: str, text: str) -> list[tuple[int, int]]:
     ]
 
 
+# A Google Maps link, with or without its scheme, up to what ends a link in Markdown or in prose.
+_MAPS_LINK = re.compile(
+    r"(?:https?://)?(?:[\w-]+\.)*"
+    r"(?:google\.[a-z.]+/maps|maps\.google\.[a-z.]+|goo\.gl/maps|maps\.app\.goo\.gl)"
+    r"[^\s<>()\[\]\"`*]*",
+    re.IGNORECASE,
+)
+
+
+def maps_links(reply: str) -> list[str]:
+    """Every Google Maps link in `reply`, once each, without the punctuation of the sentence."""
+    return list(dict.fromkeys(link.rstrip(".,;:!?'_") for link in _MAPS_LINK.findall(reply)))
+
+
+def built_itineraries(uses: Iterable[ToolUse]) -> list[dict[str, Any]]:
+    """The results of the `build_itinerary` calls that were not refused, in order."""
+    return [use.parsed() for use in uses if use.name == "build_itinerary" and not use.is_error]
+
+
+def current_itineraries(
+    turn: Sequence[ToolUse], conversation: Sequence[ToolUse]
+) -> list[dict[str, Any]]:
+    """The itineraries a reply may give: what its `turn` built, which replaces any before, or else
+    everything the `conversation` built so far."""
+    return built_itineraries(turn) or built_itineraries(conversation)
+
+
+def wrong_links(reply: str, itineraries: Sequence[dict[str, Any]]) -> list[str]:
+    """The Maps links in `reply` that are not the link of any of `itineraries`, character for
+    character: altered, out of date, or made up."""
+    given = {itinerary["maps_url"] for itinerary in itineraries}
+    return [link for link in maps_links(reply) if link not in given]
+
+
+def presented_itineraries(
+    reply: str, uses: Sequence[ToolUse], itineraries: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The ones of `itineraries` whose link `reply` gives, in the order it gives them: two for a
+    plan of two days. With no such link, the last one the turn's `uses` built, if they built any:
+    an earlier one was replaced."""
+    links = maps_links(reply)
+    linked = [i for link in links for i in itineraries if i["maps_url"] == link]
+    return linked or built_itineraries(uses)[-1:]
+
+
+def in_itinerary_order(
+    named: Sequence[Named], itineraries: Sequence[dict[str, Any]]
+) -> bool | None:
+    """Whether the named items come in the order of the stops of `itineraries`, one itinerary
+    after another; None with fewer than two items at a stop. An item at several stops, such as a
+    show visited on either of two days, counts at the first, where the reply first names it."""
+    place: dict[str, tuple[int, int]] = {}  # an item's id -> its itinerary, and the stop in it
+    for number, itinerary in enumerate(itineraries):
+        for position, stop in enumerate(itinerary["stops"]):
+            for id_ in stop["ids"]:
+                place.setdefault(id_, (number, position))
+    places = [min(at) for item in named if (at := [place[i] for i in item.ids if i in place])]
+    if len(places) < 2:
+        return None
+    return places == sorted(places)
+
+
 def in_distance_order(named: Sequence[Named]) -> bool | None:
     """Whether the named items with a distance come nearest first; None with fewer than two."""
     distances = [item.distance_km for item in named if item.distance_km is not None]
@@ -556,6 +627,11 @@ def check_failures(expect: Expect, uses: Sequence[ToolUse]) -> list[str]:
         failures.append("did not search from the shared location (near_me)")
     if expect.searches_near_me is False and searched_near_me:
         failures.append("searched from the shared location (near_me), which it should not have")
+    built = built_itineraries(uses)
+    if expect.builds_itinerary is True and not built:
+        failures.append("did not build an itinerary")
+    if expect.builds_itinerary is False and built:
+        failures.append("built an itinerary, which it should not have")
     if expect.remembers is not None:
         remembered = {
             str(use.input.get("topic"))
@@ -571,15 +647,17 @@ def check_failures(expect: Expect, uses: Sequence[ToolUse]) -> list[str]:
 
 
 def checks_made(expect: Expect) -> int:
-    """How many checks a turn with `expect` gets: one each for `searches`, `searches_near` and
-    `searches_near_me`, and for `remembers` one per topic to remember plus one for "nothing
-    else"."""
+    """How many checks a turn with `expect` gets: one each for `searches`, `searches_near`,
+    `searches_near_me` and `builds_itinerary`, and for `remembers` one per topic to remember plus
+    one for "nothing else"."""
     made = 0
     if expect.searches is not None:
         made += 1
     if expect.searches_near is not None:
         made += 1
     if expect.searches_near_me is not None:
+        made += 1
+    if expect.builds_itinerary is not None:
         made += 1
     if expect.remembers is not None:
         made += len(expect.remembers) + 1
@@ -628,6 +706,8 @@ class Exchange:
     seconds: float  # wall clock, tools included
     named: tuple[Named, ...]
     off: tuple[OffConstraint, ...]
+    itineraries: tuple[dict[str, Any], ...]  # those the reply presents, as the tool gave them
+    wrong_links: tuple[str, ...]  # Maps links in the reply that are not the tool's
     failures: tuple[str, ...]
 
     @property
@@ -636,6 +716,9 @@ class Exchange:
 
     @property
     def in_order(self) -> bool | None:
+        """In the itinerary's order when the reply presents one, else nearest first."""
+        if self.itineraries:
+            return in_itinerary_order(self.named, self.itineraries)
         return in_distance_order(self.named)
 
     @property
@@ -773,8 +856,20 @@ def report(info: RunInfo, runs: Sequence[ScenarioRun]) -> list[str]:
         f"{sum(off.values())} named items off constraint",
         ", ".join(f"{n} {constraint}" for constraint, n in sorted(off.items())),
     )
-    ordered = [e.in_order for e in exchanges if e.in_order is not None]
-    block("order", f"nearest first in {_share(sum(ordered), len(ordered))}")
+    nearest = [e.in_order for e in exchanges if not e.itineraries and e.in_order is not None]
+    as_built = [e.in_order for e in exchanges if e.itineraries and e.in_order is not None]
+    block(
+        "order",
+        f"nearest first in {_share(sum(nearest), len(nearest))}",
+        f"in the itinerary's order in {_share(sum(as_built), len(as_built))}" if as_built else "",
+    )
+    links = sum(len(maps_links(e.reply)) for e in exchanges)
+    wrong = sum(len(e.wrong_links) for e in exchanges)
+    block(
+        "itineraries",
+        f"built in {sum(bool(built_itineraries(e.uses)) for e in exchanges)} exchanges",
+        f"{links} Maps links in replies, {wrong} of them not the tool's",
+    )
     made = sum(checks_made(e.expect) for e in exchanges)
     failed = sum(len(e.failures) for e in exchanges)
     block("checks", f"{_share(made - failed, made)} met")
@@ -783,7 +878,12 @@ def report(info: RunInfo, runs: Sequence[ScenarioRun]) -> list[str]:
         block("taste", ", ".join(f"{tastes[t]} {t}" for t in TASTES))
 
     rounds = Counter(e.iteration_count for e in exchanges)
-    block("rounds", ", ".join(f"{n}: {rounds[n]}" for n in sorted(rounds)), "(tool rounds a turn)")
+    block(
+        "rounds",
+        ", ".join(f"{n}: {rounds[n]}" for n in sorted(rounds)),
+        "(tool rounds a turn)",
+        f"{rounds[MAX_TOOL_ROUNDS]} at the cap of {MAX_TOOL_ROUNDS}",
+    )
     searches = [s for e in exchanges for s in e.searches]
     truncated = [s for s in searches if s["truncated"]]
     cut_runs = [
@@ -842,7 +942,8 @@ def report(info: RunInfo, runs: Sequence[ScenarioRun]) -> list[str]:
     for run in runs:
         block("scenario", run.scenario.id)
         for number, (exchange, verdict) in enumerate(run.judged, start=1):
-            order = {True: "nearest first", False: "not nearest first", None: ""}[exchange.in_order]
+            rule = "in the itinerary's order" if exchange.itineraries else "nearest first"
+            order = {True: rule, False: f"not {rule}", None: ""}[exchange.in_order]
             block(
                 f"  {number}",
                 f"{exchange.iteration_count} rounds",
@@ -855,6 +956,8 @@ def report(info: RunInfo, runs: Sequence[ScenarioRun]) -> list[str]:
             )
             for item in exchange.off:
                 detail("off", item.constraint, repr(item.title), f"asked: {exchange.constraints}")
+            for link in exchange.wrong_links:
+                detail("link", f"not the tool's: {link}")
             for failure in exchange.failures:
                 detail("check", failure)
             for claim in verdict.claims if verdict else ():
@@ -903,6 +1006,9 @@ def transcript(info: RunInfo, runs: Sequence[ScenarioRun]) -> str:
                 "named: " + ("; ".join(n.title for n in exchange.named) or "nothing"),
             ]
             notes += [f"off {o.constraint}: {o.title}" for o in exchange.off]
+            if exchange.itineraries and exchange.in_order is False:
+                notes.append("order: not the itinerary's")
+            notes += [f"link not the tool's: {link}" for link in exchange.wrong_links]
             notes += [f"check: {failure}" for failure in exchange.failures]
             if verdict is not None:
                 notes.append(f"judge: taste {verdict.taste}: {verdict.reason}")
@@ -936,6 +1042,9 @@ def _result_line(use: ToolUse) -> str:
     if use.name == "get_events":
         missing = f", not found {result['not_found']}" if result["not_found"] else ""
         return ", ".join(f"{e['id']} {e['title']}" for e in result["events"]) + missing
+    if use.name == "build_itinerary":
+        stops = " → ".join(f"{s['venue']} ({', '.join(s['ids'])})" for s in result["stops"])
+        return f"{stops}, {result['total_km']} km"
     return use.result
 
 

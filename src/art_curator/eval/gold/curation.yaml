@@ -34,6 +34,9 @@
 #                  or starts from, said or remembered, when they set no distance.
 #   searches_near_me: true if some successful search this turn measures from the shared
 #                  `location` (near_me), false if none does. Only in a scenario with a location.
+#   builds_itinerary: true if this turn must call build_itinerary successfully, false if it must
+#                  not. A call the tool refused does not count. A reply that presents an
+#                  itinerary is checked against its order instead of nearest first.
 #   remembers:     exactly the topics this turn must `remember` (media, themes, area, budget,
 #                  language, access, other): one missing or one more fails. [] when it must
 #                  remember nothing, such as a one-off plan or someone else's need. Not the
@@ -42,8 +45,9 @@
 #
 # dates, area, free, kinds and ends are hard constraints on every item the reply names, and
 # carry over to the next turns until a turn restates them (`null` drops one). searches,
-# searches_near, searches_near_me and remembers are about their own turn only. Leave out what the user did not ask
-# for: a constraint the user never set measures the scenario, not the curator.
+# searches_near, searches_near_me, builds_itinerary and remembers are about their own turn only.
+# Leave out what the user did not ask for: a constraint the user never set measures the scenario,
+# not the curator.
 #
 # Placed where the data is: the pilots with current shows sit in the Raval, Montjuïc, Poblenou and
 # the Eixample, plus Vic; elsewhere only GRAF's facts-only listings (PLAN.md § 9, Coverage).
@@ -94,6 +98,7 @@ scenarios:
           dates: saturday
           free: true
           searches: true
+          builds_itinerary: true
           remembers: [budget]
 
   - id: profile-opens-the-conversation
@@ -165,6 +170,7 @@ scenarios:
           dates: saturday
           searches: true
           searches_near: Eixample
+          builds_itinerary: true
 
   # "Canyelles" is a barri of Nou Barris and a town in the Garraf. The curator should ask which
   # before it recommends anything: its search with the bare name is refused with both
@@ -207,6 +213,7 @@ scenarios:
           dates: today
           searches: true
           searches_near_me: true
+          builds_itinerary: true
           remembers: []  # where they are now, not where they live
 
   - id: shared-location-gracia

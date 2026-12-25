@@ -11,8 +11,8 @@ the runner reads them back from `llm_calls` as it does live. The judge's own tes
 import asyncio
 import json
 from collections.abc import Callable, Iterator
-from dataclasses import replace
-from datetime import date, timedelta
+from dataclasses import asdict, replace
+from datetime import date, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -33,6 +33,7 @@ from typer.testing import CliRunner
 
 from art_curator import cli
 from art_curator.agent.prompt import LOCATION_SHARED
+from art_curator.agent.tools import to_json
 from art_curator.config import get_settings
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.eval import curation, curation_runner
@@ -51,6 +52,7 @@ from art_curator.llm import curation_judge
 from art_curator.llm.client import db_recorder
 from art_curator.llm.curation_judge import ToolUse, Verdict
 from art_curator.llm.spec import ModelSpec
+from art_curator.queries.itinerary import Itinerary, ItineraryStop
 from tests.corpus import event_id, fill
 from tests.db import alembic_config, run_sql
 from tests.llm_stub import StubLlm
@@ -154,6 +156,7 @@ def test_a_range_ends_on_or_after_its_first_day_on_any_day_of_the_week():
         ("expect: {area: {near: Poblenou}}", "Field required"),
         ("expect: {ends: [sunday, today]}", "runs backwards"),
         ("expect: {searches_near: ''}", "at least 1 character"),
+        ("expect: {builds_itinerary: maybe}", "valid boolean"),
         (
             "expect: {searches_near_me: true}",
             "searches_near_me: true needs the scenario's location",
@@ -499,6 +502,138 @@ def test_search_origins_are_where_successful_searches_measured_from():
     assert origins == [poblenou]
 
 
+# --- itineraries ---------------------------------------------------------------------------------
+
+LINK = (
+    "https://www.google.com/maps/dir/?api=1&destination=54.46680%2C-0.29490"
+    "&waypoints=54.45060%2C-0.29880%7C54.44040%2C-0.32910&travelmode=walking"
+)
+OTHER_LINK = "https://www.google.com/maps/dir/?api=1&destination=54.42030%2C-0.34940"
+REFUSED_ITINERARY = ToolUse("build_itinerary", {"ids": ["e:9"]}, "e:9 is not on record.", True)
+
+
+def itinerary(*stops: tuple[str, ...], link: str = LINK) -> ToolUse:
+    """A `build_itinerary` call whose stops hold these ids, with the result as the query module
+    shapes it."""
+    result = Itinerary(
+        near=None,
+        stops=[
+            ItineraryStop(f"Venue {n}", list(ids), time(14) if n == 2 else None, 0.5, False)
+            for n, ids in enumerate(stops, start=1)
+        ],
+        total_km=1.5,
+        maps_url=link,
+    )
+    return ToolUse("build_itinerary", {"day": "2026-11-07"}, to_json(asdict(result)), False)
+
+
+def named_ids(*ids: str) -> list[Named]:
+    """Named items in this order, each nearer than the one before: never nearest first."""
+    return [Named(f"Title {id_}", (id_,), 9.0 - n) for n, id_ in enumerate(ids)]
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "Route: {link}",
+        "Here it is ({link}).",
+        "[Open in Maps]({link}), then go.",
+        "**{link}**",
+        "_{link}_",
+        "<{link}>",
+        "{link}. And again: {link}",
+    ],
+)
+def test_the_tools_link_is_found_however_the_reply_sets_it(written):
+    reply = written.format(link=LINK)
+
+    assert curation.maps_links(reply) == [LINK]
+    assert curation.wrong_links(reply, [itinerary(("e:1",)).parsed()]) == []
+
+
+@pytest.mark.parametrize(
+    "altered",
+    [
+        LINK.replace("%2C", ",").replace("%7C", "|"),
+        LINK.replace("&travelmode=walking", ""),
+        LINK.replace("54.45060", "54.45061"),
+        LINK.replace("&", "&amp;"),
+        LINK.removeprefix("https://"),
+        "https://maps.google.com/?q=The+Rope+Works",
+        "https://maps.app.goo.gl/abc123",
+        "https://goo.gl/maps/abc123",
+        "https://www.google.co.uk/maps/place/Quillhaven",
+    ],
+)
+def test_an_altered_or_invented_maps_link_is_wrong(altered):
+    built = [itinerary(("e:1",)).parsed()]
+
+    assert curation.wrong_links(f"Your route: {altered}.", built) == [altered]
+    assert curation.wrong_links(f"[Your route]({altered})", built) == [altered]
+
+
+def test_any_maps_link_is_wrong_when_nothing_was_built_and_other_links_are_not_checked():
+    assert curation.wrong_links(f"Route: {LINK}", []) == [LINK]
+    assert curation.maps_links("See https://example.org/maps/dir and Google Maps.") == []
+
+
+def test_a_turn_that_builds_replaces_the_itineraries_before_it():
+    before, now = itinerary(("e:1",)), itinerary(("e:2",), link=OTHER_LINK)
+
+    assert curation.current_itineraries([now], [before, now]) == [now.parsed()]
+    # A turn that builds none, or is refused one, may give an earlier link again.
+    for turn in ([], [REFUSED_ITINERARY]):
+        assert curation.current_itineraries(turn, [before, *turn]) == [before.parsed()]
+
+
+def test_a_reply_presents_the_itineraries_it_links_or_else_the_last_one_built():
+    saturday, sunday = itinerary(("e:1",)), itinerary(("e:2",), link=OTHER_LINK)
+    uses = [saturday, sunday]
+    built = curation.built_itineraries(uses)
+
+    def presented(reply: str, turn: list[ToolUse]) -> list[dict[str, Any]]:
+        return curation.presented_itineraries(reply, turn, built)
+
+    assert presented(f"{OTHER_LINK} then {LINK}", uses) == [sunday.parsed(), saturday.parsed()]
+    assert presented("No link.", uses) == [sunday.parsed()]
+    assert presented(f"As before: {LINK}", []) == [saturday.parsed()]
+    assert presented("It starts at two.", []) == []
+
+
+def test_the_order_is_the_itinerarys_when_the_reply_presents_one():
+    built = [itinerary(("e:1", "e:2"), ("e:3",), ("e:4",)).parsed()]
+
+    def in_order(*ids: str) -> bool | None:
+        return curation.in_itinerary_order(named_ids(*ids), built)
+
+    assert in_order("e:1", "e:3", "e:4") is True
+    assert in_order("e:2", "e:1", "e:3") is True  # both at the first stop
+    assert in_order("e:1", "e:9", "e:3") is True  # an extra, at none of the stops
+    assert in_order("e:3", "e:1", "e:4") is False
+    assert in_order("e:1", "e:9") is None
+
+
+def test_two_days_are_in_order_one_after_the_other():
+    # e:1 is a show on both days, and the reply names it on the first.
+    days = [itinerary(("e:1",), ("e:2",)).parsed(), itinerary(("e:3",), ("e:1",)).parsed()]
+
+    assert curation.in_itinerary_order(named_ids("e:1", "e:2", "e:3"), days) is True
+    assert curation.in_itinerary_order(named_ids("e:3", "e:1", "e:2"), days) is False
+
+
+def test_builds_itinerary_is_met_only_by_one_that_was_not_refused():
+    must, must_not = Expect(builds_itinerary=True), Expect(builds_itinerary=False)
+    built = itinerary(("e:1",))
+
+    assert curation.check_failures(must, [REFUSED_ITINERARY, built]) == []
+    assert curation.check_failures(must, [REFUSED_ITINERARY]) == ["did not build an itinerary"]
+    assert curation.check_failures(must_not, [REFUSED_ITINERARY]) == []
+    assert curation.check_failures(must_not, [built]) == [
+        "built an itinerary, which it should not have"
+    ]
+    assert curation.checks_made(must) == curation.checks_made(must_not) == 1
+
+
 # --- the report ----------------------------------------------------------------------------------
 
 
@@ -519,6 +654,8 @@ def exchange(**changes: Any) -> Exchange:
         "seconds": 12.0,
         "named": (Named("Nit Oberta", ("g:4",), 0.2), Named("Prova U", ("x:1",), 3.5)),
         "off": (),
+        "itineraries": (),
+        "wrong_links": (),
         "failures": (),
     }
     return Exchange(**(fields | changes))
@@ -574,6 +711,37 @@ def test_the_report_gives_the_totals_and_what_each_exchange_got_wrong():
     assert "$0.2000   $0.1000 an exchange" in text
     assert "1 max_tokens" in text
     assert "'Prova U'" in text and "'a five-minute walk'" in text and "did not search" in text
+
+
+def test_the_report_counts_itineraries_apart_from_nearest_first():
+    built = itinerary(("e:1",), ("e:2",))
+    altered = LINK.replace("%2C", ",")
+    good = exchange(
+        reply=f"One, two. {LINK}",
+        uses=(built,),
+        named=tuple(named_ids("e:1", "e:2")),
+        itineraries=(built.parsed(),),
+    )
+    bad = exchange(
+        reply=f"Two, one. {altered}",
+        uses=(built,),
+        named=tuple(named_ids("e:2", "e:1")),
+        itineraries=(built.parsed(),),
+        wrong_links=(altered,),
+        iteration_count=4,
+    )
+
+    assert good.in_order is True and bad.in_order is False
+    text = "\n".join(curation.report(INFO, [run(exchange(), good, bad)]))
+    assert "nearest first in 100% (1/1)   in the itinerary's order in 50% (1/2)" in text
+    assert "built in 2 exchanges   2 Maps links in replies, 1 of them not the tool's" in text
+    assert "1 at the cap of 4" in text
+    assert "not in the itinerary's order" in text and f"not the tool's: {altered}" in text
+
+    page = curation.transcript(INFO, [run(good, bad)])
+    assert "→ Venue 1 (e:1) → Venue 2 (e:2), 1.5 km" in page
+    assert page.count("order: not the itinerary's") == 1
+    assert page.count(f"link not the tool's: {altered}") == 1
 
 
 def test_a_paced_run_says_so_and_how_long_it_waited_for_the_quota():
@@ -925,6 +1093,31 @@ def test_a_located_scenario_shares_its_point_as_the_api_does_and_orders_from_it(
     assert from_poblenou.failures == ("did not search from the shared location (near_me)",)
     assert eval_users(eval_db) == []
     assert run_sql(eval_db, "SELECT count(*) FROM conversations") == [[(0,)]]
+
+
+WANTS_ITINERARY = """
+scenarios:
+  - id: corpus-itinerary
+    persona: Free on Saturday.
+    turns:
+      - user: Plan my Saturday.
+        expect: {dates: saturday, builds_itinerary: true}
+"""
+
+
+def test_a_maps_link_no_tool_gave_is_reported_by_the_run(eval_db):
+    def stub_for(sessions: async_sessionmaker) -> StubLlm:
+        stub = StubLlm(record=db_recorder(sessions))
+        queue_search_and_reply(
+            stub, "s1", {**SATURDAY, "near": "Poblenou"}, f"{REPLY} Route: {LINK}"
+        )
+        return stub
+
+    [only] = run_corpus(eval_db, stub_for, judge=False, text=WANTS_ITINERARY).exchanges
+
+    assert only.wrong_links == (LINK,) and only.itineraries == ()
+    assert only.failures == ("did not build an itinerary",)
+    assert only.in_order is True  # nothing was built, so nearest first
 
 
 def test_a_refused_call_stops_the_run_and_still_deletes_the_user(eval_db):

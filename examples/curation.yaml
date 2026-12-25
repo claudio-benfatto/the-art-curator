@@ -18,6 +18,7 @@ scenarios:
           dates: saturday
           searches: true
           searches_near: Old Harbour
+          builds_itinerary: true
           remembers: [media, themes]  # not the Old Harbour: it is where they are staying now
       - user: And something in the evening, after dinner?
         expect:
