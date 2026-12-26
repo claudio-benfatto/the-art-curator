@@ -21,6 +21,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from art_curator.contract import Batch
+from art_curator.eval import curation
 from art_curator.ingest.load import LoadPolicy, load
 from art_curator.queries import events as q
 from art_curator.queries import itinerary as it
@@ -267,13 +268,69 @@ def test_a_place_that_is_unknown_is_refused_as_in_search(example_db):
 # --- the link ------------------------------------------------------------------------------------
 
 
-def test_the_link_holds_the_place_and_the_stops_in_order(example_db):
+def test_the_link_names_the_stops_in_order_from_the_place(example_db):
     built = _build(example_db, "night-signals", "salt-memory", near="Old Harbour")
 
+    # The Old Harbour is no venue, so it has no address and goes by its coordinates.
     assert built.maps_url == (
         "https://www.google.com/maps/dir/?api=1&origin=54.45000%2C-0.30000"
-        "&destination=54.46680%2C-0.29490&waypoints=54.45060%2C-0.29880&travelmode=walking"
+        "&destination=The+Lamp+Room%2C+North+Pier%2C+Quillhaven%2C+United+Kingdom"
+        "&waypoints=The+Rope+Works%2C+4+Ropewalk+Lane%2C+Quillhaven%2C+United+Kingdom"
+        "&travelmode=walking"
     )
+
+
+def test_a_day_that_starts_from_a_venue_names_it_too(example_db):
+    built = _build(example_db, "night-signals", near="The Rope Works")
+
+    assert _link(built)["origin"] == "The Rope Works, 4 Ropewalk Lane, Quillhaven, United Kingdom"
+
+
+def test_a_venue_with_no_address_goes_by_its_coordinates(example_db):
+    built = _build(example_db, "salt-memory", "fifth", near="The Fifth Room")
+
+    assert _link(built)["origin"] == "54.46000,-0.31000"
+    assert "54.46000,-0.31000" in (_link(built)["destination"], _link(built)["waypoints"])
+    assert "The Rope Works" in str(_link(built))
+
+
+@pytest.mark.parametrize(
+    ("venue", "name"),
+    [
+        (("Sala Parés", "Petritxol, 5", "Barcelona", None), "Sala Parés, Petritxol, 5, Barcelona"),
+        # The city stays when the venue or its street only sounds like it.
+        (("àngels barcelona", "Pintor Fortuny, 27", "Barcelona", None),
+         "àngels barcelona, Pintor Fortuny, 27, Barcelona"),
+        (("Sala", "Carrer Vicenç, 2", "Vic", None), "Sala, Carrer Vicenç, 2, Vic"),
+        # An address that is only the venue's name.
+        (("Platja de Gavà", "Platja de Gavà", "Gavà", None), "Platja de Gavà, Gavà"),
+        # What would split the stops, or be taken for the end of a sentence.
+        (("A|B", "Main  St.\n3", None, "U.K."), "A B, Main St. 3, U.K"),
+        (("Moià", None, "Moià", None), None),
+        (("Moià", " , ", "Moià", None), None),
+    ],
+)  # fmt: skip
+def test_a_venue_is_looked_up_by_name_and_address(venue, name):
+    assert it.maps_name(*venue) == name
+
+
+def test_names_too_long_for_a_link_leave_the_coordinates():
+    def visits(name: str) -> list[it.Visit]:
+        point = it.MapPoint(54.46, -0.31, name)
+        return [it.Visit(it.Stop(n, name, point), 100.0, False) for n in range(4)]
+
+    long = it.maps_url(visits("Ñ" * 200), None)
+
+    assert "destination=54.46000%2C-0.31000" in long and len(long) < it.MAPS_URL_MAX_CHARS
+    assert "%C3%91" in it.maps_url(visits("Ñ" * 20), None)
+
+
+def test_the_eval_reads_the_whole_link_out_of_a_reply(example_db):
+    built = _build(example_db, "standing-garden", "salt-memory", near="Old Harbour")
+
+    assert "travelmode" not in _link(built)  # so it ends with a venue
+    for reply in (f"Route: {built.maps_url}.", f"[Open in Maps]({built.maps_url})"):
+        assert curation.maps_links(reply) == [built.maps_url]
 
 
 def test_a_leg_too_long_to_walk_leaves_the_way_of_travel_to_maps(example_db):
@@ -290,6 +347,7 @@ def test_a_link_of_four_stops_is_within_googles_limit(example_db):
     )  # fmt: skip
 
     assert len(_link(built)["waypoints"].split("|")) == 3
+    assert _link(built)["destination"].startswith("The Glasshouse Garden, ")
     assert len(built.maps_url) < 2048
 
 
