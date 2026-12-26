@@ -427,6 +427,87 @@ def test_order_is_nearest_first_among_items_with_a_distance():
     assert curation.in_distance_order(named(1.0, None)) is None
 
 
+GARDEN = seen(("e:2", "Rope, Rust, Rain", 0.2), ("e:4", "Small Kilns", 2.2), ("e:6", "Garden", 4.7))
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        "**Rope, Rust, Rain** and more\n\n**Small Kilns**, free\n\n**Garden**, last",
+        "1. Rope, Rust, Rain\n2. Small Kilns\n3. Garden",
+        "- [Rope, Rust, Rain](https://a.example)\n- **Small Kilns**\n- *Garden*",
+        "### Rope, Rust, Rain\nFree.\n### Small Kilns\nFree.\n### Garden\nFree.",
+    ],
+)
+def test_an_item_introduced_before_the_list_stands_at_its_entry_in_it(listed):
+    # The 2026-12-25 rerun: the replacement stop, the furthest, is named before the day's list.
+    named = curation.named_items(f"The **Garden** could round it out. So:\n\n{listed}", GARDEN)
+
+    assert [n.title for n in named] == ["Rope, Rust, Rain", "Small Kilns", "Garden"]
+    assert curation.in_distance_order(named) is True
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        # Prose alone, and a list with a remark after it: the first mention is the order.
+        "See the Garden, then Rope, Rust, Rain, then Small Kilns.",
+        "**Garden** first.\n**Rope, Rust, Rain** next.\n**Small Kilns**.\n**Garden** is free.",
+        # Named before the list, and not an entry of it: a later line of prose is no entry.
+        "Start at the Garden.\n**Rope, Rust, Rain**\n**Small Kilns**\nGarden is free.",
+    ],
+)
+def test_a_reply_that_starts_with_the_furthest_is_still_out_of_order(reply):
+    named = curation.named_items(reply, GARDEN)
+
+    assert [n.title for n in named] == ["Garden", "Rope, Rust, Rain", "Small Kilns"]
+    assert curation.in_distance_order(named) is False
+
+
+SALT_URL = "https://quillhaven.example/salt"
+SALT = [
+    hydrate(
+        row("e:1", "Salt Memory", url=SALT_URL),
+        row("e:30", "Raking the Salt", url=f"{SALT_URL}-raking", part_of="e:1"),
+        row("e:12", "Curator's Walk: Salt Memory", url=f"{SALT_URL}-walk", part_of="e:1"),
+        row("e:4", "Small Kilns", part_of=None),
+    )
+]
+
+
+def hosts(reply: str) -> set[str]:
+    return curation.only_as_host(
+        reply, curation.named_items(reply, curation.seen_items(SALT)), SALT
+    )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "**Raking the Salt**, part of her *Salt Memory* show.\nSunday · {url}-raking",
+        "**Small Kilns**\n\n**Raking the Salt**, in Salt Memory.",
+        # Naming the walk is not naming the show, though its title holds the show's.
+        "**Raking the Salt**, in Salt Memory.\n**Curator's Walk: Salt Memory**, {url}-walk.",
+    ],
+)
+def test_an_exhibition_named_only_as_what_an_event_is_part_of_is_a_host(reply):
+    assert hosts(reply.format(url=SALT_URL)) == {"Salt Memory"}
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "**Raking the Salt**, in Salt Memory.\n**Salt Memory** is on until April.",  # its own line
+        "**Raking the Salt**, in [Salt Memory]({url}).",  # its own link
+        "**Raking the Salt**, in Salt Memory: {url}/.",
+        "**Small Kilns**, like Salt Memory.",  # an event that is part of nothing
+        "**Salt Memory** is on until April.",
+    ],
+)
+def test_an_exhibition_the_reply_recommends_is_not_a_host(reply):
+    assert hosts(reply.format(url=SALT_URL)) == set()
+
+
 def remembered(topic: str) -> ToolUse:
     return ToolUse("remember", {"topic": topic, "fact": "Something."}, '{"id":3}', False)
 
@@ -654,6 +735,7 @@ def exchange(**changes: Any) -> Exchange:
         "seconds": 12.0,
         "named": (Named("Nit Oberta", ("g:4",), 0.2), Named("Prova U", ("x:1",), 3.5)),
         "off": (),
+        "off_as_host": (),
         "itineraries": (),
         "wrong_links": (),
         "failures": (),
@@ -711,6 +793,16 @@ def test_the_report_gives_the_totals_and_what_each_exchange_got_wrong():
     assert "$0.2000   $0.1000 an exchange" in text
     assert "1 max_tokens" in text
     assert "'Prova U'" in text and "'a five-minute walk'" in text and "did not search" in text
+
+
+def test_an_exhibition_not_counted_as_off_constraint_is_still_shown():
+    host = (curation.OffConstraint("Prova U", "ends"),)
+    runs = [run(exchange(off_as_host=host))]
+
+    text = "\n".join(curation.report(INFO, runs))
+    assert "0 named items off constraint" in text and "1 more not counted" in text
+    assert "host      ends   'Prova U'   not counted" in text
+    assert "off ends, not counted: Prova U" in curation.transcript(INFO, runs)
 
 
 def test_the_report_counts_itineraries_apart_from_nearest_first():
@@ -1118,6 +1210,39 @@ def test_a_maps_link_no_tool_gave_is_reported_by_the_run(eval_db):
     assert only.wrong_links == (LINK,) and only.itineraries == ()
     assert only.failures == ("did not build an itinerary",)
     assert only.in_order is True  # nothing was built, so nearest first
+
+
+TOUR_ON_THURSDAY = """
+scenarios:
+  - id: corpus-tour
+    persona: Likes a guided tour.
+    turns:
+      - user: Any tour on Thursday?
+        expect: {dates: thursday, kinds: [guided_tour]}
+      - user: Which should I see?
+"""
+
+
+def test_an_exhibition_is_off_constraint_when_recommended_and_not_as_a_tours_host(eval_db):
+    thursday = {"date_from": "2026-11-05", "date_to": "2026-11-05"}
+    ids = [event_id(eval_db, "Visita"), event_id(eval_db, "Prova U")]
+    calls = [("s1", "search_events", thursday), ("s2", "get_events", {"ids": ids})]
+
+    def stub_for(sessions: async_sessionmaker) -> StubLlm:
+        stub = StubLlm(record=db_recorder(sessions))
+        for id_, name, given in calls:
+            call_ = {"type": "tool_use", "id": id_, "name": name, "input": given}
+            stub.reply(content=[call_], stop_reason="tool_use", input_tokens=10, output_tokens=5)
+        for reply in ("**Visita**, a tour of the show Prova U.", "**Prova U**, until 30 November."):
+            stub.reply(content=[{"type": "text", "text": reply}], input_tokens=10, output_tokens=5)
+        return stub
+
+    done = run_corpus(eval_db, stub_for, judge=False, text=TOUR_ON_THURSDAY)
+
+    hosted, recommended = done.exchanges
+    show = curation.OffConstraint("Prova U", "kinds")
+    assert (hosted.off, hosted.off_as_host) == ((), (show,))
+    assert (recommended.off, recommended.off_as_host) == ((show,), ())
 
 
 def test_a_refused_call_stops_the_run_and_still_deletes_the_user(eval_db):

@@ -23,13 +23,16 @@ Per exchange (one user turn and the curator's reply):
   reply advises against: the transcript shows which.
 - **Off constraint**: a named item outside the turn's dates, area, price or kinds, decided in SQL
   by the runner. A title passes a constraint if any item under it does: a GRAF listing and the
-  venue's own record of a show share a title, and so do the dates of a repeated tour.
+  venue's own record of a show share a title, and so do the dates of a repeated tour. An
+  exhibition the reply names only to say what an event is part of (`only_as_host`) is not
+  counted, and the report says so.
 - **Order**: whether the named items come nearest first, by the distances the search gave. In a
   scenario with a `location`, by each item's distance from that point instead, measured in SQL
   by the runner: the person is there, whatever place the curator searched from. When the reply
   presents an itinerary (`presented_itineraries`), in the order of its stops instead: timed
   events can put a far stop before a near one. Items at one stop may come in any order, and items
-  at none are left out.
+  at none are left out. An item stands where the reply first names it, or, if that is before the
+  reply's list begins, at its own entry in the list (`named_items`).
 - **Links**: every Google Maps link in the reply must be one `build_itinerary` returned, character
   for character: this turn's, or an earlier turn's when this one built none.
 - **Checks**: whether the turn searched (a search that came back as an error does not count),
@@ -55,6 +58,7 @@ conversation (CLAUDE.md § 1).
 import json
 import math
 import re
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -81,7 +85,7 @@ from art_curator.db.models import PROFILE_TOPICS
 from art_curator.llm.curation_judge import TASTES, ToolUse, Verdict
 from art_curator.llm.spec import ModelSpec
 from art_curator.queries.events import KINDS
-from art_curator.text import title_key
+from art_curator.text import normalize_name, title_key
 
 SCENARIOS_FILE = "gold/curation.yaml"
 
@@ -447,6 +451,8 @@ class Named:
     # The nearest of its items, by the search's measure; the runner replaces it with the
     # distance from the scenario's location when there is one (`from_location`).
     distance_km: float | None
+    # The lines of the reply that name it, counted from 0.
+    lines: frozenset[int] = field(default=frozenset(), compare=False)
 
 
 def title_parts(title: str) -> list[str]:
@@ -456,12 +462,21 @@ def title_parts(title: str) -> list[str]:
     return [part for part in title.split(". ") if part]
 
 
+# What opens an entry of a list: a bullet, a number or a heading, then bold, italics or a link. It
+# can match nothing, which is a line of prose.
+_ENTRY_MARKUP = re.compile(r"\s*(?:(?:[-*+•]|\d+[.)]|#+)\s+)*[*_\[]*")
+
+
 def named_items(reply: str, seen: Mapping[str, SeenItem]) -> list[Named]:
-    """The titles of `seen` the reply names, in the order it first names them. A title is named
-    by itself, or by one of its parts (`title_parts`) of two words or more that no other title
-    seen has, whole or within it: "Jordi Alcaraz" names "Misteri d'una forma. Jordi Alcaraz"
-    unless he has a second show among them, and "Aurèlia Muñoz" names neither "Aurèlia Muñoz.
-    Ens" nor "Els Ocells-estels d'Aurèlia Muñoz" when both were seen.
+    """The titles of `seen` the reply names, in the order it first names them. An item named
+    before the reply's list begins stands at its own entry in the list instead, if it has one:
+    "The Standing Garden could replace it", then the day's stops with the garden last. The list
+    begins at the first line that opens with a title set as an entry (`_ENTRY_MARKUP`).
+
+    A title is named by itself, or by one of its parts (`title_parts`) of two words or more that
+    no other title seen has, whole or within it: "Jordi Alcaraz" names "Misteri d'una forma.
+    Jordi Alcaraz" unless he has a second show among them, and "Aurèlia Muñoz" names neither
+    "Aurèlia Muñoz. Ens" nor "Els Ocells-estels d'Aurèlia Muñoz" when both were seen.
 
     An item is named once, under its first title, though the reply may name it by either of its
     titles (GRAF's own and its English one)."""
@@ -494,31 +509,83 @@ def named_items(reply: str, seen: Mapping[str, SeenItem]) -> list[Named]:
         if not in_another_title(part, owner):
             names[part] = owner
 
-    text = f" {title_key(reply)} "
+    # The reply as one key, and where each of its lines, and each entry's title, starts in it.
+    text = " "
+    line_starts: list[int] = []
+    entry_starts: set[int] = set()
+    for line in reply.splitlines():
+        line_starts.append(len(text) - 1)
+        markup = _ENTRY_MARKUP.match(line).group()  # type: ignore[union-attr]  # may be empty
+        if markup.strip():
+            number = normalize_name(markup)  # "1. **Title**": the title starts after the number
+            entry_starts.add(line_starts[-1] + (len(number) + 1 if number else 0))
+        if key := normalize_name(line):
+            text += f"{key} "
     found = {name: spans for name in names if (spans := _spans(name, text))}
 
-    def only_inside_longer_names(name: str) -> bool:
+    def outside_longer_names(name: str) -> list[int]:
         longer = [
             span for other, spans in found.items() if len(other) > len(name) for span in spans
         ]
-        return all(
-            any(outer[0] <= start and end <= outer[1] for outer in longer)
+        return [
+            start
             for start, end in found[name]
-        )
+            if not any(outer[0] <= start and end <= outer[1] for outer in longer)
+        ]
 
-    first_named: dict[str, int] = {}  # counted key -> where the reply first names it, by any name
-    for name, spans in found.items():
-        if not only_inside_longer_names(name):
-            key = names[name]
-            first_named[key] = min(first_named.get(key, spans[0][0]), spans[0][0])
+    mentions: dict[str, list[int]] = {}  # counted key -> where the reply names it, by any name
+    for name in found:
+        if starts := outside_longer_names(name):
+            mentions.setdefault(names[name], []).extend(starts)
+    entries = {
+        key: min(own) for key, starts in mentions.items() if (own := entry_starts & set(starts))
+    }
+    list_start = min(entries.values(), default=0)
+
+    def stands_at(key: str) -> int:
+        first = min(mentions[key])
+        return entries.get(key, first) if first < list_start else first
 
     result = []
-    for counted in sorted(first_named, key=first_named.__getitem__):
+    for counted in sorted(mentions, key=stands_at):
         under = [item for key, its in items.items() if counted_as[key] == counted for item in its]
         ids = tuple(dict.fromkeys(item.id for item in under))
         distances = [item.distance_km for item in under if item.distance_km is not None]
-        result.append(Named(shown[counted], ids, min(distances) if distances else None))
+        # The last line that starts at or before each mention. A blank line starts where the next
+        # one does, so the line with the text is the last.
+        lines = frozenset(bisect_right(line_starts, start) - 1 for start in mentions[counted])
+        result.append(Named(shown[counted], ids, min(distances) if distances else None, lines))
     return result
+
+
+def only_as_host(reply: str, named: Sequence[Named], uses: Iterable[ToolUse]) -> set[str]:
+    """The titles of `named` the reply gives only to say what an event is part of: "Raking the
+    Salt, part of her Salt Memory installation". Every line that names the exhibition also names
+    an event `get_events` said is part of it, and the reply does not give the exhibition's own
+    link, as it would to recommend it."""
+    details = {
+        event["id"]: event
+        for use in uses
+        if use.name == "get_events" and not use.is_error
+        for event in use.parsed()["events"]
+    }
+
+    def linked(item: Named) -> bool:
+        urls = [url for i in item.ids if (url := details.get(i, {}).get("url"))]
+        # The whole link: an event's may begin with its exhibition's.
+        return any(
+            re.search(re.escape(url.rstrip("/")) + r"/?(?![\w/?#&=%-])", reply) for url in urls
+        )
+
+    hosts = set()
+    for item in named:
+        event_lines: set[int] = set()
+        for other in named:
+            if any(details.get(i, {}).get("part_of") in item.ids for i in other.ids):
+                event_lines |= other.lines
+        if item.lines and item.lines <= event_lines and not linked(item):
+            hosts.add(item.title)
+    return hosts
 
 
 def _spans(key: str, text: str) -> list[tuple[int, int]]:
@@ -706,6 +773,7 @@ class Exchange:
     seconds: float  # wall clock, tools included
     named: tuple[Named, ...]
     off: tuple[OffConstraint, ...]
+    off_as_host: tuple[OffConstraint, ...]  # not counted: see `only_as_host`
     itineraries: tuple[dict[str, Any], ...]  # those the reply presents, as the tool gave them
     wrong_links: tuple[str, ...]  # Maps links in the reply that are not the tool's
     failures: tuple[str, ...]
@@ -851,10 +919,12 @@ def report(info: RunInfo, runs: Sequence[ScenarioRun]) -> list[str]:
             "judged exchanges",
         )
     off = Counter(o.constraint for e in exchanges for o in e.off)
+    hosts = sum(len(e.off_as_host) for e in exchanges)
     block(
         "off",
         f"{sum(off.values())} named items off constraint",
         ", ".join(f"{n} {constraint}" for constraint, n in sorted(off.items())),
+        f"{hosts} more not counted, named only as what an event is part of" if hosts else "",
     )
     nearest = [e.in_order for e in exchanges if not e.itineraries and e.in_order is not None]
     as_built = [e.in_order for e in exchanges if e.itineraries and e.in_order is not None]
@@ -956,6 +1026,8 @@ def report(info: RunInfo, runs: Sequence[ScenarioRun]) -> list[str]:
             )
             for item in exchange.off:
                 detail("off", item.constraint, repr(item.title), f"asked: {exchange.constraints}")
+            for item in exchange.off_as_host:
+                detail("host", item.constraint, repr(item.title), "not counted as off constraint")
             for link in exchange.wrong_links:
                 detail("link", f"not the tool's: {link}")
             for failure in exchange.failures:
@@ -1006,6 +1078,11 @@ def transcript(info: RunInfo, runs: Sequence[ScenarioRun]) -> str:
                 "named: " + ("; ".join(n.title for n in exchange.named) or "nothing"),
             ]
             notes += [f"off {o.constraint}: {o.title}" for o in exchange.off]
+            notes += [
+                f"off {o.constraint}, not counted: {o.title}, "
+                "named only as what an event is part of"
+                for o in exchange.off_as_host
+            ]
             if exchange.itineraries and exchange.in_order is False:
                 notes.append("order: not the itinerary's")
             notes += [f"link not the tool's: {link}" for link in exchange.wrong_links]
