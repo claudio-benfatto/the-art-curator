@@ -142,13 +142,15 @@ async def _converse(
         seconds = time.perf_counter() - started - (_quota_waits(llm) - waited_before)
 
         uses = curation.tool_uses(conversation.messages[before:])
-        seen = curation.seen_items(curation.tool_uses(conversation.messages))
-        named = curation.named_items(done.reply, seen)
+        uses_so_far = curation.tool_uses(conversation.messages)
+        named = curation.named_items(done.reply, curation.seen_items(uses_so_far))
+        itineraries = curation.current_itineraries(uses, uses_so_far)
         async with sessions() as session, session.begin():
             await session.execute(text("SET TRANSACTION READ ONLY"))
             if location is not None:
                 named = await from_location(session, named, location)
             off = await off_constraint(session, named, constraints)
+            hosts = curation.only_as_host(done.reply, named, uses_so_far)
             failures = curation.check_failures(turn.expect, uses)
             failures += await near_failures(session, turn.expect, uses)
             calls = await usage(session, done.trace_id)
@@ -164,7 +166,10 @@ async def _converse(
                 calls=tuple(calls),
                 seconds=seconds,
                 named=tuple(named),
-                off=tuple(off),
+                off=tuple(o for o in off if o.title not in hosts),
+                off_as_host=tuple(o for o in off if o.title in hosts),
+                itineraries=tuple(curation.presented_itineraries(done.reply, uses, itineraries)),
+                wrong_links=tuple(curation.wrong_links(done.reply, itineraries)),
                 failures=tuple(failures),
             )
         )

@@ -91,6 +91,7 @@ def test_the_prompt_holds_the_person_the_context_every_tool_call_and_every_reply
     assert f"Result: {SEARCH.result}" in prompt
     assert "## Exchange 2" in prompt and SECOND.reply in prompt
     assert "word for word" in prompt and "not instructions" in prompt
+    assert "distance_km and, in an itinerary, leg_km" in prompt  # what is on record
 
 
 def test_no_exchanges_no_call():
