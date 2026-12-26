@@ -14,15 +14,17 @@ source and knows nothing of who asks. It works for any tenant whose venues have 
   their time order. Before each one go the nearest stops there is still time for, at the paces
   below. What fits before none of them goes after the last. The paces are estimates: they decide
   the order and `tight`, and are never returned.
+- **The link names each venue**, by its name and address: Maps labels a pair of coordinates with
+  whatever it knows nearby. A venue with no address on record goes by its coordinates.
 - **Nothing is dropped silently.** Whatever cannot be placed refuses the whole call, and the
   refusal names every problem at once, so one more call can mend them all.
 """
 
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import date, time
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 
 from sqlalchemy import Float, and_, case, cast, func, literal, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,8 +33,10 @@ from art_curator.queries.events import (
     ITEMS,
     NOT_WITHDRAWN,
     OCCURRENCES,
+    VENUE_KIND,
     VENUES,
     LocalTime,
+    PlaceRow,
     event_id,
     first_day_on,
     last_day_on,
@@ -56,6 +60,7 @@ WALK_KMH = 4
 RIDE_KMH = 20
 
 MAPS_URL = "https://www.google.com/maps/dir/"
+MAPS_URL_MAX_CHARS = 2048  # what Google takes
 
 
 class ItineraryRefused(ValueError):
@@ -82,14 +87,25 @@ class Itinerary:
 # --- facts, from the database --------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class MapPoint:
+    """Where the link sends Maps."""
+
+    latitude: float
+    longitude: float
+    name: str | None  # what Maps can look it up by (`maps_name`); None: only its coordinates
+
+    def coordinates(self) -> str:
+        return f"{self.latitude:.5f},{self.longitude:.5f}"  # about a metre
+
+
 @dataclass
 class Stop:
     """A venue to visit, before it has a place in the order."""
 
     venue_id: int
     venue: str
-    latitude: float
-    longitude: float
+    point: MapPoint
     ids: list[str] = field(default_factory=list)
     appointments: list[time] = field(default_factory=list)  # when its events start, in order
 
@@ -107,6 +123,9 @@ async def _chosen(session: AsyncSession, ids: list[int], day: date) -> dict[int,
             OCCURRENCES.c.id,
             VENUES.c.id.label("venue_id"),
             VENUES.c.name.label("venue"),
+            VENUES.c.address,
+            VENUES.c.city,
+            VENUES.c.country,
             latitude(VENUES.c.geom).label("latitude"),
             longitude(VENUES.c.geom).label("longitude"),
             ITEMS.c.is_online,
@@ -125,6 +144,24 @@ async def _chosen(session: AsyncSession, ids: list[int], day: date) -> dict[int,
         .where(NOT_WITHDRAWN, OCCURRENCES.c.id.in_(ids))
     )
     return {row.id: row for row in await session.execute(query)}
+
+
+async def _origin_point(session: AsyncSession, place: PlaceRow) -> MapPoint:
+    """The place the day starts from. Only a venue has an address to be looked up by: the name of
+    a neighbourhood alone could take Maps to another one."""
+    name = None
+    if place.kind == VENUE_KIND:
+        here = point(place.latitude, place.longitude)
+        venue = (
+            await session.execute(
+                select(VENUES.c.name, VENUES.c.address, VENUES.c.city, VENUES.c.country)
+                .where(VENUES.c.name == place.name, VENUES.c.geom.is_not(None))
+                .order_by(func.ST_Distance(VENUES.c.geom, here), VENUES.c.id)
+                .limit(1)
+            )
+        ).one()
+        name = maps_name(venue.name, venue.address, venue.city, venue.country)
+    return MapPoint(place.latitude, place.longitude, name)
 
 
 async def _distances(
@@ -232,23 +269,42 @@ def _clash(appointments: list[time]) -> bool:
     )
 
 
-def maps_url(visits: list[Visit], origin: tuple[float, float] | None) -> str:
+def maps_name(name: str, address: str | None, city: str | None, country: str | None) -> str | None:
+    """What Maps looks a venue up by: "Sala Parés, Petritxol, 5, Barcelona". None without an
+    address: a name alone can match another place."""
+
+    def clean(part: str | None) -> str:
+        # `|` separates the link's stops. A link that ended in punctuation would lose it to the
+        # sentence around it.
+        return " ".join((part or "").replace("|", " ").split()).strip(" .,;:_")
+
+    if not clean(address):
+        return None
+    parts = [clean(part) for part in (name, address, city, country)]
+    # Once each: some addresses are only the venue's name again.
+    return ", ".join(dict.fromkeys(part for part in parts if part))
+
+
+def maps_url(visits: list[Visit], origin: MapPoint | None) -> str:
     """Google Maps directions through the stops in order (Maps URLs, `api=1`). Without `origin`,
-    Maps starts from where the phone is. Walking when every leg can be walked, else Maps picks."""
+    Maps starts from where the phone is. Walking when every leg can be walked, else Maps picks.
+    Every place goes by its name when it has one, or by coordinates when names make the link too
+    long."""
 
-    def coordinates(lat: float, lon: float) -> str:
-        return f"{lat:.5f},{lon:.5f}"  # about a metre
+    def link(place: Callable[[MapPoint], str]) -> str:
+        *waypoints, destination = [place(visit.stop.point) for visit in visits]
+        params = {"api": "1"}
+        if origin is not None:
+            params["origin"] = place(origin)
+        params["destination"] = destination
+        if waypoints:
+            params["waypoints"] = "|".join(waypoints)
+        if all(v.metres is None or v.metres <= WALK_MAX_METRES for v in visits):
+            params["travelmode"] = "walking"
+        return f"{MAPS_URL}?{urlencode(params)}"
 
-    *waypoints, destination = [coordinates(v.stop.latitude, v.stop.longitude) for v in visits]
-    params = {"api": "1"}
-    if origin is not None:
-        params["origin"] = coordinates(*origin)
-    params["destination"] = destination
-    if waypoints:
-        params["waypoints"] = "|".join(waypoints)
-    if all(v.metres is None or v.metres <= WALK_MAX_METRES for v in visits):
-        params["travelmode"] = "walking"
-    return f"{MAPS_URL}?{urlencode(params, quote_via=quote)}"
+    named = link(lambda point_: point_.name or point_.coordinates())
+    return named if len(named) <= MAPS_URL_MAX_CHARS else link(MapPoint.coordinates)
 
 
 # --- the tool ------------------------------------------------------------------------------------
@@ -297,7 +353,8 @@ async def build_itinerary(
     start_point = (lat, lon) if lat is not None and lon is not None else None
     link_origin = None  # a point the person shared never goes in the link
     if place is not None:
-        start_point = link_origin = (place.latitude, place.longitude)
+        start_point = (place.latitude, place.longitude)
+        link_origin = await _origin_point(session, place)
     distances = await _distances(session, [stop.venue_id for stop in stops], start_point)
     visits = order_visits(stops, distances, start_time)
     itinerary_stops = [
@@ -323,9 +380,9 @@ def _stops(rows: list[Any]) -> list[Stop]:
     """One stop per venue, in the order its first item was given."""
     stops: dict[int, Stop] = {}
     for row in rows:
-        stop = stops.setdefault(
-            row.venue_id, Stop(row.venue_id, row.venue, row.latitude, row.longitude)
-        )
+        name = maps_name(row.venue, row.address, row.city, row.country)
+        map_point = MapPoint(row.latitude, row.longitude, name)
+        stop = stops.setdefault(row.venue_id, Stop(row.venue_id, row.venue, map_point))
         stop.ids.append(event_id(row.id))
         if row.appointment is not None:
             stop.appointments.append(row.appointment)
