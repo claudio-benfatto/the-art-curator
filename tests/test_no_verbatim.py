@@ -751,11 +751,16 @@ def _searched_ids(url) -> list[str]:
     return ids
 
 
-def _mcp_calls(url) -> dict[str, list[tuple[str, dict]]]:
-    ids = {
+def _hydrated_and_visited(url) -> dict[str, list[str]]:
+    """The ids each tool that takes them is called with, known once the corpus is loaded."""
+    return {
         "get_events": _searched_ids(url),
         "build_itinerary": [event_id(url, "Prova U"), event_id(url, "Nit Oberta")],
     }
+
+
+def _mcp_calls(url) -> dict[str, list[tuple[str, dict]]]:
+    ids = _hydrated_and_visited(url)
     core = [(n, {**a, "ids": ids[n]} if n in ids else a) for n, a in MCP_CALLS.items()]
     return {"core": core, "graf": list(GRAF_MCP_CALLS.items())}
 
@@ -791,7 +796,9 @@ def test_no_mcp_tool_returns_page_text(corpus_db):
 # `test_every_agent_tool_is_scanned` until it is added here or to WRITE_ONLY_TOOLS.
 AGENT_CALLS: dict[str, dict] = {
     "search_events": YEAR,
-    "get_events": {},  # the ids the search lists, as in MCP_CALLS
+    # The ids as in MCP_CALLS: what the search lists, then the show and the opening.
+    "get_events": {},
+    "build_itinerary": MCP_CALLS["build_itinerary"],
 }
 # Tools that read nothing: `remember` returns the id it wrote and the id it was given.
 WRITE_ONLY_TOOLS = {"remember"}
@@ -802,8 +809,8 @@ def test_every_agent_tool_is_scanned():
 
 
 def test_no_agent_tool_returns_page_text(corpus_db):
-    ids = _searched_ids(corpus_db)
-    calls = [(n, {"ids": ids} if n == "get_events" else a) for n, a in AGENT_CALLS.items()]
+    ids = _hydrated_and_visited(corpus_db)
+    calls = [(n, {**a, "ids": ids[n]} if n in ids else a) for n, a in AGENT_CALLS.items()]
 
     async def main() -> list[ToolResult]:
         engine = create_async_engine(corpus_db)
@@ -813,12 +820,15 @@ def test_no_agent_tool_returns_page_text(corpus_db):
         finally:
             await engine.dispose()
 
-    for name, result in zip(AGENT_CALLS, asyncio.run(main()), strict=True):
+    results = dict(zip(AGENT_CALLS, asyncio.run(main()), strict=True))
+    for name, result in results.items():
         assert not result.is_error, f"{name}: {result.content}"
         assert PAGE_MARKER not in result.content, f"{name} returned a page's text"
         assert LINK_MARKER not in result.content, f"{name} returned a page's link text"
-    # Not vacuous: the listing's items came back, by their facts and our summaries.
-    assert '"source_url":"' + LISTING_URL in result.content
+    # Not vacuous: the listing's items came back, by their facts and our summaries, and its show
+    # is a stop of the itinerary.
+    assert '"source_url":"' + LISTING_URL in results["get_events"].content
+    assert ids["build_itinerary"][0] in results["build_itinerary"].content
 
 
 # --- Embeddings: only our own text becomes a vector ----------------------------------------------

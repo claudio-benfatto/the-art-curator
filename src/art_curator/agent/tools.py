@@ -7,15 +7,17 @@ model, not a guarantee. An input that fails validation, names no tool, or that t
 model can read and correct, never as an exception out of the loop.
 
 `search_events` and `get_events` are thin wrappers over `queries/events.py`, which does every date
-and distance in SQL (CLAUDE.md § 8). Results are compact JSON of the query's own rows: facts,
-titles and our summaries, never a page's text (CLAUDE.md § 1). `remember` is the one tool that
-writes: a fact about the user it is bound to (`agent/profile.py`).
+and distance in SQL (CLAUDE.md § 8), and `build_itinerary` over `queries/itinerary.py`, which puts
+the chosen stops in order, with when to be at each and a Google Maps link for the way there.
+Results are compact JSON of the query's own rows: facts, titles and our summaries, never a page's
+text (CLAUDE.md § 1). `remember` is the one tool that writes: a fact about the user it is bound to
+(`agent/profile.py`).
 
-The model never gives `search_events` a point: one it made up would be the distance arithmetic
-§ 8 forbids. `near_me` asks the tool to measure from the point the person's client shared, which
-the tool reads server-side (`agent/location.py`) and passes to the query as `lat`/`lon`; the model
-never sees the coordinates. It is always offered, shared point or not, so the tool schemas stay
-fixed for the whole conversation and the cache holds (CLAUDE.md § 6).
+The model never gives a tool a point: one it made up would be the distance arithmetic § 8 forbids.
+`near_me`, on `search_events` and `build_itinerary`, asks the tool to measure from the point the
+person's client shared, which the tool reads server-side (`agent/location.py`) and passes to the
+query as `lat`/`lon`; the model never sees the coordinates. It is always offered, shared point or
+not, so the tool schemas stay fixed for the whole conversation and the cache holds (CLAUDE.md § 6).
 
 `query` on `search_events` is semantic ranking (PLAN.md § 8, P3), offered only when the tools are
 given a `QueryEmbedder`: the deployment set `EMBED_MODEL`, or an eval arm asked for it. Without one
@@ -46,6 +48,8 @@ from art_curator.llm.client import LlmClient
 from art_curator.llm.spec import ModelSpec
 from art_curator.llm.tools import flat_schema, validation_feedback
 from art_curator.queries import events as q
+from art_curator.queries import itinerary
+from art_curator.queries.travel import TRAVEL_TIMES, TravelTimes
 from art_curator.tenant import Tenant
 
 EventId = Annotated[str, Field(pattern=q.EVENT_ID_PATTERN)]
@@ -105,6 +109,30 @@ class GetEventsInput(BaseModel):
     )
 
 
+class BuildItineraryInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[EventId] = Field(
+        min_length=1,
+        max_length=itinerary.MAX_IDS,
+        description=f"What to see that day, as ids from search_events: up to {itinerary.MAX_IDS}, "
+        f"at no more than {itinerary.MAX_STOPS} venues between them.",
+    )
+    day: date = Field(description="The day of the visit, YYYY-MM-DD, from the calendar.")
+    near: str | None = Field(
+        default=None,
+        min_length=1,
+        # As in SearchEventsInput: the model is sent `near_description(tenant)`.
+        description="Where the user will be, as they named it.",
+    )
+    near_me: bool = Field(
+        default=False,
+        description="Start from where the person is, the location they shared in this "
+        "conversation, instead of from a named place. Not with `near`.",
+    )
+    start_time: q.LocalTime = Field(description="When they set out, HH:MM.")
+
+
 class RememberInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -152,23 +180,33 @@ def query_embedder(llm: LlmClient, embed_model: ModelSpec | None) -> QueryEmbedd
 
 @dataclass(frozen=True)
 class ToolContext:
-    """What a tool runs for: the user it is bound to, and the embedder, if there is one."""
+    """What a tool runs for: the user it is bound to, where their tenant's travel times come
+    from, and the embedder, if there is one."""
 
     user_id: int
+    travel_times: TravelTimes
     embedder: QueryEmbedder | None = None
+
+
+async def _shared_point(
+    session: AsyncSession, context: ToolContext, args: SearchEventsInput | BuildItineraryInput
+) -> dict[str, float]:
+    """The `lat` and `lon` a call with `near_me` measures from; nothing for any other call."""
+    if not args.near_me:
+        return {}
+    if args.near is not None:
+        raise ValueError("Pass `near` or near_me, not both.")
+    point = await location.shared_point(session, context.user_id)
+    if point is None:
+        raise location.NoLocation()
+    return {"lat": point.lat, "lon": point.lon}
 
 
 async def _search_events(
     session: AsyncSession, context: ToolContext, args: SearchEventsInput
 ) -> dict[str, Any]:
-    arguments = args.model_dump()
-    if arguments.pop("near_me"):
-        if args.near is not None:
-            raise ValueError("Pass `near` or near_me, not both.")
-        point = await location.shared_point(session, context.user_id)
-        if point is None:
-            raise location.NoLocation()
-        arguments |= {"lat": point.lat, "lon": point.lon}
+    arguments = args.model_dump(exclude={"near_me"})
+    arguments |= await _shared_point(session, context, args)
     text = arguments.pop("query", None)
     if text is not None and context.embedder is not None:
         arguments["query"] = await context.embedder(text)
@@ -186,6 +224,15 @@ async def _get_events(
         "events": [asdict(detail) for detail in found],
         "not_found": [i for i in dict.fromkeys(asked) if i not in returned],
     }
+
+
+async def _build_itinerary(
+    session: AsyncSession, context: ToolContext, args: BuildItineraryInput
+) -> dict[str, Any]:
+    arguments = args.model_dump(exclude={"near_me"})
+    arguments |= await _shared_point(session, context, args)
+    built = await itinerary.build_itinerary(session, **arguments, travel_times=context.travel_times)
+    return asdict(built)
 
 
 async def _remember(
@@ -217,8 +264,8 @@ class Tool:
 
 
 def near_description(tenant: Tenant) -> str:
-    """How `search_events`' `near` is described to the model: in the words the tenant's people
-    use for a place."""
+    """How a tool's `near` is described to the model: in the words the tenant's people use for a
+    place."""
     within = tenant.places.within_example
     example = f" ('{within}')" if within is not None else ""
     return (
@@ -252,6 +299,22 @@ TOOLS = (
         "are listed in `not_found`.",
         GetEventsInput,
         _get_events,
+    ),
+    Tool(
+        "build_itinerary",
+        "One day's visit from the ids you chose: a stop per venue, in the order to go (nearest "
+        "first, each timed event kept to its time). Each stop: venue, ids, arrive and stay_minutes "
+        "(suggested; arrive is null past midnight), fixed_at (when its event starts; null: any "
+        "time that day), tight (true: little time to make its event), leg (the way from the stop "
+        "before, or from where the day starts; null: the day starts here) and directions_url "
+        "(that way in Google Maps, with live public transport times; null: they are already "
+        "there). A leg: walk_km and walk_minutes, both estimates, transit_minutes (null: not "
+        "known) and planned_by (`walk` or `transit`: which one arrive allows for). `near` in the "
+        "result is the place the name was taken to mean; without `near` or near_me the day starts "
+        "at one of the stops. An id that cannot be visited that day is an error that says why, "
+        "for every such id at once.",
+        BuildItineraryInput,
+        _build_itinerary,
     ),
     Tool(
         "remember",
@@ -319,7 +382,7 @@ class CuratorTools:
         embedder: QueryEmbedder | None = None,
     ) -> None:
         self._sessionmaker = sessionmaker
-        self._context = ToolContext(user_id, embedder)
+        self._context = ToolContext(user_id, TRAVEL_TIMES[tenant.travel_times], embedder)
         tools = TOOLS if embedder is None else RANKED_TOOLS
         self._tools = {tool.name: tool for tool in tools}
         self.definitions = tool_definitions(tenant, ranked=embedder is not None)
@@ -338,5 +401,5 @@ class CuratorTools:
                 if not tool.writes:
                     await session.execute(text("SET TRANSACTION READ ONLY"))
                 return ToolResult(to_json(await tool.run(session, self._context, args)))
-        except ValueError as exc:  # refusals: UnresolvedPlace, UnknownFact, RankingUnavailable…
+        except ValueError as exc:  # refusals: UnresolvedPlace, ItineraryRefused, UnknownFact…
             return ToolResult(str(exc), True)

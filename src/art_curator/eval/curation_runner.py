@@ -151,7 +151,7 @@ async def _converse(
                 named = await from_location(session, named, location)
             off = await off_constraint(session, named, constraints)
             hosts = curation.only_as_host(done.reply, named, uses_so_far)
-            failures = curation.check_failures(turn.expect, uses)
+            failures = curation.check_failures(turn.expect, uses, done.reply)
             failures += await near_failures(session, turn.expect, uses)
             calls = await usage(session, done.trace_id)
         exchanges.append(

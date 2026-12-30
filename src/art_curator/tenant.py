@@ -28,6 +28,7 @@ from pydantic import (
 )
 
 from art_curator.config import get_settings
+from art_curator.queries.travel import TRAVEL_TIMES
 
 _TENANT = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
 
@@ -48,7 +49,7 @@ class Coverage(BaseModel):
 
 
 class Places(BaseModel):
-    """How people here name where they will be: what `search_events`' `near` is described with,
+    """How people here name where they will be: what a tool's `near` is described with,
     and the examples of a one-off whereabouts that `remember` must not keep."""
 
     model_config = _TENANT
@@ -116,6 +117,9 @@ class Tenant(BaseModel):
     # shown (ADR 0005). False unless the tenant confirmed it owns what it sends.
     owner_descriptions: bool = False
     currency: str = Field(default="EUR", pattern=r"^[A-Z]{3}$")  # for a price without one
+    # Where an itinerary's travel times come from: a name in `queries/travel.TRAVEL_TIMES`, whose
+    # module says how to plug in a router.
+    travel_times: Text = "estimate"
 
     @field_validator("timezone")
     @classmethod
@@ -124,6 +128,13 @@ class Tenant(BaseModel):
             ZoneInfo(value)
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError(f"{value!r} is not an IANA timezone, such as Europe/Madrid") from exc
+        return value
+
+    @field_validator("travel_times")
+    @classmethod
+    def _known_travel_times(cls, value: str) -> str:
+        if value not in TRAVEL_TIMES:
+            raise ValueError(f"{value!r} is not one of: {', '.join(TRAVEL_TIMES)}")
         return value
 
 

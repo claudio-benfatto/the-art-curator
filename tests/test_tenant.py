@@ -1,7 +1,7 @@
 """The tenant config (`tenant.py`, ADR 0004) and what is rendered from it: the system prompt and
-the tool definitions. Catalunya's file must render the P3/P4 curator's text byte for byte, captured
-in `tests/snapshots/catalunya/` before PR 47 moved that text into `tenants/catalunya.yaml`: a
-change to either is a change to what the model is sent, and to its cache prefix (CLAUDE.md § 6).
+the tool definitions. What Catalunya's file renders is kept byte for byte in
+`tests/snapshots/catalunya/`, last changed for `build_itinerary` (P6, PR 52): a change to it is a
+change to what the model is sent, and to its cache prefix (CLAUDE.md § 6).
 No database, no model."""
 
 import asyncio
@@ -23,6 +23,7 @@ from tests.tenants import CATALUNYA, CATALUNYA_FILE, HARBOUR, HARBOUR_FILE
 from tests.test_agent import CHAT_SPEC, NOBODY, NoDatabase, text
 
 SNAPSHOTS = Path(__file__).resolve().parent / "snapshots" / "catalunya"
+EXAMPLE = load_tenant(Path(__file__).resolve().parents[1] / "examples" / "tenant.yaml")
 # What only Catalunya's text says: none of it may reach another tenant's curator.
 CATALUNYA_WORDS = ("Catalunya", "Barcelona", "GRAF", "Poblenou", "MACBA", "barri", "Canyelles")
 
@@ -34,14 +35,14 @@ def _definitions_json(tenant: Tenant, *, ranked: bool) -> bytes:
 # --- Catalunya, byte for byte --------------------------------------------------------------------
 
 
-def test_catalunya_renders_the_p3_system_prompt_byte_for_byte():
+def test_catalunya_renders_the_system_prompt_byte_for_byte():
     assert system_prompt(CATALUNYA) == (SNAPSHOTS / "system_prompt.txt").read_text("utf-8")
 
 
 @pytest.mark.parametrize(
     ("ranked", "snapshot"), [(False, "tools.json"), (True, "ranked_tools.json")]
 )
-def test_catalunya_renders_the_p3_tool_definitions_byte_for_byte(ranked, snapshot):
+def test_catalunya_renders_the_tool_definitions_byte_for_byte(ranked, snapshot):
     """Key order included: the request is the bytes the cache matches on."""
     assert _definitions_json(CATALUNYA, ranked=ranked) == (SNAPSHOTS / snapshot).read_bytes()
 
@@ -100,6 +101,26 @@ def test_a_second_tenant_renders_its_own_tools():
             assert mine_schema == pydantic_core.to_json(catalan.parameters_json_schema)
 
 
+@pytest.mark.parametrize("tenant", [CATALUNYA, HARBOUR, EXAMPLE], ids=lambda t: t.region)
+def test_every_tenant_gets_the_itinerary_and_its_rules(tenant):
+    """The tool needs only venues with points, so no tenant's file turns it on (P6)."""
+    prompt = system_prompt(tenant)
+    definitions = {d.name: d for d in tool_definitions(tenant)}
+    build = definitions["build_itinerary"]
+
+    assert "- build_itinerary turns the shows you chose for one day into a visit" in prompt
+    assert "Never call it unasked." in prompt
+    assert (
+        "- When you built an itinerary, the reply is that itinerary: its stops in its order"
+        in prompt
+    )
+    near = build.parameters_json_schema["properties"]["near"]
+    assert near["description"] == near_description(tenant)
+    if tenant is not CATALUNYA:
+        sent = prompt + _definitions_json(tenant, ranked=False).decode()
+        assert [word for word in CATALUNYA_WORDS if word in sent] == []
+
+
 def test_the_curator_is_sent_its_tenants_prompt_and_tools():
     stub = ChatStub()
     stub.reply(content=[text("Hello.")])
@@ -145,6 +166,7 @@ def test_the_safe_defaults():
     del loose["owner_descriptions"], loose["currency"]
     tenant = Tenant.model_validate(loose)
     assert (tenant.owner_descriptions, tenant.currency) == (False, "EUR")
+    assert tenant.travel_times == "estimate"
     assert (HARBOUR.owner_descriptions, HARBOUR.currency) == (True, "CAD")
     # Commands a tenant does not describe keep the default words.
     assert HARBOUR.branding.commands.new == "Begin again"
@@ -156,6 +178,7 @@ def test_the_safe_defaults():
     [
         ({"timezone": "Europe/Barcelona"}, "not an IANA timezone"),
         ({"currency": "euros"}, "currency"),
+        ({"travel_times": "my-router"}, "'my-router' is not one of: estimate"),
         ({"languages": []}, "languages"),
         ({"languages": ["english"]}, "languages"),
         ({"owner": "someone"}, "Extra inputs are not permitted"),

@@ -116,7 +116,7 @@ One deployment serves one organisation: its own database, API and bot (ADR 0004)
    CURATOR_API_URL=http://127.0.0.1:8010
    ```
 
-2. **Its tenant file.** Set `TENANT_CONFIG=examples/tenant.yaml`. For a real tenant, copy that file into `tenants/` and edit it there: its comments say what each field does, and the image holds only `tenants/` and the example. `owner_descriptions: true` lets the tenant's own texts be stored and quoted. Set it only once the tenant has confirmed that it owns what it sends (ADR 0005).
+2. **Its tenant file.** Set `TENANT_CONFIG=examples/tenant.yaml`. For a real tenant, copy that file into `tenants/` and edit it there: its comments say what each field does, and the image holds only `tenants/` and the example. `owner_descriptions: true` lets the tenant's own texts be stored and quoted. Set it only once the tenant has confirmed that it owns what it sends (ADR 0005). `travel_times` says where an itinerary's travel times come from: `estimate` calls no service, and `src/art_curator/queries/travel.py` says how to plug in a router.
 
 3. **Its keys.** Make one with `uv run python -m art_curator.cli api-key NAME` for each of `ops`, `cli`, `telegram` and `crm`, and put the four entries in `API_CLIENT_KEYS`. `crm` stands for whatever sends the data: name it in `INGEST_CLIENTS=crm`, since only the clients listed there may load. Its key goes to that pipeline and nowhere in this `.env`.
 
@@ -139,7 +139,7 @@ One deployment serves one organisation: its own database, API and bot (ADR 0004)
 
    - **Read `report.errors` even after a 200.** It names each item left out because its venue or parent is not loaded. The rest was committed.
    - A **422** wrote nothing: the batch does not parse, and `detail` says where, or it carries owner text this tenant does not take. A **403** is a key that is not in `INGEST_CLIENTS`.
-   - **Give every venue its `latitude` and `longitude`, and its `address`.** Itineraries and `near` need the point, and nothing here geocodes an address. An itinerary's Google Maps link finds the venue by name and address: without one, Maps labels the stop with whatever is nearby. `report.venues_without_point` names the venues without: what is on there is still found and recommended, but never put in an itinerary.
+   - **Give every venue its `latitude` and `longitude`, and its `address`.** Itineraries and `near` need the point, and nothing here geocodes an address. An itinerary's Google Maps links find the venue by name and address: without one, Maps labels the stop with whatever is nearby. `report.venues_without_point` names the venues without: what is on there is still found and recommended, but never put in an itinerary.
    - `mode: snapshot` means "this is everything the source has": what it leaves out is withdrawn. `upsert` only adds and changes.
    - With `EMBED_MODEL` set, what changed is embedded after the answer, paced to `REQUESTS_PER_MINUTE`.
 

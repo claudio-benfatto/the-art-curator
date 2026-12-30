@@ -52,7 +52,7 @@ from art_curator.llm import curation_judge
 from art_curator.llm.client import db_recorder
 from art_curator.llm.curation_judge import ToolUse, Verdict
 from art_curator.llm.spec import ModelSpec
-from art_curator.queries.itinerary import Itinerary, ItineraryStop
+from art_curator.queries.itinerary import Itinerary, ItineraryStop, Leg
 from tests.corpus import event_id, fill
 from tests.db import alembic_config, run_sql
 from tests.llm_stub import StubLlm
@@ -430,6 +430,18 @@ def test_order_is_nearest_first_among_items_with_a_distance():
 GARDEN = seen(("e:2", "Rope, Rust, Rain", 0.2), ("e:4", "Small Kilns", 2.2), ("e:6", "Garden", 4.7))
 
 
+def test_a_title_in_a_links_address_is_not_named():
+    # The 2026-12-26 run: a guided tour's link counted the exhibition as off constraint.
+    tours = "Visites comentades a Rita Puig i Joan Vila. Presoners"
+    items = seen(("e:1", tours, 1.0), ("e:2", "Rita Puig i Joan Vila", 1.0))
+    link = "https://a.example/visites-a-presoners-de-rita-puig-i-joan-vila/"
+
+    for reply in (f"**{tours}**\n[a.example]({link})", f"**{tours}**\n{link}"):
+        assert [n.title for n in curation.named_items(reply, items)] == [tours]
+    both = f"**{tours}**\n\n[Rita Puig i Joan Vila]({link})"  # the link's text still names
+    assert [n.ids for n in curation.named_items(both, items)] == [("e:1",), ("e:2",)]
+
+
 @pytest.mark.parametrize(
     "listed",
     [
@@ -437,6 +449,9 @@ GARDEN = seen(("e:2", "Rope, Rust, Rain", 0.2), ("e:4", "Small Kilns", 2.2), ("e
         "1. Rope, Rust, Rain\n2. Small Kilns\n3. Garden",
         "- [Rope, Rust, Rain](https://a.example)\n- **Small Kilns**\n- *Garden*",
         "### Rope, Rust, Rain\nFree.\n### Small Kilns\nFree.\n### Garden\nFree.",
+        # The letters of an itinerary's stops, inside the bold or outside it.
+        "**A. Rope, Rust, Rain**, first\n\n**B. Small Kilns**, free\n\n**C. Garden**, last",
+        "A. **Rope, Rust, Rain**, first\n\nB. **Small Kilns**, free\n\nC. [Garden](https://a.example)",
     ],
 )
 def test_an_item_introduced_before_the_list_stands_at_its_entry_in_it(listed):
@@ -586,24 +601,31 @@ def test_search_origins_are_where_successful_searches_measured_from():
 # --- itineraries ---------------------------------------------------------------------------------
 
 LINK = (
-    "https://www.google.com/maps/dir/?api=1&destination=54.46680%2C-0.29490"
-    "&waypoints=54.45060%2C-0.29880%7C54.44040%2C-0.32910&travelmode=walking"
+    "https://www.google.com/maps/dir/?api=1&origin=54.45060%2C-0.29880"
+    "&destination=The+Lamp+Room%2C+North+Pier%2C+Quillhaven&travelmode=transit"
 )
-OTHER_LINK = "https://www.google.com/maps/dir/?api=1&destination=54.42030%2C-0.34940"
+OTHER_LINK = LINK.replace("The+Lamp+Room%2C+North+Pier", "The+Glasshouse")
 REFUSED_ITINERARY = ToolUse("build_itinerary", {"ids": ["e:9"]}, "e:9 is not on record.", True)
 
 
 def itinerary(*stops: tuple[str, ...], link: str = LINK) -> ToolUse:
     """A `build_itinerary` call whose stops hold these ids, with the result as the query module
-    shapes it."""
+    shapes it: `link` is the way to the last stop, and the others are where they already are."""
     result = Itinerary(
         near=None,
         stops=[
-            ItineraryStop(f"Venue {n}", list(ids), time(14) if n == 2 else None, 0.5, False)
+            ItineraryStop(
+                venue=f"Venue {n}",
+                ids=list(ids),
+                arrive=time(12 + n),
+                stay_minutes=45,
+                fixed_at=time(14) if n == 2 else None,
+                tight=False,
+                leg=Leg(0.6, 10, None, "walk") if n > 1 else None,
+                directions_url=link if n == len(stops) else None,
+            )
             for n, ids in enumerate(stops, start=1)
         ],
-        total_km=1.5,
-        maps_url=link,
     )
     return ToolUse("build_itinerary", {"day": "2026-11-07"}, to_json(asdict(result)), False)
 
@@ -635,8 +657,8 @@ def test_the_tools_link_is_found_however_the_reply_sets_it(written):
 @pytest.mark.parametrize(
     "altered",
     [
-        LINK.replace("%2C", ",").replace("%7C", "|"),
-        LINK.replace("&travelmode=walking", ""),
+        LINK.replace("%2C", ","),
+        LINK.replace("&travelmode=transit", ""),
         LINK.replace("54.45060", "54.45061"),
         LINK.replace("&", "&amp;"),
         LINK.removeprefix("https://"),
@@ -679,6 +701,42 @@ def test_a_reply_presents_the_itineraries_it_links_or_else_the_last_one_built():
     assert presented("No link.", uses) == [sunday.parsed()]
     assert presented(f"As before: {LINK}", []) == [saturday.parsed()]
     assert presented("It starts at two.", []) == []
+
+
+def test_a_link_two_itineraries_share_is_the_later_ones():
+    first, second = itinerary(("e:1",), ("e:2",)), itinerary(("e:3",), ("e:2",))
+    built = curation.built_itineraries([first, second])
+
+    assert curation.presented_itineraries(LINK, [], built) == [second.parsed()]
+
+
+def test_a_link_left_out_is_missing():
+    built = [itinerary(("e:1",), ("e:2",)).parsed()]
+
+    assert curation.missing_links(f"There: {LINK}", built) == []
+    assert curation.missing_links("Two stops.", built) == [LINK]
+    assert curation.missing_links("Two stops.", []) == []
+
+
+@pytest.mark.parametrize(
+    ("reply", "offers"),
+    [
+        ("Two shows.\n\nShall I turn these into an itinerary? When would you start?", True),
+        ("Dues.\n\nVols que en faci un itinerari? A quina hora sortiríeu?", True),
+        ("Dos.\n\n¿Quieres que te prepare la ruta?\n", True),
+        ("Shall I make an itinerary?\n\nIt closes on Sunday.", False),  # not how it closes
+        ("Two shows.\n\nWhere will you be?", False),
+        ("Here is your itinerary.", False),
+        ("", False),
+    ],
+)
+def test_an_offer_is_a_closing_question_that_names_an_itinerary(reply, offers):
+    must, must_not = Expect(offers_itinerary=True), Expect(offers_itinerary=False)
+
+    assert curation.offers_itinerary(reply) is offers
+    assert (curation.check_failures(must, [], reply) == []) is offers
+    assert (curation.check_failures(must_not, [], reply) == []) is not offers
+    assert curation.checks_made(must) == curation.checks_made(must_not) == 1
 
 
 def test_the_order_is_the_itinerarys_when_the_reply_presents_one():
@@ -826,12 +884,13 @@ def test_the_report_counts_itineraries_apart_from_nearest_first():
     assert good.in_order is True and bad.in_order is False
     text = "\n".join(curation.report(INFO, [run(exchange(), good, bad)]))
     assert "nearest first in 100% (1/1)   in the itinerary's order in 50% (1/2)" in text
-    assert "built in 2 exchanges   2 Maps links in replies, 1 of them not the tool's" in text
+    assert "built in 2 exchanges   offered in 0   2 Maps links in replies, 1 of them not" in text
+    assert "1 of an itinerary's links left out" in text  # the altered one's
     assert "1 at the cap of 4" in text
     assert "not in the itinerary's order" in text and f"not the tool's: {altered}" in text
 
     page = curation.transcript(INFO, [run(good, bad)])
-    assert "→ Venue 1 (e:1) → Venue 2 (e:2), 1.5 km" in page
+    assert "→ 13:00 Venue 1 (e:1) → 14:00 Venue 2 (e:2), 0.6 km by walk" in page
     assert page.count("order: not the itinerary's") == 1
     assert page.count(f"link not the tool's: {altered}") == 1
 

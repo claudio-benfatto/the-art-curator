@@ -195,8 +195,9 @@ this exchange and the ones before it do not support. Look for:
 end is a Saturday's date closes on that Saturday, whatever the reply says;
 - what an artist or work is like, when no result says so: the curator may only say what its \
 records say, so a fact known from elsewhere is unsupported even if it is true;
-- a distance, walking time or direction that no result gives. The only distances on record are \
-distance_km and, in an itinerary, leg_km (from the stop before) and total_km.
+- a distance, a travel time or a time to arrive or leave that no result gives. The only ones on \
+record are distance_km and, in an itinerary, start_time, each stop's arrive and stay_minutes, and \
+its leg's walk_km, walk_minutes and transit_minutes (from the stop before).
 A paraphrase or translation of a record's summary or facts is supported. Advice that claims no \
 fact ("worth an hour", "go early if you can") is not a claim.
 

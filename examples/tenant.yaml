@@ -57,3 +57,8 @@ branding:
 # stored (ADR 0005). Left out, it is false, and a batch with an `owner` description is refused.
 owner_descriptions: true
 currency: GBP  # ISO 4217, for a price that names none
+
+# Where an itinerary's travel times come from. `estimate`, the default, works them out from the
+# straight line and calls no service. To use a router of yours, see
+# src/art_curator/queries/travel.py.
+travel_times: estimate

@@ -36,15 +36,15 @@ Per exchange (one user turn and the curator's reply):
 - **Links**: every Google Maps link in the reply must be one `build_itinerary` returned, character
   for character: this turn's, or an earlier turn's when this one built none.
 - **Checks**: whether the turn searched (a search that came back as an error does not count),
-  searched from the place it should or from the shared location, built an itinerary, and
-  remembered exactly the topics it should, where the scenario says.
+  searched from the place it should or from the shared location, offered an itinerary or built one,
+  and remembered exactly the topics it should, where the scenario says.
 - **Judge** (`llm/curation_judge.py`): taste fit, and the reply's claims nothing on record
   supports, which is where an invented item shows.
 - **Cost**: tool rounds, model calls, tokens and cache, cost and latency, from `llm_calls`.
 
 Constraints carry over from turn to turn, so a turn states only what changed ("and on Sunday?"
 restates `dates`); `null` drops one. `searches`, `searches_near`, `searches_near_me`,
-`builds_itinerary` and `remembers` are about one turn and never carry.
+`offers_itinerary`, `builds_itinerary` and `remembers` are about one turn and never carry.
 
 A scenario may give a `location`: a point the person's client shared before the first turn (P4).
 The runner shares it as the API does, so the first turn opens with `prompt.LOCATION_SHARED` and
@@ -168,6 +168,8 @@ class Expect(BaseModel):
     # Some successful search this turn measures from the scenario's `location` with near_me
     # (true), or none does (false).
     searches_near_me: bool | None = None
+    # The reply closes by asking whether they want an itinerary (true) or does not (false).
+    offers_itinerary: bool | None = None
     # This turn calls build_itinerary successfully (true) or does not (false). A refused one does
     # not count.
     builds_itinerary: bool | None = None
@@ -462,9 +464,15 @@ def title_parts(title: str) -> list[str]:
     return [part for part in title.split(". ") if part]
 
 
-# What opens an entry of a list: a bullet, a number or a heading, then bold, italics or a link. It
-# can match nothing, which is a line of prose.
-_ENTRY_MARKUP = re.compile(r"\s*(?:(?:[-*+•]|\d+[.)]|#+)\s+)*[*_\[]*")
+# What opens an entry of a list: a bullet, a number or a heading, then bold, italics or a link, and
+# an itinerary's letter inside or outside them ("**A. Title**", "A. **Title**"). It can match
+# nothing, which is a line of prose.
+_ENTRY_MARKUP = re.compile(r"\s*(?:(?:[-*+•]|\d+[.)]|#+)\s+)*[*_\[]*(?:[A-D][.):][*_]*\s+)?[*_\[]*")
+
+
+# A link's address, which can hold a title that the reply does not name: the page of a guided tour
+# of a show has the show's name in it. A link's text stays.
+_URL = re.compile(r"https?://[^\s<>()\[\]]*")
 
 
 def named_items(reply: str, seen: Mapping[str, SeenItem]) -> list[Named]:
@@ -479,7 +487,7 @@ def named_items(reply: str, seen: Mapping[str, SeenItem]) -> list[Named]:
     "Aurèlia Muñoz. Ens" nor "Els Ocells-estels d'Aurèlia Muñoz" when both were seen.
 
     An item is named once, under its first title, though the reply may name it by either of its
-    titles (GRAF's own and its English one)."""
+    titles (GRAF's own and its English one). The address of a link names nothing (`_URL`)."""
     items: dict[str, list[SeenItem]] = {}  # title key -> every item seen under it
     shown: dict[str, str] = {}  # title key -> the title as the tool gave it
     counted_as: dict[str, str] = {}  # title key -> the key it is counted under: its item's first
@@ -517,9 +525,9 @@ def named_items(reply: str, seen: Mapping[str, SeenItem]) -> list[Named]:
         line_starts.append(len(text) - 1)
         markup = _ENTRY_MARKUP.match(line).group()  # type: ignore[union-attr]  # may be empty
         if markup.strip():
-            number = normalize_name(markup)  # "1. **Title**": the title starts after the number
+            number = normalize_name(markup)  # "1. **Title**", "**A. Title**": the title is after it
             entry_starts.add(line_starts[-1] + (len(number) + 1 if number else 0))
-        if key := normalize_name(line):
+        if key := normalize_name(_URL.sub(" ", line)):
             text += f"{key} "
     found = {name: spans for name in names if (spans := _spans(name, text))}
 
@@ -625,22 +633,48 @@ def current_itineraries(
     return built_itineraries(turn) or built_itineraries(conversation)
 
 
+def itinerary_links(itinerary: dict[str, Any]) -> list[str]:
+    """The Maps links of an itinerary, one for the way to each stop that has one, in order."""
+    return [stop["directions_url"] for stop in itinerary["stops"] if stop["directions_url"]]
+
+
 def wrong_links(reply: str, itineraries: Sequence[dict[str, Any]]) -> list[str]:
-    """The Maps links in `reply` that are not the link of any of `itineraries`, character for
+    """The Maps links in `reply` that are not a link of any of `itineraries`, character for
     character: altered, out of date, or made up."""
-    given = {itinerary["maps_url"] for itinerary in itineraries}
+    given = {link for itinerary in itineraries for link in itinerary_links(itinerary)}
     return [link for link in maps_links(reply) if link not in given]
+
+
+def missing_links(reply: str, itineraries: Sequence[dict[str, Any]]) -> list[str]:
+    """The links of `itineraries` that `reply`, which presents them, leaves out."""
+    shown = maps_links(reply)
+    given = dict.fromkeys(link for itinerary in itineraries for link in itinerary_links(itinerary))
+    return [link for link in given if link not in shown]
 
 
 def presented_itineraries(
     reply: str, uses: Sequence[ToolUse], itineraries: Sequence[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """The ones of `itineraries` whose link `reply` gives, in the order it gives them: two for a
-    plan of two days. With no such link, the last one the turn's `uses` built, if they built any:
-    an earlier one was replaced."""
-    links = maps_links(reply)
-    linked = [i for link in links for i in itineraries if i["maps_url"] == link]
-    return linked or built_itineraries(uses)[-1:]
+    """The ones of `itineraries` whose links `reply` gives, in the order it gives them: two for a
+    plan of two days. A link two of them share is the later one's, which replaced the other. With
+    no such link, the last one the turn's `uses` built, if they built any."""
+    presented: list[dict[str, Any]] = []
+    for link in maps_links(reply):
+        holders = [itinerary for itinerary in itineraries if link in itinerary_links(itinerary)]
+        if holders and holders[-1] not in presented:
+            presented.append(holders[-1])
+    return presented or built_itineraries(uses)[-1:]
+
+
+# What an itinerary is called in the languages the scenarios are in: English, Catalan, Spanish.
+_ITINERARY_WORD = re.compile(r"\b(?:itinerar|itineràri|route|rut[ae]|recorregut|recorrido)", re.I)
+
+
+def offers_itinerary(reply: str) -> bool:
+    """Whether `reply` closes by asking if they want an itinerary: a question that names one, in
+    its last paragraph."""
+    *_, closing = [""] + [part for part in re.split(r"\n\s*\n", reply) if part.strip()]
+    return "?" in closing and _ITINERARY_WORD.search(closing) is not None
 
 
 def in_itinerary_order(
@@ -680,9 +714,10 @@ def search_origins(uses: Iterable[ToolUse]) -> list[dict[str, Any]]:
     return origins
 
 
-def check_failures(expect: Expect, uses: Sequence[ToolUse]) -> list[str]:
-    """What the turn did that the scenario says it should not have, or did not do that it
-    should. `searches_near` needs the database, so the runner checks it (`near_failures`)."""
+def check_failures(expect: Expect, uses: Sequence[ToolUse], reply: str = "") -> list[str]:
+    """What the turn and its `reply` did that the scenario says it should not have, or did not do
+    that it should. `searches_near` needs the database, so the runner checks it
+    (`near_failures`)."""
     failures = []
     searches = [use for use in uses if use.name == "search_events" and not use.is_error]
     if expect.searches is True and not searches:
@@ -694,6 +729,11 @@ def check_failures(expect: Expect, uses: Sequence[ToolUse]) -> list[str]:
         failures.append("did not search from the shared location (near_me)")
     if expect.searches_near_me is False and searched_near_me:
         failures.append("searched from the shared location (near_me), which it should not have")
+    offered = offers_itinerary(reply)
+    if expect.offers_itinerary is True and not offered:
+        failures.append("did not offer an itinerary")
+    if expect.offers_itinerary is False and offered:
+        failures.append("offered an itinerary, which it should not have")
     built = built_itineraries(uses)
     if expect.builds_itinerary is True and not built:
         failures.append("did not build an itinerary")
@@ -715,14 +755,16 @@ def check_failures(expect: Expect, uses: Sequence[ToolUse]) -> list[str]:
 
 def checks_made(expect: Expect) -> int:
     """How many checks a turn with `expect` gets: one each for `searches`, `searches_near`,
-    `searches_near_me` and `builds_itinerary`, and for `remembers` one per topic to remember plus
-    one for "nothing else"."""
+    `searches_near_me`, `offers_itinerary` and `builds_itinerary`, and for `remembers` one per
+    topic to remember plus one for "nothing else"."""
     made = 0
     if expect.searches is not None:
         made += 1
     if expect.searches_near is not None:
         made += 1
     if expect.searches_near_me is not None:
+        made += 1
+    if expect.offers_itinerary is not None:
         made += 1
     if expect.builds_itinerary is not None:
         made += 1
@@ -935,10 +977,13 @@ def report(info: RunInfo, runs: Sequence[ScenarioRun]) -> list[str]:
     )
     links = sum(len(maps_links(e.reply)) for e in exchanges)
     wrong = sum(len(e.wrong_links) for e in exchanges)
+    missing = sum(len(missing_links(e.reply, e.itineraries)) for e in exchanges)
     block(
         "itineraries",
         f"built in {sum(bool(built_itineraries(e.uses)) for e in exchanges)} exchanges",
+        f"offered in {sum(offers_itinerary(e.reply) for e in exchanges)}",
         f"{links} Maps links in replies, {wrong} of them not the tool's",
+        f"{missing} of an itinerary's links left out" if missing else "",
     )
     made = sum(checks_made(e.expect) for e in exchanges)
     failed = sum(len(e.failures) for e in exchanges)
@@ -1086,6 +1131,8 @@ def transcript(info: RunInfo, runs: Sequence[ScenarioRun]) -> str:
             if exchange.itineraries and exchange.in_order is False:
                 notes.append("order: not the itinerary's")
             notes += [f"link not the tool's: {link}" for link in exchange.wrong_links]
+            left_out = missing_links(exchange.reply, exchange.itineraries)
+            notes += [f"link left out: {link}" for link in left_out]
             notes += [f"check: {failure}" for failure in exchange.failures]
             if verdict is not None:
                 notes.append(f"judge: taste {verdict.taste}: {verdict.reason}")
@@ -1120,9 +1167,15 @@ def _result_line(use: ToolUse) -> str:
         missing = f", not found {result['not_found']}" if result["not_found"] else ""
         return ", ".join(f"{e['id']} {e['title']}" for e in result["events"]) + missing
     if use.name == "build_itinerary":
-        stops = " → ".join(f"{s['venue']} ({', '.join(s['ids'])})" for s in result["stops"])
-        return f"{stops}, {result['total_km']} km"
+        return " → ".join(_stop_line(stop) for stop in result["stops"])
     return use.result
+
+
+def _stop_line(stop: dict[str, Any]) -> str:
+    """A stop of an itinerary, with the way there: "10:20 The Lamp Room (e:3), 1.8 km by walk"."""
+    leg = f", {stop['leg']['walk_km']} km by {stop['leg']['planned_by']}" if stop["leg"] else ""
+    arrive = (stop["arrive"] or "late")[:5]
+    return f"{arrive} {stop['venue']} ({', '.join(stop['ids'])}){leg}"
 
 
 def progress_line(run: ScenarioRun) -> str:

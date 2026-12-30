@@ -165,6 +165,83 @@
     "capability_id": null
   },
   {
+    "name": "build_itinerary",
+    "parameters_json_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "ids": {
+          "description": "What to see that day, as ids from search_events: up to 8, at no more than 4 venues between them.",
+          "items": {
+            "pattern": "^e:([0-9]+)$",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Ids",
+          "type": "array"
+        },
+        "day": {
+          "description": "The day of the visit, YYYY-MM-DD, from the calendar.",
+          "format": "date",
+          "title": "Day",
+          "type": "string"
+        },
+        "near": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where the user will be, as they named it: a barri, district, town or venue. Distances are measured from it and the nearest come first. 'name, within' picks one of two places of a name ('Canyelles, Garraf').",
+          "title": "Near"
+        },
+        "near_me": {
+          "default": false,
+          "description": "Start from where the person is, the location they shared in this conversation, instead of from a named place. Not with `near`.",
+          "title": "Near Me",
+          "type": "boolean"
+        },
+        "start_time": {
+          "description": "When they set out, HH:MM.",
+          "pattern": "^\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?$",
+          "title": "Start Time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ids",
+        "day",
+        "start_time"
+      ],
+      "title": "BuildItineraryInput",
+      "type": "object"
+    },
+    "description": "One day's visit from the ids you chose: a stop per venue, in the order to go (nearest first, each timed event kept to its time). Each stop: venue, ids, arrive and stay_minutes (suggested; arrive is null past midnight), fixed_at (when its event starts; null: any time that day), tight (true: little time to make its event), leg (the way from the stop before, or from where the day starts; null: the day starts here) and directions_url (that way in Google Maps, with live public transport times; null: they are already there). A leg: walk_km and walk_minutes, both estimates, transit_minutes (null: not known) and planned_by (`walk` or `transit`: which one arrive allows for). `near` in the result is the place the name was taken to mean; without `near` or near_me the day starts at one of the stops. An id that cannot be visited that day is an error that says why, for every such id at once.",
+    "outer_typed_dict_key": null,
+    "strict": null,
+    "sequential": false,
+    "kind": "function",
+    "metadata": null,
+    "annotations": null,
+    "timeout": null,
+    "durable": null,
+    "ui_visibility": null,
+    "defer_loading": false,
+    "unless_native": null,
+    "with_native": null,
+    "tool_kind": null,
+    "unless_tool_kind": null,
+    "return_schema": null,
+    "include_return_schema": null,
+    "toolset_id": null,
+    "capability_id": null
+  },
+  {
     "name": "remember",
     "parameters_json_schema": {
       "additionalProperties": false,

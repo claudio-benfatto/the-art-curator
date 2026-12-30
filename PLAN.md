@@ -37,7 +37,7 @@ Answer *"I have Saturday afternoon in Barcelona, I like video art and installati
 | Cloud infra | Terraform only (`infra/terraform/`), from P0 | Reproducible, reviewable, no console drift | Console/ad-hoc CLI; CDK/CloudFormation |
 | CI | GitHub Actions; OIDC to AWS; `plan` on PR, gated `apply` on `main` | Repo already on GitHub; no stored cloud keys | Other CI; long-lived AWS keys in secrets |
 | Languages | Reply in user's language; English canonical in storage | Simple dedup and search | Fixed language list |
-| Routes | Nearest-neighbour order + Google Maps link | Within noise of real routing on a walkable district | Routing engine |
+| Routes | Nearest-neighbour order, estimated travel times, a Google Maps link per leg. A tenant can plug in a router (`queries/travel.py`, `travel_times`) | The estimate is within 8 minutes of a real router on 13 Barcelona legs (2026-12-30), and calls no service | One routing engine for every tenant |
 
 ---
 
@@ -112,7 +112,7 @@ Each table lands in the phase that first writes it — no speculative schema.
 | `search_events(date_from, date_to, near? \| near_me?, radius_km?, kinds?, free_only?, query?, limit)` | Compact rows (~50 tok): prefixed id, kind, title, venue, start/end, `ends_in_days`, `distance_km`, `at_venue`, `is_free`, artists/media/themes; plus `total` matched. plus `near`, the place it resolved to. `query` only with `EMBED_MODEL` (PR 35) |
 | `get_events(ids ≤ 10)` | `summary_en`, all facts, venue name/address/website, source/detail URL, price |
 | `remember(topic, fact, replaces?)` | Profile fact id |
-| `build_itinerary(ids ≤ 8, day, near? \| near_me?, start_time?)` | At most 4 stops in order, one per venue, with the distance between them, recorded start times and a Google Maps link — P6 |
+| `build_itinerary(ids ≤ 8, day, near? \| near_me?, start_time)` | At most 4 stops in order, one per venue: suggested arrival and stay, recorded start times, and the way from the stop before (walking distance and time, a Google Maps link). P6 (PR 52) |
 
 The model does no date/distance arithmetic: dates are ISO strings read off a calendar, places are names resolved in SQL. A client's shared location reaches the search as `near_me`: the tool reads the stored point server-side and the model never sees coordinates (P4, PR 38). `get_venue` folded into `get_events` (§ 8, P3). `query` picks which rows survive `limit` (§ 8, P3, Semantic ranking).
 
@@ -198,7 +198,7 @@ Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p
 - **The join is partly heuristic and recomputed each run** — 28 containment joins, and a GRAF rename can silently move a URL between venues. The `sync-graf` report lists both for review.
 - **A second user on a 5-a-minute quota** — the bot is the first client that can run two turns at once, and one turn can make 5 calls. P4 paces the API's calls instead of letting the sixth fail, so a busy minute means a slow reply, not an error. More users means an AWS quota case (CLAUDE.md, Current state).
 - ~~**Moving the live Catalunya instance**~~ (P5, PR 48; done 2026-12-23, every check reconciled) — its GRAF snapshot history cannot be fetched again. The transition is a migration plus a pipeline run, checked by reconciling counts in SQL and rerunning the P3 scenarios before the old query path goes; back up the database first.
-- **An itinerary does not know opening hours** (P6) — no record holds them, so a stop may be closed when the person gets there. The curator says so and shows no arrival times; the fix is a structured fact in the load contract, not in P6.
+- **An itinerary does not know opening hours** (P6) — no record holds them, so a stop may be closed when the person gets there. Since 2026-12-30 the curator suggests arrival times all the same, and tells the person to check opening hours; the fix is a structured fact in the load contract, not in P6.
 - **An itinerary needs venue points** (P6) — the load contract lets a venue have none, and the core does not geocode (ADR 0004). A tenant whose source has no coordinates keeps the plain list.
 - **A prompt edit can reach the live bot unreviewed** (P6a) — any member of the Langfuse project may promote a version. The app checks its variables and tool names, not its meaning, and nothing forces an eval run. Rolling back is moving the label (ADR 0006).
 - **EU database right** — reduced, not zero; blocking for any public launch.
@@ -208,7 +208,7 @@ Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p
 ## 10. Deferred
 
 - GDPR, consent, data export — before any launch.
-- Web client, map rendering, real routing engine.
+- Web client, real routing engine. (Map image of an itinerary: PR 57, after P6a; `docs/phases/p6.md`, After P6a.)
 - Additional aggregators + entity resolution.
 - Instagram-only coverage; venue outreach / opt-out list.
 - **External art-knowledge RAG** (artists, movements) via Bedrock Knowledge Bases — needs licensable sources first (Wikipedia/Wikidata with attribution: yes; museum/gallery texts: no).
