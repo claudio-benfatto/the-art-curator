@@ -208,7 +208,7 @@ Each phase's PRs, design decisions, baselines and sign-off are in `docs/phases/p
 ## 10. Deferred
 
 - GDPR, consent, data export — before any launch.
-- Web client, real routing engine. (Map image: P6, PR 57.)
+- Web client, real routing engine. (Map image of an itinerary: PR 57, after P6a; `docs/phases/p6.md`, After P6a.)
 - Additional aggregators + entity resolution.
 - Instagram-only coverage; venue outreach / opt-out list.
 - **External art-knowledge RAG** (artists, movements) via Bedrock Knowledge Bases — needs licensable sources first (Wikipedia/Wikidata with attribution: yes; museum/gallery texts: no).
