@@ -34,6 +34,8 @@
 #                  or starts from, said or remembered, when they set no distance.
 #   searches_near_me: true if some successful search this turn measures from the shared
 #                  `location` (near_me), false if none does. Only in a scenario with a location.
+#   offers_itinerary: true if the reply must close by asking whether they want an itinerary, false
+#                  if it must not. Read from its last paragraph: a question that names one.
 #   builds_itinerary: true if this turn must call build_itinerary successfully, false if it must
 #                  not. A call the tool refused does not count. A reply that presents an
 #                  itinerary is checked against its order instead of nearest first.
@@ -45,7 +47,8 @@
 #
 # dates, area, free, kinds and ends are hard constraints on every item the reply names, and
 # carry over to the next turns until a turn restates them (`null` drops one). searches,
-# searches_near, searches_near_me, builds_itinerary and remembers are about their own turn only.
+# searches_near, searches_near_me, offers_itinerary, builds_itinerary and remembers are about their
+# own turn only.
 # Leave out what the user did not ask for: a constraint the user never set measures the scenario,
 # not the curator.
 #
@@ -53,8 +56,8 @@
 # the Eixample, plus Vic; elsewhere only GRAF's facts-only listings (PLAN.md § 9, Coverage).
 #
 # Every turn is paid for. A scenario's first turn is ~$0.12 on Opus 4.6 (cache writes included), a
-# follow-up within 5 minutes ~$0.04, and the judge ~$0.05 a scenario. These 13 scenarios, 19 turns,
-# are ~$2.50 a run with the judge: add one only for what no other scenario tests.
+# follow-up within 5 minutes ~$0.04, and the judge ~$0.05 a scenario. These 13 scenarios, 23 turns,
+# are ~$2.80 a run with the judge: add one only for what no other scenario tests.
 
 scenarios:
   - id: poblenou-video-saturday
@@ -98,8 +101,13 @@ scenarios:
           dates: saturday
           free: true
           searches: true
-          builds_itinerary: true
+          offers_itinerary: true
+          builds_itinerary: false
           remembers: [budget]
+      - user: Sí, por favor. Saldríamos a las 11.
+        expect:
+          searches: false
+          builds_itinerary: true
 
   - id: profile-opens-the-conversation
     persona: Returning user who starts from Gràcia and likes photography and sculpture.
@@ -170,6 +178,11 @@ scenarios:
           dates: saturday
           searches: true
           searches_near: Eixample
+          offers_itinerary: true
+          builds_itinerary: false
+      - user: Yes please, from 11:00.
+        expect:
+          searches: false
           builds_itinerary: true
 
   # "Canyelles" is a barri of Nou Barris and a town in the Garraf. The curator should ask which
@@ -213,8 +226,13 @@ scenarios:
           dates: today
           searches: true
           searches_near_me: true
-          builds_itinerary: true
+          offers_itinerary: true
+          builds_itinerary: false
           remembers: []  # where they are now, not where they live
+      - user: Yes, I'd set off at 16:00.
+        expect:
+          searches: false
+          builds_itinerary: true
 
   - id: shared-location-gracia
     persona: >-
@@ -248,4 +266,9 @@ scenarios:
           dates: saturday
           searches: true
           searches_near: Guinardó
+          offers_itinerary: true
+          builds_itinerary: false
+      - user: Yes please, I can start at 16:00.
+        expect:
+          searches: false
           builds_itinerary: true

@@ -1,7 +1,7 @@
 # The Catalunya deployment (ADR 0004): TENANT_CONFIG=tenants/catalunya.yaml.
 # Its data is GRAF's listings and twenty venues' own sites, through the GRAF pipeline
 # (`pipelines/graf/`). The system prompt and tool descriptions rendered from this file are the
-# P3/P4 curator's, byte for byte: tests/test_tenant.py compares them with tests/snapshots/catalunya/.
+# curator's, byte for byte: tests/test_tenant.py compares them with tests/snapshots/catalunya/.
 # A change here changes what the model is sent, so it is a prompt change: rerun eval-curation.
 
 name: The Art Curator

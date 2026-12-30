@@ -25,16 +25,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from art_curator.db.session import get_sessionmaker
 from art_curator.queries import events as q
 from art_curator.queries import itinerary
+from art_curator.queries.travel import TRAVEL_TIMES
 from art_curator.tenant import get_tenant
 
 INSTRUCTIONS = """\
 Read-only views of The Art Curator's canonical tables, what the curator itself searches: venues,
 search_events and get_events (the curator's own tools: every source as one list, then the details
-of a shortlist by its e: ids), build_itinerary (chosen ids as one day's visit, in order, with a
-Google Maps link), resolve_place (what `near` takes a name to mean) and model cost. A description
-is the venue's own text (description_origin `owner`) or a summary our extraction model wrote
-(`generated`), never copied from a page. Dates are local days in Europe/Madrid. A pipeline's
-working tables are on its own server, not here."""
+of a shortlist by its e: ids), build_itinerary (chosen ids as one day's visit, in order, with
+suggested times and directions), resolve_place (what `near` takes a name to mean) and model cost.
+A description is the venue's own text (description_origin `owner`) or a summary our extraction
+model wrote (`generated`), never copied from a page. Dates are local days in Europe/Madrid. A
+pipeline's working tables are on its own server, not here."""
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 
@@ -163,6 +164,7 @@ async def build_itinerary(
         ),
     ],
     day: Annotated[date, Field(description="The day of the visit (YYYY-MM-DD).")],
+    start_time: Annotated[q.LocalTime, Field(description="When they set out, HH:MM.")],
     near: Annotated[
         str | None,
         Field(description="Start from this place or venue, by name. Instead of lat/lon."),
@@ -174,14 +176,11 @@ async def build_itinerary(
     lon: Annotated[
         float | None, Field(ge=-180, le=180, description="Longitude of where the person is.")
     ] = None,
-    start_time: Annotated[
-        q.LocalTime | None,
-        Field(description="When the day begins, HH:MM. Needed when an id is a timed event."),
-    ] = None,
 ) -> itinerary.Itinerary:
     """The ids as one day's visit: a stop per venue, in the order to go (nearest first, timed
-    events kept to their time), with straight-line leg_km from the stop before, fixed_at for a
-    timed event, `tight` when there is little time to make it, total_km and a Google Maps link.
+    events kept to their time), with a suggested time to arrive and stay, fixed_at for a timed
+    event, `tight` when there is little time to make it, and the leg from the stop before: its
+    walking distance and time, estimated unless the tenant has a router, and directions_url.
     Refuses, saying why, what cannot be visited that day."""
     try:
         return await _read(
@@ -192,6 +191,7 @@ async def build_itinerary(
             lat=lat,
             lon=lon,
             start_time=start_time,
+            travel_times=TRAVEL_TIMES[get_tenant().travel_times],
         )
     except (itinerary.ItineraryRefused, q.UnresolvedPlace) as exc:
         raise ToolError(str(exc)) from exc  # as in search_events: the reason is the answer

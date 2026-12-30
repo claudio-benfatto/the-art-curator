@@ -67,6 +67,7 @@ from art_curator.db.models import PROFILE_TOPICS
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.llm.spec import ModelSpec
 from art_curator.queries import events as q
+from art_curator.queries import itinerary
 from tests.corpus import EMBEDDED_BY, event_id, vector
 from tests.db import alembic_config, run_sql
 from tests.langfuse_stub import LangfuseStub, exporting_to
@@ -84,6 +85,7 @@ CHAT = "global.anthropic.claude-opus-4-6-v1"
 CHAT_SPEC = ModelSpec("bedrock-invoke", CHAT)
 TODAY = date(2026, 11, 11)  # a Wednesday
 SEARCH = {"date_from": "2026-11-14", "date_to": "2026-11-15", "near": "Poblenou"}
+VISIT = {"ids": ["e:1"], "day": "2026-11-14", "start_time": "10:00"}
 NOBODY = 0  # the user a read-only tool runs for: it reads nothing of theirs
 EMBED_SPEC = ModelSpec("bedrock-embed", EMBEDDED_BY)
 NO_ROWS = ToolResult('{"total":0,"events":[],"near":null,"truncated":false}')
@@ -272,7 +274,7 @@ def test_a_refusal_ends_the_turn_with_no_reply_and_is_kept():
     conversation, [turn] = turns(stub, FakeTools(), "Something it will not answer")
 
     assert (turn.reply, turn.iteration_count, turn.stop_reason) == ("", 0, "refusal")
-    assert sent == [["search_events", "get_events", "remember"]]
+    assert sent == [["search_events", "get_events", "build_itinerary", "remember"]]
     assert [m.kind for m in conversation.messages] == ["request", "response"]
     [row] = stub.calls
     assert (row.purpose, row.model, row.stop_reason, row.error_type) == (
@@ -315,6 +317,11 @@ def test_bad_input_goes_back_to_the_model_as_an_error():
         ("get_events", {"ids": []}, "ids"),
         ("get_events", {"ids": ["12"]}, "ids.0"),
         ("get_events", {"ids": [f"x:{n}" for n in range(q.MAX_HYDRATE + 1)]}, "ids"),
+        ("build_itinerary", {"ids": ["e:1"]}, "day: Field required"),
+        ("build_itinerary", {**VISIT, "ids": []}, "ids"),
+        ("build_itinerary", {**VISIT, "ids": [f"e:{n}" for n in range(9)]}, "ids"),
+        ("build_itinerary", {**VISIT, "lat": 41.4}, "lat: Extra inputs are not permitted"),
+        ("build_itinerary", {**VISIT, "start_time": "after lunch"}, "start_time"),
         ("remember", {"fact": "Likes video art."}, "topic: Field required"),
         ("remember", {"topic": "mood", "fact": "Likes video art."}, "topic"),
         ("remember", {"topic": "media", "fact": "x" * 201}, "fact"),
@@ -548,12 +555,16 @@ def test_the_calendar_names_each_day_from_today():
 def test_tool_definitions_are_self_contained_and_match_the_queries():
     by_name = {tool.name: tool.parameters_json_schema for tool in TOOL_DEFINITIONS}
 
-    assert list(by_name) == ["search_events", "get_events", "remember"]
+    assert list(by_name) == ["search_events", "get_events", "build_itinerary", "remember"]
     assert b"$ref" not in pydantic_core.to_json(TOOL_DEFINITIONS)
     search = by_name["search_events"]
     assert search["required"] == ["date_from", "date_to"]
     assert search["properties"]["kinds"]["anyOf"][0]["items"]["enum"] == list(q.KINDS)
     assert by_name["get_events"]["properties"]["ids"]["maxItems"] == q.MAX_HYDRATE
+    build = by_name["build_itinerary"]
+    assert build["required"] == ["ids", "day", "start_time"]
+    assert build["properties"]["ids"]["maxItems"] == itinerary.MAX_IDS
+    assert not {"lat", "lon"} & {*build["properties"], *search["properties"]}
     remember = by_name["remember"]
     assert remember["required"] == ["topic", "fact"]
     assert remember["properties"]["topic"]["enum"] == list(PROFILE_TOPICS)
@@ -621,9 +632,8 @@ def test_with_an_embedder_search_takes_a_query_and_nothing_else_changes():
     ranked = {tool.name: tool for tool in RANKED_TOOL_DEFINITIONS}
 
     assert list(ranked) == list(plain)
-    assert {name: ranked[name] for name in ("get_events", "remember")} == {
-        name: plain[name] for name in ("get_events", "remember")
-    }
+    unranked = ("get_events", "build_itinerary", "remember")
+    assert [ranked[name] for name in unranked] == [plain[name] for name in unranked]
     search = ranked["search_events"].parameters_json_schema
     plain_search = plain["search_events"].parameters_json_schema
     assert set(search["properties"]) == {*plain_search["properties"], "query"}
@@ -1257,10 +1267,11 @@ def user_texts(request: dict[str, Any]) -> list[str]:
 
 def test_near_me_is_offered_with_or_without_a_point_and_with_or_without_ranking():
     for definitions in (TOOL_DEFINITIONS, RANKED_TOOL_DEFINITIONS):
-        search = next(t for t in definitions if t.name == "search_events").parameters_json_schema
-        near_me = search["properties"]["near_me"]
-        assert near_me["type"] == "boolean" and near_me["default"] is False
-        assert "near_me" not in search["required"]
+        for name in ("search_events", "build_itinerary"):
+            schema = next(t for t in definitions if t.name == name).parameters_json_schema
+            near_me = schema["properties"]["near_me"]
+            assert near_me["type"] == "boolean" and near_me["default"] is False
+            assert "near_me" not in schema["required"]
 
 
 def test_a_shared_location_opens_the_next_turn_once_and_never_reaches_the_model(conversations_db):
@@ -1426,9 +1437,15 @@ def test_near_me_measures_from_the_shared_point_exactly(writable_corpus_db, monk
 
 
 def test_near_me_with_no_point_shared_is_an_error_the_model_can_read(corpus_db):
-    [result] = _run_tools(corpus_db, [("search_events", {**WEEKEND, "near_me": True})])
+    results = _run_tools(
+        corpus_db,
+        [
+            ("search_events", {**WEEKEND, "near_me": True}),
+            ("build_itinerary", {**VISIT, "near_me": True}),
+        ],
+    )
 
-    assert result.is_error and "No location has been shared" in result.content
+    assert all(r.is_error and "No location has been shared" in r.content for r in results)
 
 
 def test_cli_chat_at_shares_the_point_before_the_first_message(chat):

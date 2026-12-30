@@ -18,11 +18,16 @@ scenarios:
           dates: saturday
           searches: true
           searches_near: Old Harbour
-          builds_itinerary: true
+          offers_itinerary: true
+          builds_itinerary: false
           remembers: [media, themes]  # not the Old Harbour: it is where they are staying now
       - user: And something in the evening, after dinner?
         expect:
           dates: saturday
+      - user: Yes, make me an itinerary of all that. I'd start at 11:00.
+        expect:
+          searches: false
+          builds_itinerary: true
 
   - id: family-sunday
     persona: Parent of a three-year-old and an five-year-old.
@@ -93,9 +98,15 @@ scenarios:
         expect:
           dates: saturday
           searches: true
+          offers_itinerary: true
+          builds_itinerary: false
+      - user: Yes please, starting from the Old Harbour.
+        expect:
+          searches: false
           builds_itinerary: true
 
-  # The day starts from the shared point, and dropping a stop needs a new itinerary and link.
+  # The day starts from the shared point, and dropping a stop needs a new itinerary, with its own
+  # times and links.
   - id: shared-location-drop-one
     persona: >-
       I'm a 26-year-old girl and I have a dog. I studied art history, so I regularly visit
@@ -109,6 +120,11 @@ scenarios:
           dates: today
           searches: true
           searches_near_me: true
+          offers_itinerary: true
+          builds_itinerary: false
+      - user: Yes please, from 13:00.
+        expect:
+          searches: false
           builds_itinerary: true
       - user: >-
           Drop the Lamp Room from the itinerary.

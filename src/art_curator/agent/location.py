@@ -3,10 +3,10 @@
 
 The point never reaches the model. A client shares it (`PUT /users/{user}/location`,
 `ConversationStore.share_location`), the next turn opens with a fixed sentence saying it was
-shared (`prompt.LOCATION_SHARED`), and `search_events(near_me=true)` reads it here, inside the
-tool's own transaction, and hands it to `queries/events.py` as `lat`/`lon`, where every distance
-is worked out in SQL (CLAUDE.md § 8). Measuring from the point itself, not the nearest barri's
-centre, is the point of the exercise: P3 found a barri centre can be ~1 km off.
+shared (`prompt.LOCATION_SHARED`), and `search_events` or `build_itinerary` with `near_me=true`
+reads it here, inside the tool's own transaction, and hands it to `queries/` as `lat`/`lon`, where
+every distance is worked out in SQL (CLAUDE.md § 8). Measuring from the point itself, not the
+nearest barri's centre, is the point of the exercise: P3 found a barri centre can be ~1 km off.
 """
 
 from dataclasses import dataclass
@@ -32,7 +32,7 @@ class NoLocation(ValueError):
     def __init__(self) -> None:
         super().__init__(
             "No location has been shared in this conversation, so near_me has nothing to measure "
-            "from. Ask the person where they are, and search with `near`."
+            "from. Ask the person where they are, and use `near`."
         )
 
 
