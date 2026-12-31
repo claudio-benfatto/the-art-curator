@@ -78,5 +78,5 @@ PR 55 adds `obs/prompt_store.py`: `PromptStore` holds the version served, the AP
 - **`langfuse_client` moves to `obs/telemetry.py`** and takes a timeout: 30 s for deleting traces, as before, and 5 s for prompts.
 - **`.env.example` has `PROMPT_LABEL` already.** `test_config.py` fails on any undocumented setting. PR 56 still writes the editors' page.
 - **Not yet checked against a real Langfuse:** that a label with no version answers 404, and that `labels: []` is taken on a create. Langfuse's spec lists a 404 but does not say when, and it does not mention an empty list. Any other refusal also keeps the last good version: only the log line differs. PR 56's first `push` checks both.
-- **AGENTS.md's commands still lack `prompt push`, `pull` and `--prompt-label`.** The plan gives them to PR 56, with the rest of the switch-on.
+- **AGENTS.md lists `prompt push`, `pull` and `--prompt-label` already.** The plan gave them to PR 56, but AGENTS.md records a command in the PR that adds it (the review on PR 127). Current state waits for PR 56, which switches the label on.
 - **The shared `.claude/settings.json` asks before `cli prompt`:** `push` writes to the Langfuse project, and `pull` fetches from it.
