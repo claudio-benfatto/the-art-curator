@@ -126,6 +126,19 @@ MESSAGES_CACHE_SETTINGS: dict[str, Any] = {
 }
 
 
+@dataclass(frozen=True)
+class PromptRef:
+    """Which version of a named prompt a call was sent, as `llm_calls.prompt` records it:
+    `curator-system@12` for one saved in Langfuse, `curator-system@git-1a2b3c4d` for the copy in
+    git, by a hash of its text (ADR 0006)."""
+
+    name: str
+    version: int | str  # Langfuse numbers its versions; the git copy's is `git-` and the hash
+
+    def __str__(self) -> str:
+        return f"{self.name}@{self.version}"
+
+
 class MissingUsageError(RuntimeError):
     """A response carried no token count, so the call cannot be priced. Recorded as an error
     rather than as a free call."""
@@ -387,13 +400,15 @@ class LlmClient:
         system: str | None = None,
         tools: Sequence[ToolDefinition] = (),
         settings: ModelSettings | None = None,
+        prompt: PromptRef | None = None,
     ) -> ModelResponse:
         """One model call, over the transport `model.provider` names (ADR 0002, decision 1).
 
         `system` is sent as the instructions of a copy of the last `ModelRequest`, so it is never
         part of the history a caller stores. `settings` take Pydantic AI's unified keys only
         (`max_tokens`, `temperature`, `tool_choice`, `thinking`, ...): the provider's own keys,
-        the cache layout's among them, are this method's to add.
+        the cache layout's among them, are this method's to add. `prompt` says which version of a
+        prompt `system` came from: it is recorded, never sent.
         """
         prepared = self._prepare(purpose, model, messages, system, tools, settings)
 
@@ -409,7 +424,7 @@ class LlmClient:
             return response, _outcome_from_response(response, ids)
 
         return await self._recorded(
-            model.provider, purpose, model.model_id, prepared.span_body, call
+            model.provider, purpose, model.model_id, prepared.span_body, call, prompt=prompt
         )
 
     @asynccontextmanager
@@ -422,6 +437,7 @@ class LlmClient:
         system: str | None = None,
         tools: Sequence[ToolDefinition] = (),
         settings: ModelSettings | None = None,
+        prompt: PromptRef | None = None,
     ) -> AsyncIterator[StreamedResponse]:
         """`request`, streamed: the same arguments and one `llm_calls` row, written when the
         block exits. On an inference profile it authorizes as
@@ -440,7 +456,7 @@ class LlmClient:
         """
         prepared = self._prepare(purpose, model, messages, system, tools, settings)
         async with self._recording(
-            model.provider, purpose, model.model_id, prepared.span_body
+            model.provider, purpose, model.model_id, prepared.span_body, prompt=prompt
         ) as recording:
             ids = _capture_request_id()
             async with model_request_stream(
@@ -665,14 +681,22 @@ class LlmClient:
         model: str,
         request: dict[str, Any],
         call: Callable[[], Awaitable[tuple[T, _Outcome]]],
+        *,
+        prompt: PromptRef | None = None,
     ) -> T:
-        async with self._recording(provider, purpose, model, request) as recording:
+        async with self._recording(provider, purpose, model, request, prompt=prompt) as recording:
             result, recording.outcome = await call()
         return result
 
     @asynccontextmanager
     async def _recording(
-        self, provider: str, purpose: Purpose, model: str, request: dict[str, Any]
+        self,
+        provider: str,
+        purpose: Purpose,
+        model: str,
+        request: dict[str, Any],
+        *,
+        prompt: PromptRef | None = None,
     ) -> AsyncIterator[_Recording]:
         """One span and one `llm_calls` row around the call made inside the block, which sets
         `outcome` when it has one. The row is written however the block exits: an exception,
@@ -691,6 +715,8 @@ class LlmClient:
             span.set_attributes(
                 telemetry.request_attributes(provider=provider, model=model, purpose=purpose)
             )
+            if prompt is not None:
+                span.set_attributes(telemetry.prompt_attributes(prompt.name, prompt.version))
             trace_id, span_id = telemetry.span_ids(span)
             row = LlmCall(
                 trace_id=trace_id,
@@ -698,6 +724,7 @@ class LlmClient:
                 provider=provider,
                 model=model,
                 purpose=purpose,
+                prompt=str(prompt) if prompt is not None else None,
                 input_tokens=0,
                 output_tokens=0,
                 cache_creation_input_tokens=0,

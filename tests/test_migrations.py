@@ -87,7 +87,7 @@ def test_a_new_tenant_has_no_graf_table(fresh_database):
 
         assert _names(url, TABLES) == CORE_TABLES
         assert not _names(url, SCHEMAS)
-        assert _names(url, VERSIONS) == {"core_0003"}
+        assert _names(url, VERSIONS) == {"core_0004"}
         assert _diffs(url, Base.metadata) == []
 
 

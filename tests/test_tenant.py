@@ -13,13 +13,13 @@ import pytest
 import yaml
 
 from art_curator.agent.loop import Conversation, curator_for
-from art_curator.agent.prompt import conversation_context, system_prompt
+from art_curator.agent.prompt import conversation_context
 from art_curator.agent.tools import near_description, tool_definitions
 from art_curator.config import get_settings
 from art_curator.llm import curation_judge
 from art_curator.tenant import Tenant, TenantConfigError, get_tenant, load_tenant
 from tests.llm_stub import ChatStub
-from tests.tenants import CATALUNYA, CATALUNYA_FILE, HARBOUR, HARBOUR_FILE
+from tests.tenants import CATALUNYA, CATALUNYA_FILE, HARBOUR, HARBOUR_FILE, system_prompt
 from tests.test_agent import CHAT_SPEC, NOBODY, NoDatabase, text
 
 SNAPSHOTS = Path(__file__).resolve().parent / "snapshots" / "catalunya"

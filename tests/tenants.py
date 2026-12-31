@@ -5,9 +5,15 @@ render a prompt of its own."""
 
 from pathlib import Path
 
-from art_curator.agent.prompt import system_prompt
+from art_curator.agent.prompt import git_prompt
 from art_curator.agent.tools import tool_definitions
-from art_curator.tenant import load_tenant
+from art_curator.tenant import Tenant, load_tenant
+
+
+def system_prompt(tenant: Tenant) -> str:
+    """What `tenant`'s curator is told: the prompt in git, rendered for it."""
+    return git_prompt().render(tenant)
+
 
 CATALUNYA_FILE = Path(__file__).resolve().parents[1] / "tenants" / "catalunya.yaml"
 CATALUNYA = load_tenant(CATALUNYA_FILE)
@@ -20,4 +26,8 @@ HARBOUR_FILE = Path(__file__).resolve().parent / "tenant_harbour.yaml"
 HARBOUR = load_tenant(HARBOUR_FILE)
 
 # What a `Curator` is made with to send what Catalunya's curator sends: `Curator(..., **this)`.
-CATALUNYA_CURATOR = {"system": SYSTEM_PROMPT, "tool_definitions": TOOL_DEFINITIONS}
+CATALUNYA_CURATOR = {
+    "system": SYSTEM_PROMPT,
+    "prompt": git_prompt().ref,
+    "tool_definitions": TOOL_DEFINITIONS,
+}

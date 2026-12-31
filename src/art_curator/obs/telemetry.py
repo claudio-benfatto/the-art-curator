@@ -179,6 +179,17 @@ def request_attributes(*, provider: str, model: str, purpose: str) -> dict[str, 
     }
 
 
+def prompt_attributes(name: str, version: int | str) -> dict[str, Any]:
+    """The prompt version a call was sent. Langfuse links a generation to the version it holds of
+    that name and number, so its own attributes are left out for the git copy, whose version is a
+    hash and not a number: Langfuse has no such version to link to (ADR 0006)."""
+    attrs: dict[str, Any] = {"art_curator.prompt": f"{name}@{version}"}
+    if isinstance(version, int):
+        attrs["langfuse.observation.prompt.name"] = name
+        attrs["langfuse.observation.prompt.version"] = version
+    return attrs
+
+
 def usage_attributes(
     *,
     input_tokens: int,
