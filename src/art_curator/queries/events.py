@@ -447,6 +447,7 @@ async def search_events(
     lat: float | None = None,
     lon: float | None = None,
     radius_km: float | None = None,
+    closes_by: date | None = None,
     kinds: Collection[str] | None = None,
     free_only: bool = False,
     query: QueryVector | None = None,
@@ -460,6 +461,10 @@ async def search_events(
     then keeps only the rows inside it. A `near` that names nothing, or several places far apart,
     raises UnresolvedPlace with the candidates.
 
+    `closes_by` keeps the exhibitions whose last day is that day or before. One with no end date may
+    still be on after it, so it is left out. So is every event: a tour's last day is not its
+    exhibition's, and listed alone it reads as if the exhibition closed then.
+
     `kinds` keeps those of the listed KINDS. `free_only` drops what is known to cost money: an
     item whose price is unknown stays, with `is_free` NULL.
 
@@ -470,6 +475,8 @@ async def search_events(
     """
     if date_from > date_to:
         raise ValueError(f"date_from {date_from} is after date_to {date_to}")
+    if closes_by is not None and closes_by < date_from:
+        raise ValueError(f"closes_by {closes_by} is before date_from {date_from}")
     if radius_km is not None and near is None and lat is None:
         raise ValueError("radius_km needs near, or lat and lon")
     if kinds is not None and (unknown := set(kinds) - set(KINDS)):
@@ -527,6 +534,8 @@ async def search_events(
         .order_by(*kept_first)
         .limit(limit)
     )
+    if closes_by is not None:  # a NULL last day is not before any day
+        selected = selected.where(ITEMS.c.kind == "exhibition", last_day <= closes_by)
     if kinds is not None:
         selected = selected.where(ITEMS.c.kind.in_(list(kinds)))
     if free_only:

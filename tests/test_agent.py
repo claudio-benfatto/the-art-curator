@@ -616,6 +616,19 @@ def test_a_place_that_names_nothing_is_an_error_the_model_can_read(corpus_db):
     assert result.is_error and "'Atlantis'" in result.content
 
 
+def test_what_closes_by_a_day_holds_nothing_that_closes_later(corpus_db):
+    """So a reply about what closes this weekend cannot name what does not: the curator never
+    sees it."""
+    weekend = {"date_from": "2026-11-07", "date_to": "2026-11-08"}
+    closing, everything = _run_tools(
+        corpus_db,
+        [("search_events", {**weekend, "closes_by": "2026-11-08"}), ("search_events", weekend)],
+    )
+
+    assert [row["title"] for row in json.loads(closing.content)["events"]] == ["Stand a la fira"]
+    assert "Prova U" in everything.content and "Prova U" not in closing.content
+
+
 def test_dates_the_wrong_way_round_are_an_error(corpus_db):
     [result] = _run_tools(
         corpus_db, [("search_events", {"date_from": "2026-11-08", "date_to": "2026-11-05"})]

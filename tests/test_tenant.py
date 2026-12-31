@@ -1,6 +1,6 @@
 """The tenant config (`tenant.py`, ADR 0004) and what is rendered from it: the system prompt and
 the tool definitions. What Catalunya's file renders is kept byte for byte in
-`tests/snapshots/catalunya/`, last changed for `build_itinerary` (P6, PR 52): a change to it is a
+`tests/snapshots/catalunya/`, last changed for `closes_by` (P6, PR 53): a change to it is a
 change to what the model is sent, and to its cache prefix (CLAUDE.md § 6).
 No database, no model."""
 
