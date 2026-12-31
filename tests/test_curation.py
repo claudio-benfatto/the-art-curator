@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from typer.testing import CliRunner
 
 from art_curator import cli
-from art_curator.agent.prompt import LOCATION_SHARED
+from art_curator.agent.prompt import LOCATION_SHARED, git_prompt
 from art_curator.agent.tools import to_json
 from art_curator.config import get_settings
 from art_curator.db.session import get_engine, get_sessionmaker
@@ -52,9 +52,11 @@ from art_curator.llm import curation_judge
 from art_curator.llm.client import db_recorder
 from art_curator.llm.curation_judge import ToolUse, Verdict
 from art_curator.llm.spec import ModelSpec
+from art_curator.obs.telemetry import LangfuseTarget
 from art_curator.queries.itinerary import Itinerary, ItineraryStop, Leg
 from tests.corpus import event_id, fill
 from tests.db import alembic_config, run_sql
+from tests.langfuse_stub import PromptStub, exporting_to
 from tests.llm_stub import StubLlm
 from tests.tenants import CATALUNYA
 
@@ -820,7 +822,15 @@ def test_percentile_is_nearest_rank():
     assert curation.percentile([7.0], 0.5) == 7.0
 
 
-INFO = RunInfo(date(2026, 11, 4), CHAT, "medium", "baseline", CHAT, region=CATALUNYA.region)
+INFO = RunInfo(
+    date(2026, 11, 4),
+    CHAT,
+    "medium",
+    "baseline",
+    CHAT,
+    region=CATALUNYA.region,
+    prompt="curator-system@git-0a1b2c3d",
+)
 
 
 def test_the_report_gives_the_totals_and_what_each_exchange_got_wrong():
@@ -1131,6 +1141,7 @@ def run_corpus(
             sessions,
             scenario,
             tenant=CATALUNYA,
+            prompt=git_prompt(),
             today=WEDNESDAY,
             model=CHAT_SPEC,
             effort="medium",
@@ -1348,6 +1359,7 @@ def eval_curation(eval_db, monkeypatch, tmp_path) -> Iterator[Callable[..., Any]
         return CliRunner().invoke(cli.app, ["eval-curation", "--today", "2026-11-04", *args])
 
     _run.stub = stub
+    _run.url = eval_db
     _run.transcript = tmp_path / "transcript.md"
     yield _run
     _clear_caches()
@@ -1369,6 +1381,39 @@ def test_cli_eval_curation_reports_and_writes_the_transcript(eval_curation):
     assert "1 named items off constraint   1 area" in result.output
     assert str(eval_curation.transcript) in result.output
     assert "**Sensible?**" in eval_curation.transcript.read_text(encoding="utf-8")
+
+
+def test_cli_eval_curation_scores_the_version_it_names(eval_curation, monkeypatch):
+    """`--prompt-label latest`: what an editor saved, scored before anyone promotes it. The report,
+    the transcript and every chat row name it; without the option, the git copy."""
+    langfuse = PromptStub(monkeypatch)
+    langfuse.save(git_prompt().template + "\n\nPrefer what closes soon.", "production")
+    langfuse.save(git_prompt().template + "\n\nPrefer what is free.")  # saved, not promoted
+    settings = cli.get_settings
+    monkeypatch.setattr(cli, "get_settings", lambda: exporting_to(settings()))
+    monkeypatch.setattr(cli, "langfuse_target", lambda _: LANGFUSE_TARGET)
+    queue_turn(eval_curation.stub)
+
+    result = eval_curation(
+        "--no-judge", "--prompt-label", "latest", "--transcript", str(eval_curation.transcript)
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "prompt curator-system@2" in result.output
+    assert "prompt curator-system@2" in eval_curation.transcript.read_text(encoding="utf-8")
+    sent = eval_curation.stub.requests[0]["system"]
+    assert "".join(block["text"] for block in sent).endswith("Prefer what is free.")
+    [[(scored,)]] = run_sql(
+        eval_curation.url, "SELECT count(*) FROM llm_calls WHERE prompt = 'curator-system@2'"
+    )
+    assert scored == len(eval_curation.stub.requests) == 2
+
+    queue_turn(eval_curation.stub)
+    default = eval_curation("--no-judge", "--transcript", str(eval_curation.transcript))
+    assert f"prompt {git_prompt().ref}" in default.output
+
+
+LANGFUSE_TARGET = LangfuseTarget("https://langfuse.test", "pk-lf-test", "sk-lf-test")
 
 
 def test_cli_eval_curation_reads_the_tenants_own_scenarios(monkeypatch, tmp_path):

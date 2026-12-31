@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 from art_curator.agent.loop import Conversation, curator_for
-from art_curator.agent.prompt import conversation_context
+from art_curator.agent.prompt import conversation_context, git_prompt
 from art_curator.agent.tools import near_description, tool_definitions
 from art_curator.config import get_settings
 from art_curator.llm import curation_judge
@@ -129,6 +129,7 @@ def test_the_curator_is_sent_its_tenants_prompt_and_tools():
         NoDatabase(),
         NOBODY,
         tenant=HARBOUR,
+        prompt=git_prompt(),
         model=CHAT_SPEC,
         effort="medium",
         embed_model=None,

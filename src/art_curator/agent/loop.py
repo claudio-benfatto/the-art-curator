@@ -48,7 +48,7 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from art_curator.agent.prompt import git_prompt
+from art_curator.agent.prompt import SystemPrompt
 from art_curator.agent.tools import CuratorTools, ToolResult, query_embedder
 from art_curator.llm.client import ChatPurpose, LlmClient, PromptRef
 from art_curator.llm.spec import ModelSpec
@@ -264,6 +264,7 @@ def curator_for(
     user_id: int,
     *,
     tenant: Tenant,
+    prompt: SystemPrompt,
     model: ModelSpec,
     effort: str,
     embed_model: ModelSpec | None,
@@ -271,12 +272,13 @@ def curator_for(
     purpose: ChatPurpose = "chat",
 ) -> Curator:
     """`tenant`'s curator over its own tools, bound to one user: what `cli chat`, `/chat` and the
-    eval run. With `embed_model`, `search_events` takes a `query` ranked by that model's vectors.
-    `record_trace` has no default: a caller with a real person passes `trace_recorder`'s, or
-    forgetting them leaves their traces in Langfuse (`obs/turn_traces.py`). The eval passes
-    `purpose="eval_chat"`, so its turns do not spend the daily chat budget."""
+    eval run. `prompt` is the version of the system prompt it is given, for every call it makes:
+    the API's `PromptStore.current` as the turn starts, or the git copy. With `embed_model`,
+    `search_events` takes a `query` ranked by that model's vectors. `record_trace` has no
+    default: a caller with a real person passes `trace_recorder`'s, or forgetting them leaves
+    their traces in Langfuse (`obs/turn_traces.py`). The eval passes `purpose="eval_chat"`, so
+    its turns do not spend the daily chat budget."""
     tools = CuratorTools(sessions, user_id, tenant, query_embedder(llm, embed_model))
-    prompt = git_prompt()
     return Curator(
         llm,
         tools,

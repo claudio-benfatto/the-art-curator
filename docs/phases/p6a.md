@@ -1,6 +1,6 @@
 # P6a: the curator's prompt in Langfuse
 
-Planned 2026-12-25. PR 54 built 2026-12-31. In the breakdown, § N is a PLAN.md section. In the build notes, § N is a hard constraint in AGENTS.md.
+Planned 2026-12-25. PRs 54 and 55 built 2026-12-31. In the breakdown, § N is a PLAN.md section. In the build notes, § N is a hard constraint in AGENTS.md.
 
 ## Breakdown
 
@@ -68,3 +68,15 @@ PR 54 moves the prompt out of `agent/prompt.py` into `agent/system_prompt.md`. T
 - **The hash ignores blank space at either end,** so a final newline is not a new version.
 - **`prompt` is a required argument of `Curator`,** so a turn cannot leave it out. It is optional on `LlmClient`, where only the curator's calls have one. A failed call's row has it too.
 - **Run `alembic upgrade heads` before the new code.** Without `core_0004` a call cannot be recorded, so it fails after it was paid for. The old code runs on the new schema.
+
+PR 55 adds `obs/prompt_store.py`: `PromptStore` holds the version served, the API refreshes it before it serves and then every 60 s, and `/chat` hands `store.current` to `curator_for`, which now takes the prompt as a required argument. `GET /health` names the version, `eval-curation` and in-process `cli chat` take `--prompt-label`, and `cli prompt push` and `pull` move the text between git and Langfuse. Langfuse is stubbed in every test (`PromptStub` in `tests/langfuse_stub.py`), and the done-when's cases are in `tests/test_prompt_store.py` and `tests/test_api.py`. No model was called and no Langfuse was reached: $0.
+
+- **The CLI serves the git copy unless `--prompt-label` says otherwise.** `PROMPT_LABEL` is the API's alone. With it set in `.env`, a run that scored `production` in place of the edited `system_prompt.md` would be the silent mix-up the strict flag exists to prevent.
+- **A failure is logged once for each new reason,** not once a minute for as long as Langfuse is down, and its return is logged too.
+- **`prompt push` saves nothing when the newest version already has the text,** so pushing twice, or pushing what was just pulled, makes no new version.
+- **`prompt pull` writes the template only.** It prints that `tests/snapshots/catalunya/system_prompt.txt` now differs, and the PR writes the new rendering there by hand.
+- **`langfuse_client` moves to `obs/telemetry.py`** and takes a timeout: 30 s for deleting traces, as before, and 5 s for prompts.
+- **`.env.example` has `PROMPT_LABEL` already.** `test_config.py` fails on any undocumented setting. PR 56 still writes the editors' page.
+- **Not yet checked against a real Langfuse:** that a label with no version answers 404, and that `labels: []` is taken on a create. Langfuse's spec lists a 404 but does not say when, and it does not mention an empty list. Any other refusal also keeps the last good version: only the log line differs. PR 56's first `push` checks both.
+- **AGENTS.md's commands still lack `prompt push`, `pull` and `--prompt-label`.** The plan gives them to PR 56, with the rest of the switch-on.
+- **The shared `.claude/settings.json` asks before `cli prompt`:** `push` writes to the Langfuse project, and `pull` fetches from it.

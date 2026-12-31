@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from art_curator.config import Settings
 from art_curator.db.models import TurnTrace
 from art_curator.obs import telemetry
-from art_curator.obs.telemetry import LangfuseTarget, langfuse_target
+from art_curator.obs.telemetry import langfuse_client, langfuse_target
 
 log = logging.getLogger(__name__)
 
@@ -103,12 +103,6 @@ async def erase_forgotten_periodically(
         except Exception:  # the database, say: the next run may do better
             log.exception("could not delete forgotten traces from Langfuse")
         await asyncio.sleep(RETRY_EVERY.total_seconds())
-
-
-def langfuse_client(target: LangfuseTarget) -> httpx2.AsyncClient:
-    return httpx2.AsyncClient(
-        base_url=target.host, auth=(target.public_key, target.secret_key), timeout=30.0
-    )
 
 
 def _reason(exc: httpx2.HTTPError) -> str:

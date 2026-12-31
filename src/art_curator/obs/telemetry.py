@@ -25,6 +25,7 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Any
 
+import httpx2
 from opentelemetry import context, trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
@@ -88,6 +89,14 @@ def langfuse_target(settings: Settings) -> LangfuseTarget | None:
                 settings.langfuse_public_key,
                 settings.langfuse_secret_key.get_secret_value(),
             )
+
+
+def langfuse_client(target: LangfuseTarget, *, timeout: float = 30.0) -> httpx2.AsyncClient:
+    """A client of `target`'s public API, as its project: what deletes traces and reads and saves
+    prompts."""
+    return httpx2.AsyncClient(
+        base_url=target.host, auth=(target.public_key, target.secret_key), timeout=timeout
+    )
 
 
 def langfuse_exporter(target: LangfuseTarget) -> OTLPSpanExporter:

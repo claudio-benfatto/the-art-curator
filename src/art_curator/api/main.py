@@ -47,6 +47,11 @@ writes nothing. An item whose venue or parent is not loaded is left out and name
 `errors`, and the rest is committed: a 200, so a pipeline must read `errors`. With `EMBED_MODEL`
 set, what changed is embedded after the response.
 
+The curator's system prompt is the version `PROMPT_LABEL` names in Langfuse, or the copy in git
+(`obs/prompt_store.py`, ADR 0006). It is read once before the API serves and every minute after, by
+a task that runs for as long as the API does, and Langfuse being down changes nothing but the log.
+A turn keeps the version it began with. `GET /health` names the version served now.
+
 `DELETE /users/{user}/profile` forgets the person: the database at once, then their
 Langfuse traces, after the response. What Langfuse does not take then is sent again by a task that
 runs for as long as the API does (`obs/turn_traces.py`).
@@ -95,6 +100,7 @@ from art_curator.ingest.load import (
 from art_curator.llm.client import LlmClient, RequestPacer, db_history, get_llm_client
 from art_curator.llm.spec import ModelSpec
 from art_curator.obs import telemetry
+from art_curator.obs.prompt_store import PromptStore, get_prompt_store
 from art_curator.obs.turn_traces import (
     erase_forgotten,
     erase_forgotten_periodically,
@@ -114,12 +120,17 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             "`art_curator.cli api-key NAME` makes a client's key and its entry"
         )
     get_tenant()  # refuses to start without TENANT_CONFIG, or with a file that is not one
-    erasing = asyncio.create_task(erase_forgotten_periodically(get_sessionmaker(), settings))
+    prompts = get_prompt_store()
+    await prompts.refresh()  # at most FETCH_TIMEOUT_S; failing, the API starts on the git copy
+    tasks = [asyncio.create_task(erase_forgotten_periodically(get_sessionmaker(), settings))]
+    if prompts.label is not None:
+        tasks.append(asyncio.create_task(prompts.refresh_periodically()))
     try:
         yield
     finally:
-        erasing.cancel()
-        await asyncio.gather(erasing, return_exceptions=True)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         telemetry.setup_telemetry().force_flush()
         await get_engine().dispose()
 
@@ -144,6 +155,7 @@ app = FastAPI(
 
 Sessions = Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)]
 TenantDep = Annotated[Tenant, Depends(get_tenant)]
+Prompts = Annotated[PromptStore, Depends(get_prompt_store)]
 
 
 def get_store(sessions: Sessions, tenant: TenantDep) -> ConversationStore:
@@ -241,11 +253,15 @@ class Health(BaseModel):
     database_revision: str
     chat_model: str  # provider:model_id, as CHAT_MODEL names it
     requests_per_minute: int  # what the API paces its model calls to
+    # The system prompt a turn begun now is given: `curator-system@12` from Langfuse, or
+    # `curator-system@git-1a2b3c4d`, the copy in git. Only what is served: an outage shows in the
+    # log, not here, since the API serves through it.
+    prompt: str
 
 
 @app.get("/health")
 async def health(
-    sessions: Sessions, settings: Annotated[Settings, Depends(get_settings)]
+    sessions: Sessions, settings: Annotated[Settings, Depends(get_settings)], prompts: Prompts
 ) -> Health:
     """Whether the API can serve a turn: it is up, the key is listed and the database is
     migrated. 503 if the database is unreachable or not migrated. Guarded like every route."""
@@ -267,6 +283,7 @@ async def health(
         database_revision=revision,
         chat_model=str(settings.chat_model),
         requests_per_minute=settings.requests_per_minute,
+        prompt=str(prompts.current.ref),
     )
 
 
@@ -361,8 +378,10 @@ async def chat(
     llm: Annotated[LlmClient, Depends(get_paced_llm)],
     settings: Annotated[Settings, Depends(get_settings)],
     tenant: TenantDep,
+    prompts: Prompts,
 ) -> AsyncIterable[ServerSentEvent]:
-    """Answer `text` in the user's open conversation (a new one if it expired), as events."""
+    """Answer `text` in the user's open conversation (a new one if it expired), as events, with
+    the prompt served as it begins."""
     try:
         stored = await store.current(user_id, request.today or local_today(tenant.timezone))
         curator = curator_for(
@@ -370,6 +389,7 @@ async def chat(
             sessions,
             user_id,
             tenant=tenant,
+            prompt=prompts.current,
             model=settings.chat_model,
             effort=settings.chat_effort,
             embed_model=settings.embed_model,

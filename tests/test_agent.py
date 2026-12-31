@@ -54,7 +54,12 @@ from art_curator.agent.loop import (
     curator_for,
 )
 from art_curator.agent.profile import Fact
-from art_curator.agent.prompt import CALENDAR_DAYS, LOCATION_SHARED, conversation_context
+from art_curator.agent.prompt import (
+    CALENDAR_DAYS,
+    LOCATION_SHARED,
+    conversation_context,
+    git_prompt,
+)
 from art_curator.agent.store import IDLE, ConversationStore
 from art_curator.agent.tools import (
     CuratorTools,
@@ -66,6 +71,7 @@ from art_curator.config import get_settings
 from art_curator.db.models import PROFILE_TOPICS
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.llm.spec import ModelSpec
+from art_curator.obs.prompt_store import get_prompt_store
 from art_curator.queries import events as q
 from art_curator.queries import itinerary
 from tests.corpus import EMBEDDED_BY, event_id, vector
@@ -675,6 +681,7 @@ def test_the_curator_is_sent_the_tools_it_runs(embed_model, sent):
         NoDatabase(),
         NOBODY,
         tenant=CATALUNYA,
+        prompt=git_prompt(),
         model=CHAT_SPEC,
         effort="medium",
         embed_model=embed_model,
@@ -952,7 +959,7 @@ def chat(conversations_db, monkeypatch) -> Iterator[Callable[..., Any]]:
 
 
 def _clear_caches() -> None:
-    for cached in (get_settings, get_engine, get_sessionmaker):
+    for cached in (get_settings, get_engine, get_sessionmaker, get_prompt_store):
         cached.cache_clear()
 
 

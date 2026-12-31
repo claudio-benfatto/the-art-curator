@@ -211,6 +211,7 @@ def _curator(stub: ChatStub):
         NoDatabase(),
         NOBODY,
         tenant=CATALUNYA,
+        prompt=GIT,
         model=CHAT_SPEC,
         effort="medium",
         embed_model=None,

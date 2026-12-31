@@ -25,7 +25,7 @@ from art_curator import pipelines
 from art_curator.agent import admission, limits
 from art_curator.agent.location import Point
 from art_curator.agent.loop import Turn, curator_for
-from art_curator.agent.prompt import local_today
+from art_curator.agent.prompt import TEMPLATE_FILE, SystemPrompt, git_prompt, local_today
 from art_curator.agent.store import ConversationStore, StoredConversation
 from art_curator.agent.tools import to_json
 from art_curator.api.auth import key_hash, new_key
@@ -54,7 +54,13 @@ from art_curator.ingest.load import (
     tenant_policy,
 )
 from art_curator.ingest.load import load as load_batch
-from art_curator.llm.client import EMBED_DIMENSIONS, RequestPacer, db_history, get_llm_client
+from art_curator.llm.client import (
+    EMBED_DIMENSIONS,
+    PromptRef,
+    RequestPacer,
+    db_history,
+    get_llm_client,
+)
 from art_curator.llm.pricing import UnknownModelError, Usage, cost_usd, price_for
 from art_curator.llm.spec import (
     CHAT_PROVIDERS,
@@ -63,7 +69,9 @@ from art_curator.llm.spec import (
     Provider,
     chat_model_problem,
 )
-from art_curator.obs import telemetry
+from art_curator.obs import prompt_store, telemetry
+from art_curator.obs.prompt_store import PromptUnavailable
+from art_curator.obs.telemetry import LangfuseTarget, langfuse_target
 from art_curator.obs.turn_traces import erase_forgotten, trace_recorder
 from art_curator.tenant import Tenant, TenantConfigError, get_tenant
 
@@ -73,9 +81,13 @@ user_app = typer.Typer(no_args_is_help=True, help="Who the HTTP API admits (ADR 
 pipeline_app = typer.Typer(
     no_args_is_help=True, help="The ingestion pipelines in this repository (ADR 0004)."
 )
+prompt_app = typer.Typer(
+    no_args_is_help=True, help="The curator's system prompt, between git and Langfuse (ADR 0006)."
+)
 app.add_typer(invite_app, name="invite")
 app.add_typer(user_app, name="user")
 app.add_typer(pipeline_app, name="pipeline")
+app.add_typer(prompt_app, name="prompt")
 
 
 def _mount_pipelines() -> None:
@@ -468,6 +480,40 @@ async def _eval_retrieval(
         await get_engine().dispose()
 
 
+# `--prompt-label`: a command tries a version saved in Langfuse instead of the copy in git.
+PromptLabel = Annotated[
+    str | None,
+    typer.Option(
+        help="Give the curator the version of its system prompt that Langfuse holds under this "
+        "label, in the instance LANGFUSE names: `latest` is the one saved last. If it cannot be "
+        "served, the command stops. Default: the copy in git, agent/system_prompt.md, whatever "
+        "PROMPT_LABEL says (that is the API's).",
+    ),
+]
+
+
+def _langfuse() -> LangfuseTarget:
+    """The Langfuse instance LANGFUSE names, or a FAIL line and exit 1 when it is off."""
+    target = langfuse_target(get_settings())
+    if target is None:
+        typer.echo("FAIL: LANGFUSE is off: set it to the instance that holds the prompt.")
+        raise typer.Exit(1)
+    return target
+
+
+def _system_prompt(label: str | None) -> SystemPrompt:
+    """The version `--prompt-label` names, or the git copy without one. Never a fallback: a
+    version that cannot be served is a FAIL line and exit 1."""
+    if label is None:
+        return git_prompt()
+    target = _langfuse()
+    try:
+        return asyncio.run(prompt_store.fetch(target, label))
+    except PromptUnavailable as exc:
+        typer.echo(f"FAIL: {exc}. Nothing was run.")
+        raise typer.Exit(1) from exc
+
+
 def _tenant() -> Tenant:
     """This deployment's tenant (TENANT_CONFIG), or a FAIL line and exit 1."""
     try:
@@ -544,6 +590,7 @@ def eval_curation(
         ),
     ] = None,
     per_minute: PerMinute = None,
+    prompt_label: PromptLabel = None,
 ) -> None:
     """Run the tenant's scripted conversations (Catalunya's eval/gold/curation.yaml, or --gold)
     through its curator and score them. Calls the chat model: about two dollars a run with the
@@ -592,6 +639,7 @@ def eval_curation(
             typer.echo(f"FAIL: {priced} has no price in pricing.yaml, so its cost is unknown.")
             raise typer.Exit(1) from exc
 
+    prompt = _system_prompt(prompt_label)
     day = today.date() if today else local_today(tenant.timezone)
     if per_minute is None:
         per_minute = settings.requests_per_minute
@@ -604,6 +652,7 @@ def eval_curation(
         embed_model,
         per_minute=per_minute or None,
         region=tenant.region,
+        prompt=str(prompt.ref),
     )
     if transcript is None:
         name = re.sub(r"[^A-Za-z0-9_.-]+", "-", arm)
@@ -612,7 +661,7 @@ def eval_curation(
         )
 
     typer.echo("Eval curation")
-    runs, problems = asyncio.run(_eval_curation(scenarios, chat, tenant, info))
+    runs, problems = asyncio.run(_eval_curation(scenarios, chat, tenant, prompt, info))
     if problems:
         typer.echo("FAIL: the scenarios cannot be run as asked.")
         for problem in problems:
@@ -627,11 +676,15 @@ def eval_curation(
 
 
 async def _eval_curation(
-    scenarios: list[curation.Scenario], chat: ModelSpec, tenant: Tenant, info: curation.RunInfo
+    scenarios: list[curation.Scenario],
+    chat: ModelSpec,
+    tenant: Tenant,
+    prompt: SystemPrompt,
+    info: curation.RunInfo,
 ) -> tuple[list[curation.ScenarioRun], list[str]]:
-    """Every scenario's run with the curator on `chat`, or none and why not: a place the
-    scenarios name that cannot be checked, or a semantic arm with nothing embedded by its model
-    to rank."""
+    """Every scenario's run with the curator on `chat`, given `prompt`, or none and why not: a
+    place the scenarios name that cannot be checked, or a semantic arm with nothing embedded by
+    its model to rank."""
     llm = get_llm_client()
     sessions = get_sessionmaker()
     if info.per_minute is not None:
@@ -657,6 +710,7 @@ async def _eval_curation(
                 sessions,
                 scenario,
                 tenant=tenant,
+                prompt=prompt,
                 today=info.today,
                 model=chat,
                 effort=info.effort,
@@ -734,6 +788,7 @@ def chat(
             "conversation ends.",
         ),
     ] = None,
+    prompt_label: PromptLabel = None,
 ) -> None:
     """Talk to the curator in the terminal. Calls the chat model: a few cents an exchange.
 
@@ -755,14 +810,20 @@ def chat(
     point with it.
     """
     if api is not None:
+        if prompt_label is not None:
+            raise typer.BadParameter(
+                "--prompt-label is in-process only: the API serves PROMPT_LABEL"
+            )
         _chat_over_api(api, user, today.date() if today else None, at)
         return
     settings = get_settings()
     tenant = _tenant()
+    prompt = _system_prompt(prompt_label)
     day = today.date() if today else local_today(tenant.timezone)
     store = ConversationStore(get_sessionmaker(), timezone=tenant.timezone)
     typer.echo(
         f"{tenant.name} · {settings.chat_model} · effort {settings.chat_effort} · today {day}"
+        + f" · prompt {prompt.ref}"
         + (f" · semantic ranking {settings.embed_model}" if settings.embed_model else "")
         + f"\n{CHAT_HELP}"
     )
@@ -792,7 +853,7 @@ def chat(
                     stored = runner.run(store.current(user_id, day))
                     if stored.id != opened:
                         typer.echo("(the last conversation expired: this is a new one)")
-                    turn = runner.run(_chat_turn(stored, user_id, tenant, text))
+                    turn = runner.run(_chat_turn(stored, user_id, tenant, prompt, text))
                     runner.run(store.save(stored, turn))
                 except Exception as exc:  # model calls are recorded; nothing was saved
                     typer.echo(f"error: {type(exc).__name__}: {exc}")
@@ -804,7 +865,9 @@ def chat(
             runner.run(get_engine().dispose())
 
 
-async def _chat_turn(stored: StoredConversation, user_id: int, tenant: Tenant, text: str) -> Turn:
+async def _chat_turn(
+    stored: StoredConversation, user_id: int, tenant: Tenant, prompt: SystemPrompt, text: str
+) -> Turn:
     """One turn, in the conversation's Langfuse session. Opened inside the coroutine: the runner
     runs it in a context of its own, which an outer `with` would not reach."""
     settings = get_settings()
@@ -813,6 +876,7 @@ async def _chat_turn(stored: StoredConversation, user_id: int, tenant: Tenant, t
         get_sessionmaker(),
         user_id,
         tenant=tenant,
+        prompt=prompt,
         model=settings.chat_model,
         effort=settings.chat_effort,
         embed_model=settings.embed_model,
@@ -1070,6 +1134,71 @@ def user_limit(
         typer.echo(f"{client} has no user {user}", err=True)
         raise typer.Exit(1)
     typer.echo(f"{client} {user}: " + ("the default" if turns is None else f"{turns} turns a day"))
+
+
+TEMPLATE_NAME = f"agent/{TEMPLATE_FILE.name}"  # how the git copy is named in what is printed
+
+
+@prompt_app.command("push")
+def prompt_push() -> None:
+    """Save the git copy, agent/system_prompt.md, in Langfuse as a new version of the curator's
+    prompt, with no label: it serves nothing until someone moves a label to it. For the PR that
+    changes the template, once it merges. Nothing is saved if the newest version already has this
+    text. Writes to the Langfuse project LANGFUSE names; calls no model."""
+    target = _langfuse()
+    git = git_prompt()
+
+    async def push() -> tuple[PromptRef, bool]:
+        try:
+            latest = await prompt_store.fetch(target, "latest")
+        except PromptUnavailable:  # none saved yet, or one the checks refuse: save ours
+            latest = None
+        if latest is not None and latest.template == git.template:
+            return latest.ref, False
+        return await prompt_store.save(target, git.template), True
+
+    try:
+        saved, new = asyncio.run(push())
+    except PromptUnavailable as exc:
+        typer.echo(f"FAIL: {exc}. Nothing was saved.")
+        raise typer.Exit(1) from exc
+    if not new:
+        typer.echo(f"Unchanged: {saved}, the newest version, is {TEMPLATE_NAME} ({git.ref}).")
+        return
+    typer.echo(
+        f"Saved {TEMPLATE_NAME} ({git.ref}) as {saved}, with no label. Score it with "
+        "`eval-curation --prompt-label latest`, then move `production` to it in Langfuse."
+    )
+
+
+@prompt_app.command("pull")
+def prompt_pull(
+    label: Annotated[str, typer.Option(help="The label whose version to bring into git.")] = (
+        "production"
+    ),
+) -> None:
+    """Write the version Langfuse holds under --label to agent/system_prompt.md, so the git copy,
+    which the API falls back to, is what is served. Refused, and nothing written, if the version
+    fails the checks. Its PR updates tests/snapshots/catalunya/system_prompt.txt too, with what
+    the new text renders for Catalunya. Reads the Langfuse project LANGFUSE names; calls no
+    model."""
+    target = _langfuse()
+    try:
+        fetched = asyncio.run(prompt_store.fetch(target, label))
+    except PromptUnavailable as exc:
+        typer.echo(f"FAIL: {exc}. Nothing was written.")
+        raise typer.Exit(1) from exc
+    before = git_prompt()
+    if fetched.template == before.template:
+        typer.echo(f"Unchanged: {TEMPLATE_NAME} ({before.ref}) is {fetched.ref}, labelled {label}.")
+        return
+    TEMPLATE_FILE.write_text(fetched.template + "\n", encoding="utf-8")
+    git_prompt.cache_clear()  # the file is another version now
+    typer.echo(
+        f"Wrote {fetched.ref}, labelled {label}, to {TEMPLATE_NAME}: {before.ref} before, "
+        f"{git_prompt().ref} now. tests/snapshots/catalunya/system_prompt.txt now differs: "
+        "write what Catalunya's prompt renders there in the same PR."
+    )
 
 
 @app.callback()
