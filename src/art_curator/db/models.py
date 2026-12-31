@@ -426,6 +426,9 @@ class LlmCall(Base):
     provider: Mapped[str]  # which Bedrock endpoint served it; values are set by llm/client.py
     model: Mapped[str]
     purpose: Mapped[str]
+    # Which version of the curator's prompt: `curator-system@12`, or `curator-system@git-<hash>` for
+    # the copy in git (ADR 0006). None for a call that is not the curator's, or from before P6a.
+    prompt: Mapped[str | None]
     request_id: Mapped[str | None]  # provider request id, for AWS-side lookup
     input_tokens: Mapped[int] = mapped_column(server_default=text("0"))
     output_tokens: Mapped[int] = mapped_column(server_default=text("0"))

@@ -14,7 +14,6 @@ from alembic import command
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from art_curator.agent.prompt import system_prompt
 from art_curator.api.auth import key_hash
 from art_curator.contract import ITEM_KINDS, MEDIA, Batch
 from art_curator.eval import curation, curation_runner
@@ -22,6 +21,7 @@ from art_curator.ingest.load import LONG_DESCRIPTION_WORDS
 from art_curator.queries import events as q
 from art_curator.tenant import load_tenant
 from tests.db import alembic_config, run_sql
+from tests.tenants import system_prompt
 from tests.test_agent import _clear_caches
 from tests.test_api import raw
 from tests.test_tenant import CATALUNYA_WORDS

@@ -1,6 +1,6 @@
 # P6a: the curator's prompt in Langfuse
 
-Planned 2026-12-25, not started. In the breakdown, § N is a PLAN.md section. In the build notes, § N is a hard constraint in AGENTS.md.
+Planned 2026-12-25. PR 54 built 2026-12-31. In the breakdown, § N is a PLAN.md section. In the build notes, § N is a hard constraint in AGENTS.md.
 
 ## Breakdown
 
@@ -59,3 +59,12 @@ Planned 2026-12-25, not started. In the breakdown, § N is a PLAN.md section. In
 **Total ≈ $4 to $4.70.** Running: ~$3.20 to $3.90 for each version scored before promotion, and $29 a month if there are more than 2 people.
 
 ## Build notes
+
+PR 54 moves the prompt out of `agent/prompt.py` into `agent/system_prompt.md`. The file was generated from the old constant as PR 53 left it, so no word was retyped, and `tests/snapshots/catalunya/system_prompt.txt` is unchanged. The built image prints its version, `curator-system@git-dd284e70`; `api-image.yml` now checks that, and runs when the template changes. No model was called.
+
+- **A checked type.** `SystemPrompt` runs the checks when it is made, so PR 55 cannot serve a version that skipped them. `PromptRefused` lists everything wrong at once, and also refuses a `{{` or `}}` without its pair.
+- **`{{tenant_paragraph}}` brings its own blank line,** so it stands right after the first sentence with no space. Catalunya has no such paragraph, and a line of its own would leave it a gap. PR 56's page for editors should say so.
+- **The tool check is weak for `remember`.** It looks for each tool's name as a word anywhere, and "remember" is also an ordinary word in the prompt, so a version that drops that tool's rules still passes. The other three names appear only as tools.
+- **The hash ignores blank space at either end,** so a final newline is not a new version.
+- **`prompt` is a required argument of `Curator`,** so a turn cannot leave it out. It is optional on `LlmClient`, where only the curator's calls have one. A failed call's row has it too.
+- **Run `alembic upgrade heads` before the new code.** Without `core_0004` a call cannot be recorded, so it fails after it was paid for. The old code runs on the new schema.
