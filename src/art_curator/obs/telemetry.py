@@ -25,6 +25,7 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Any
 
+import httpx2
 from opentelemetry import context, trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
@@ -88,6 +89,14 @@ def langfuse_target(settings: Settings) -> LangfuseTarget | None:
                 settings.langfuse_public_key,
                 settings.langfuse_secret_key.get_secret_value(),
             )
+
+
+def langfuse_client(target: LangfuseTarget, *, timeout: float = 30.0) -> httpx2.AsyncClient:
+    """A client of `target`'s public API, as its project: what deletes traces and reads and saves
+    prompts."""
+    return httpx2.AsyncClient(
+        base_url=target.host, auth=(target.public_key, target.secret_key), timeout=timeout
+    )
 
 
 def langfuse_exporter(target: LangfuseTarget) -> OTLPSpanExporter:
@@ -177,6 +186,17 @@ def request_attributes(*, provider: str, model: str, purpose: str) -> dict[str, 
         "langfuse.observation.type": "generation",
         "langfuse.observation.model.name": model,
     }
+
+
+def prompt_attributes(name: str, version: int | str) -> dict[str, Any]:
+    """The prompt version a call was sent. Langfuse links a generation to the version it holds of
+    that name and number, so its own attributes are left out for the git copy, whose version is a
+    hash and not a number: Langfuse has no such version to link to (ADR 0006)."""
+    attrs: dict[str, Any] = {"art_curator.prompt": f"{name}@{version}"}
+    if isinstance(version, int):
+        attrs["langfuse.observation.prompt.name"] = name
+        attrs["langfuse.observation.prompt.version"] = version
+    return attrs
 
 
 def usage_attributes(

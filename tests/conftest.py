@@ -24,6 +24,9 @@ from tests.tenants import CATALUNYA_FILE
 # Set, not deleted: with the variable gone, settings read `LANGFUSE` from the local `.env`, and
 # the code under test sends its spans to that Langfuse. So no test may delete it either.
 os.environ["LANGFUSE"] = "off"
+# The copy in git, whatever the local `.env` labels: a label needs Langfuse, and no test reaches
+# one. A test of the store hands it a label and a stub (`tests/langfuse_stub.py`).
+os.environ["PROMPT_LABEL"] = ""
 # Every test runs as the Catalunya deployment, whatever the local `.env` names. A test of another
 # tenant passes its `Tenant` itself, or sets the variable for its own run.
 os.environ["TENANT_CONFIG"] = str(CATALUNYA_FILE)

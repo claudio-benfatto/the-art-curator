@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from art_curator.agent.location import Point
 from art_curator.agent.loop import MAX_TOOL_ROUNDS, Turn, curator_for
+from art_curator.agent.prompt import git_prompt
 from art_curator.agent.store import ConversationStore
 from art_curator.clients.telegram_format import to_telegram_html
 from art_curator.contract import Batch
@@ -514,6 +515,7 @@ def _ask(url: URL, stub: ChatStub, user: str, *, share: Point | None = None) -> 
                 sessions,
                 user_id,
                 tenant=TENANT,
+                prompt=git_prompt(),
                 model=CHAT_SPEC,
                 effort="medium",
                 embed_model=None,

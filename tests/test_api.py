@@ -40,9 +40,10 @@ from art_curator.agent import loop
 from art_curator.agent.limits import Refused
 from art_curator.agent.location import Point
 from art_curator.agent.loop import Conversation, Turn
-from art_curator.agent.prompt import LOCATION_SHARED, conversation_context
+from art_curator.agent.prompt import LOCATION_SHARED, conversation_context, git_prompt
 from art_curator.agent.store import StoredConversation
 from art_curator.agent.tools import CuratorTools
+from art_curator.api import main
 from art_curator.api.auth import Principal, key_hash, principal
 from art_curator.api.main import API_TELEMETRY, app, get_pacer, get_store, lifespan
 from art_curator.clients.api import (
@@ -59,12 +60,14 @@ from art_curator.clients.api import (
 from art_curator.config import get_settings
 from art_curator.db.session import get_engine, get_sessionmaker
 from art_curator.llm.client import RequestPacer, get_llm_client
+from art_curator.obs.prompt_store import PromptStore, get_prompt_store
+from art_curator.obs.telemetry import LangfuseTarget
 from art_curator.obs.turn_traces import erase_forgotten
 from art_curator.tenant import TenantConfigError
 from tests.db import alembic_config, run_sql
-from tests.langfuse_stub import LangfuseStub, exporting_to
+from tests.langfuse_stub import LangfuseStub, PromptStub, exporting_to
 from tests.llm_stub import ChatStub, StubLlm
-from tests.tenants import CATALUNYA, HARBOUR, HARBOUR_FILE, TIMEZONE
+from tests.tenants import CATALUNYA, HARBOUR, HARBOUR_FILE, TIMEZONE, system_prompt
 from tests.test_agent import (
     ANSWER,
     CHAT,
@@ -707,10 +710,115 @@ def test_health_is_503_until_the_database_is_migrated(api, fresh_database, monke
     assert migrated.json() == {
         "status": "ok",
         # Both heads. `graf_0001` depends on `core_0001`, not on the core revisions after it.
-        "database_revision": "core_0003,graf_0002",
+        "database_revision": "core_0004,graf_0002",
         "chat_model": str(settings.chat_model),  # provider:model_id
         "requests_per_minute": settings.requests_per_minute,
+        "prompt": str(git_prompt().ref),  # PROMPT_LABEL is blank in tests
     }
+
+
+# --- the prompt served (ADR 0006) ----------------------------------------------------------------
+
+
+@pytest.fixture
+def labelled(memory, monkeypatch) -> tuple[PromptStub, PromptStore]:
+    """The API serving the label `production` from a stubbed Langfuse, which holds one version
+    under it: the store the lifespan refreshes and the routes read."""
+    langfuse = PromptStub(monkeypatch)
+    langfuse.save(SAVED_PROMPT, "production")
+    store = PromptStore("production", PROMPT_TARGET)
+    monkeypatch.setattr(main, "get_prompt_store", lambda: store)  # what the lifespan calls
+    app.dependency_overrides[get_prompt_store] = lambda: store
+    return langfuse, store
+
+
+PROMPT_TARGET = LangfuseTarget("https://langfuse.test", "pk-lf-test", "sk-lf-test")
+SAVED_PROMPT = git_prompt().template + "\n\nPrefer what closes soon."
+
+
+def started(main_: Callable[[CuratorApi], Awaitable[Any]]) -> Any:
+    """`main_` run against the app once its lifespan has started, as a server runs it."""
+
+    async def run() -> Any:
+        transport = httpx2.ASGITransport(app=app)
+        async with lifespan(app), CuratorApi(BASE, KEY, transport=transport) as client:
+            return await main_(client)
+
+    try:
+        return asyncio.run(run())
+    finally:
+        _clear_caches()
+
+
+def test_a_turn_is_given_the_version_the_store_serves(api, memory, labelled):
+    langfuse, store = labelled
+    api.stream_reply(ANSWER, model=CHAT)
+    memory.admit("labelled")
+
+    events = started(lambda client: _reply(client, "labelled"))
+
+    assert isinstance(events[-1], ReplyDone)
+    [request] = api.requests
+    assert "".join(b["text"] for b in request["system"]) == store.current.render(CATALUNYA)
+    assert [row.prompt for row in api.calls] == ["curator-system@1"]
+
+
+def test_with_langfuse_down_the_api_starts_and_answers_on_the_git_copy(api, memory, labelled):
+    langfuse, _ = labelled
+    langfuse.down = True
+    api.stream_reply(ANSWER, model=CHAT)
+    memory.admit("in-an-outage")
+
+    events = started(lambda client: _reply(client, "in-an-outage"))
+
+    assert isinstance(events[-1], ReplyDone)
+    assert len(langfuse.requests) == 1  # the refresh before serving, which failed
+    assert [row.prompt for row in api.calls] == [str(git_prompt().ref)]
+
+
+def test_with_prompt_label_blank_nothing_asks_langfuse_for_a_prompt(api, memory, monkeypatch):
+    langfuse = PromptStub(monkeypatch)
+    api.stream_reply(ANSWER, model=CHAT)
+    memory.admit("unlabelled")
+
+    events = started(lambda client: _reply(client, "unlabelled"))
+
+    assert isinstance(events[-1], ReplyDone)
+    assert langfuse.requests == []
+    assert [row.prompt for row in api.calls] == [str(git_prompt().ref)]
+    [request] = api.requests
+    assert "".join(b["text"] for b in request["system"]) == system_prompt(CATALUNYA)
+
+
+def test_health_names_the_version_served(api, labelled):
+    _, store = labelled
+    asyncio.run(store.refresh())
+    app.dependency_overrides[get_sessionmaker] = MigratedDatabase
+
+    health = raw("GET", "/health", headers=BEARER)
+
+    assert health.status_code == 200, health.text
+    assert health.json()["prompt"] == "curator-system@1"
+
+
+async def _reply(client: CuratorApi, user: str) -> list[Any]:
+    return [event async for event in client.chat(user, "Saturday?", today=TODAY)]
+
+
+class MigratedDatabase:
+    """A sessionmaker whose one query, `/health`'s, finds the database migrated."""
+
+    def __call__(self) -> "MigratedDatabase":
+        return self
+
+    async def __aenter__(self) -> "MigratedDatabase":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def scalar(self, statement: Any) -> str:
+        return "core_0004,graf_0002"
 
 
 # --- on the database (CI) ------------------------------------------------------------------------

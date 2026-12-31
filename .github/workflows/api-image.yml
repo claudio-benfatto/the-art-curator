@@ -10,6 +10,7 @@ on:
       - docker/api/**
       - tenants/**
       - examples/tenant.yaml
+      - src/art_curator/agent/system_prompt.md
       - .dockerignore
       - pyproject.toml
       - uv.lock
@@ -87,6 +88,13 @@ jobs:
           docker run --rm -e TENANT_CONFIG=examples/tenant.yaml art-curator-api:verify \
             python -c "from art_curator.tenant import get_tenant; print(get_tenant().name)" \
             | grep -x 'The Quillhaven Guide'
+
+      # The curator's prompt is a file beside the code (ADR 0006): without it no turn can be answered.
+      - name: The prompt is in the image
+        run: |
+          docker run --rm art-curator-api:verify \
+            python -c "from art_curator.agent.prompt import git_prompt; print(git_prompt().ref)" \
+            | grep -xE 'curator-system@git-[0-9a-f]{8}'
 
       - name: API logs
         if: always()

@@ -94,6 +94,7 @@
       "Bash(uv run python -m art_curator.cli load *)",
       "Bash(uv run python -m art_curator.cli eval-*)",
       "Bash(uv run python -m art_curator.cli chat*)",
+      "Bash(uv run python -m art_curator.cli prompt *)",
       "Bash(uv run alembic downgrade*)",
       "Bash(terraform apply*)",
       "Bash(terraform destroy*)",

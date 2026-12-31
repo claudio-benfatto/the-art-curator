@@ -872,6 +872,8 @@ class RunInfo:
     embed_model: ModelSpec | None = None  # semantic ranking's model; None: the filters alone
     per_minute: int | None = None  # calls a minute to one model it was paced to; None: unpaced
     region: str = field(kw_only=True)  # the tenant's: whose art scene the reader knows
+    # The system prompt's version the curator was given, `curator-system@12` or the git copy's.
+    prompt: str = field(kw_only=True)
 
     @property
     def ranking(self) -> str:
@@ -931,6 +933,7 @@ def report(info: RunInfo, runs: Sequence[ScenarioRun]) -> list[str]:
         f"arm {info.arm}",
         f"{info.model}",
         f"effort {info.effort}",
+        f"prompt {info.prompt}",
         info.ranking,
         f"judge {info.judge_model}" if info.judge_model else "not judged",
         info.pacing,
@@ -1094,7 +1097,7 @@ def transcript(info: RunInfo, runs: Sequence[ScenarioRun]) -> str:
     (PLAN.md § 8, P3 done-when). Kept outside the repo: it is a run's output, not a label."""
     out = [
         f"# eval-curation {info.today} · arm {info.arm} · {info.model} · effort {info.effort}"
-        f" · {info.ranking}",
+        f" · prompt {info.prompt} · {info.ranking}",
         "",
         "For each scenario, read the conversation and mark it sensible or not: would a person "
         f"who knows the art scene in {info.region} be glad of these answers? The P3 bar is four "

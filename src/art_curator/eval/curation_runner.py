@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from art_curator.agent import profile
 from art_curator.agent.location import Point
 from art_curator.agent.loop import curator_for
+from art_curator.agent.prompt import SystemPrompt
 from art_curator.agent.store import ConversationStore
 from art_curator.db.models import LlmCall, User
 from art_curator.eval import curation
@@ -64,14 +65,15 @@ async def run_scenario(
     scenario: curation.Scenario,
     *,
     tenant: Tenant,
+    prompt: SystemPrompt,
     today: date,
     model: ModelSpec,
     effort: str,
     embed_model: ModelSpec | None,
     judge_model: ModelSpec | None,
 ) -> ScenarioRun:
-    """Run `scenario` with `tenant`'s curator as a new user whose calendar starts on `today`,
-    check every exchange, and judge the conversation if `judge_model` is given. With
+    """Run `scenario` with `tenant`'s curator, given `prompt`, as a new user whose calendar starts
+    on `today`, check every exchange, and judge the conversation if `judge_model` is given. With
     `embed_model`, the curator's searches may rank by a `query` (semantic ranking); without, it
     has the filters alone."""
     external_id = f"{scenario.id}-{uuid.uuid4().hex[:8]}"
@@ -83,7 +85,17 @@ async def run_scenario(
     try:
         with session:
             run = await _converse(
-                llm, sessions, store, tenant, scenario, user_id, today, model, effort, embed_model
+                llm,
+                sessions,
+                store,
+                tenant,
+                prompt,
+                scenario,
+                user_id,
+                today,
+                model,
+                effort,
+                embed_model,
             )
             if judge_model is not None and not run.stopped and run.exchanges:
                 run = await _judge(llm, sessions, judge_model, tenant, run)
@@ -98,6 +110,7 @@ async def _converse(
     sessions: async_sessionmaker[AsyncSession],
     store: ConversationStore,
     tenant: Tenant,
+    prompt: SystemPrompt,
     scenario: curation.Scenario,
     user_id: int,
     today: date,
@@ -119,6 +132,7 @@ async def _converse(
         sessions,
         user_id,
         tenant=tenant,
+        prompt=prompt,
         model=model,
         effort=effort,
         embed_model=embed_model,

@@ -304,3 +304,17 @@ def test_cli_hides_database_password(monkeypatch):
     assert result.exit_code == 0
     assert "s3cret" not in result.stdout
     assert "database_url=postgresql+asyncpg://app:***@db.example:5432/app" in result.stdout
+
+
+def test_a_blank_prompt_label_is_the_git_copy():
+    for blank in ("", "  "):
+        assert Settings(_env_file=None, prompt_label=blank).prompt_label is None
+    assert Settings(_env_file=None).prompt_label is None
+
+
+def test_a_prompt_label_needs_langfuse():
+    """With LANGFUSE off, a label would serve the git copy for ever, without a word."""
+    with pytest.raises(ValidationError, match="production is a label in Langfuse"):
+        Settings(_env_file=None, langfuse="off", prompt_label="production")
+    on = Settings(_env_file=None, langfuse="local", prompt_label=" production ")
+    assert on.prompt_label == "production"

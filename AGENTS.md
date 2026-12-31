@@ -136,9 +136,11 @@ uv run python -m art_curator.cli eval-retrieval     # score the embedding candid
 uv run python -m art_curator.cli pipeline graf eval-extraction  # score extraction + discovery against the gold set (model calls); --venue
 uv run python -m art_curator.cli pipeline graf eval-extraction --draft FILE  # unconfirmed labels for the pages not labelled yet
 uv run python -m art_curator.cli pipeline graf eval-extraction --judge  # also check every summary against its page (JUDGE_MODEL)
-uv run python -m art_curator.cli eval-curation      # scripted conversations through the curator, scored (model calls); --gold FILE (default: Catalunya's), --scenario, --effort, --model, --semantic/--filters, --arm, --today, --no-judge, --transcript
-uv run python -m art_curator.cli chat               # talk to the curator; resumes the open conversation; /new, /good, /bad, /profile, /forget; --user, --today, --at LAT,LON
+uv run python -m art_curator.cli eval-curation      # scripted conversations through the curator, scored (model calls); --gold FILE (default: Catalunya's), --scenario, --effort, --model, --semantic/--filters, --arm, --today, --no-judge, --transcript, --prompt-label LABEL (a Langfuse version in place of git's)
+uv run python -m art_curator.cli chat               # talk to the curator; resumes the open conversation; /new, /good, /bad, /profile, /forget; --user, --today, --at LAT,LON, --prompt-label LABEL (in-process only)
 uv run python -m art_curator.cli chat --api http://127.0.0.1:8000  # the same conversation over HTTP, streamed; CLI_API_KEY
+uv run python -m art_curator.cli prompt push         # agent/system_prompt.md -> a new Langfuse version, no label; skips if unchanged
+uv run python -m art_curator.cli prompt pull         # the version labelled production -> agent/system_prompt.md; --label
 uv run python -m art_curator.cli api-key NAME       # a new key for one client of the API, and its API_CLIENT_KEYS entry; stores nothing
 uv run python -m art_curator.cli invite create      # a single-use code that admits one person to the API, shown once; --expires 7d|12h, --note
 uv run python -m art_curator.cli user admit CLIENT USER  # admit someone without a code; user revoke CLIENT USER refuses them again

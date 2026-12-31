@@ -160,6 +160,7 @@ def test_extracts_exhibitions_and_events():
     assert "thinking" not in sent.settings  # thinking stays off (CLAUDE.md § 5)
     assert f"Venue: {VENUE}\nURL: {URL}\n\nPage text:\n<page>\n{PAGE}\n</page>" in sent.prompt
     [row] = stub.calls
+    assert row.prompt is None  # only the curator's calls name a prompt version (ADR 0006)
     assert (row.purpose, row.provider, row.model, row.input_tokens, row.output_tokens) == (
         "extract",
         "bedrock-converse",

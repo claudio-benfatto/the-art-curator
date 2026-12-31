@@ -120,6 +120,13 @@ class Settings(BaseSettings):
     langfuse_host: str | None = Field(default=None, exclude=True)
     # Declared after the settings it checks, so its validator sees them (`_langfuse_is_complete`).
     langfuse: Literal["off", "local", "cloud"] = "off"
+    # Which version of the curator's system prompt the API serves (ADR 0006,
+    # `obs/prompt_store.py`). Blank: the copy in git, `agent/system_prompt.md`, and no request to
+    # Langfuse for a prompt. Otherwise a label in the Langfuse project LANGFUSE names, such as
+    # `production`, read again every minute; when Langfuse cannot serve it, the last version it
+    # did, or the git copy. The CLI's own commands serve the git copy unless `--prompt-label`.
+    # Declared after LANGFUSE, which its validator reads.
+    prompt_label: str | None = None
 
     # Who may call the HTTP API (`api/auth.py`): client name -> SHA-256 of its key, written
     # `name:hash,name:hash`. The name is what `users.client` says, so renaming a client loses its
@@ -260,6 +267,23 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"cloud sends to LANGFUSE_BASE_URL, and {base_url} is not https: "
                 "most likely https://cloud.langfuse.com, or LANGFUSE=local"
+            )
+        return v
+
+    @field_validator("prompt_label", mode="before")
+    @classmethod
+    def _blank_label_is_unset(cls, v: str | None) -> str | None:
+        return (v or "").strip() or None
+
+    @field_validator("prompt_label")
+    @classmethod
+    def _label_needs_langfuse(cls, v: str | None, info: ValidationInfo) -> str | None:
+        """A label with nowhere to read it from would serve the git copy forever, without a
+        word."""
+        if v is not None and info.data.get("langfuse") == "off":
+            raise ValueError(
+                f"{v} is a label in Langfuse, and LANGFUSE is off: set LANGFUSE, or leave "
+                "PROMPT_LABEL blank to serve the copy in git"
             )
         return v
 
