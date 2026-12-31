@@ -52,6 +52,20 @@
           "description": "Only items within this distance of `near`, or of the shared location.",
           "title": "Radius Km"
         },
+        "closes_by": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only exhibitions that close on or before this day, YYYY-MM-DD: for what is about to close. Leave out otherwise.",
+          "title": "Closes By"
+        },
         "kinds": {
           "anyOf": [
             {

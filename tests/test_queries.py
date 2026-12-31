@@ -324,6 +324,19 @@ def test_free_only_drops_what_is_known_to_cost_money(corpus_db):
     assert _titles(result) == ["Visita", "Nit Oberta", "Stand a la fira", "Prova U", "Col·lecció"]
 
 
+def test_closes_by_keeps_only_the_exhibitions_that_close_by_that_day(corpus_db):
+    """The day counts. Col·lecció, which has no end date, may still be on after any day. Visita and
+    Nit Oberta end that weekend too, but an event does not close: on 2026-12-30 the curator took
+    the last day of a show's tours for the show's own."""
+    by_sunday = _search(corpus_db, **WEEKEND, closes_by=date(2026, 11, 8))
+    by_saturday = _search(corpus_db, **WEEKEND, closes_by=date(2026, 11, 7))
+    ever = _search(corpus_db, **WEEKEND, closes_by=date(2999, 12, 31))
+
+    assert (_titles(by_sunday), by_sunday.total) == (["Stand a la fira"], 1)
+    assert by_saturday.events == []
+    assert _titles(ever) == ["Stand a la fira", "Arxiu", "Prova U"]
+
+
 def test_total_counts_what_a_limit_cut(corpus_db):
     result = _search(corpus_db, **WEEKEND, limit=2)
 
@@ -358,6 +371,7 @@ def test_a_query_changes_nothing_when_everything_fits(corpus_db):
     "kwargs",
     [
         {"date_from": date(2026, 11, 8), "date_to": date(2026, 11, 5)},
+        {**WEEKEND, "closes_by": date(2026, 11, 4)},
         {**WEEKEND, "lat": 41.38},
         {**WEEKEND, "radius_km": 2},
         {**WEEKEND, "near": "Poblenou", **AT_GALLERY},
@@ -365,6 +379,7 @@ def test_a_query_changes_nothing_when_everything_fits(corpus_db):
     ],
     ids=[
         "dates-backwards",
+        "closes-before-the-visit",
         "lat-without-lon",
         "radius-without-point",
         "near-and-point",
@@ -464,6 +479,21 @@ def test_search_events_over_mcp_says_where_near_was_taken_to_be(corpus_db):
     assert found.structured_content["near"]["name"] == "el Poblenou"
     assert unknown.is_error
     assert "Atlantis" in unknown.content[0].text
+
+
+def test_search_events_over_mcp_takes_closes_by_and_says_what_is_wrong_with_it(corpus_db):
+    weekend = {"date_from": "2026-11-05", "date_to": "2026-11-08"}
+    closing, too_early = call_tools(
+        corpus_db,
+        [
+            ("search_events", {**weekend, "closes_by": "2026-11-08"}),
+            ("search_events", {**weekend, "closes_by": "2026-11-04"}),
+        ],
+    )
+
+    titles = [row["title"] for row in closing.structured_content["events"]]
+    assert titles == ["Stand a la fira"]
+    assert too_early.is_error and "before date_from" in too_early.content[0].text
 
 
 def test_resolve_place_over_mcp(corpus_db):

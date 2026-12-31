@@ -109,7 +109,7 @@ Each table lands in the phase that first writes it — no speculative schema.
 
 | Tool | Returns |
 |---|---|
-| `search_events(date_from, date_to, near? \| near_me?, radius_km?, kinds?, free_only?, query?, limit)` | Compact rows (~50 tok): prefixed id, kind, title, venue, start/end, `ends_in_days`, `distance_km`, `at_venue`, `is_free`, artists/media/themes; plus `total` matched. plus `near`, the place it resolved to. `query` only with `EMBED_MODEL` (PR 35) |
+| `search_events(date_from, date_to, near? \| near_me?, radius_km?, closes_by?, kinds?, free_only?, query?, limit)` | Compact rows (~50 tok): prefixed id, kind, title, venue, start/end, `ends_in_days`, `distance_km`, `at_venue`, `is_free`, artists/media/themes; plus `total` matched. plus `near`, the place it resolved to. `query` only with `EMBED_MODEL` (PR 35) |
 | `get_events(ids ≤ 10)` | `summary_en`, all facts, venue name/address/website, source/detail URL, price |
 | `remember(topic, fact, replaces?)` | Profile fact id |
 | `build_itinerary(ids ≤ 8, day, near? \| near_me?, start_time)` | At most 4 stops in order, one per venue: suggested arrival and stay, recorded start times, and the way from the stop before (walking distance and time, a Google Maps link). P6 (PR 52) |

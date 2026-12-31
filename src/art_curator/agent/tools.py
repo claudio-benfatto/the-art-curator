@@ -77,6 +77,11 @@ class SearchEventsInput(BaseModel):
         le=200,
         description="Only items within this distance of `near`, or of the shared location.",
     )
+    closes_by: date | None = Field(
+        default=None,
+        description="Only exhibitions that close on or before this day, YYYY-MM-DD: for what is "
+        "about to close. Leave out otherwise.",
+    )
     kinds: list[Literal[q.KINDS]] | None = Field(
         default=None, description="Only these kinds. Leave out for everything."
     )

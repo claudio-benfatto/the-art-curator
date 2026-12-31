@@ -90,6 +90,10 @@ async def search_events(
     radius_km: Annotated[
         float | None, Field(gt=0, le=200, description="Only within this distance of lat/lon.")
     ] = None,
+    closes_by: Annotated[
+        date | None,
+        Field(description="Only exhibitions that close on or before this day (YYYY-MM-DD)."),
+    ] = None,
     kinds: Annotated[list[Kind] | None, Field(description="Only these kinds.")] = None,
     free_only: Annotated[
         bool, Field(description="Drop what is known to cost money; unknown prices stay.")
@@ -109,12 +113,14 @@ async def search_events(
             lat=lat,
             lon=lon,
             radius_km=radius_km,
+            closes_by=closes_by,
             kinds=kinds,
             free_only=free_only,
             limit=limit,
         )
-    except q.UnresolvedPlace as exc:
-        # The SDK hides an unexpected exception's message; this one carries the candidates.
+    except ValueError as exc:
+        # The SDK hides an unexpected exception's message; these say what to put right, and an
+        # UnresolvedPlace carries the candidates.
         raise ToolError(str(exc)) from exc
 
 
